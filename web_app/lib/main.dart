@@ -1,17 +1,16 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'login_page.dart';
-
-const _supabaseUrl = 'https://pcxsayfnobvheumwbknq.supabase.co';
-const _supabaseAnonKey =
-    'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InBjeHNheWZub2J2aGV1bXdia25xIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTA1MjMyMTMsImV4cCI6MjEwNjA5OTIxM30.ryvD3GOAjZdbDZdhGN564EHqiv6gk4YKM2Z6MfBum74';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
+  await dotenv.load(fileName: '.env');
+
   await Supabase.initialize(
-    url: _supabaseUrl,
-    anonKey: _supabaseAnonKey,
+    url: dotenv.env['SUPABASE_URL']!,
+    anonKey: dotenv.env['SUPABASE_ANON_KEY']!,
   );
 
   await _testFetchHouses();
