@@ -1,7 +1,51 @@
 import 'package:flutter/material.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import 'login_page.dart';
 
-void main() {
+const _supabaseUrl = 'https://pcxsayfnobvheumwbknq.supabase.co';
+const _supabaseAnonKey =
+    'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InBjeHNheWZub2J2aGV1bXdia25xIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTA1MjMyMTMsImV4cCI6MjEwNjA5OTIxM30.ryvD3GOAjZdbDZdhGN564EHqiv6gk4YKM2Z6MfBum74';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+
+  await Supabase.initialize(
+    url: _supabaseUrl,
+    anonKey: _supabaseAnonKey,
+  );
+
+  await _testFetchHouses();
+  await login('9999999999', '1234');
+
   runApp(const MyApp());
+}
+
+Future<void> _testFetchHouses() async {
+  try {
+    final data = await Supabase.instance.client
+        .from('houses')
+        .select()
+        .limit(5);
+    debugPrint('Houses fetch success: $data');
+  } catch (e) {
+    debugPrint('Houses fetch error: $e');
+  }
+}
+
+Future<void> login(String phone, String pin) async {
+  try {
+    final response = await Supabase.instance.client.rpc(
+      'login_user',
+      params: {'p_phone': phone, 'p_pin': pin},
+    );
+    if (response == null || (response is List && response.isEmpty)) {
+      debugPrint('Login failed');
+    } else {
+      debugPrint('Login success: $response');
+    }
+  } catch (e) {
+    debugPrint('Login error: $e');
+  }
 }
 
 class MyApp extends StatelessWidget {
@@ -30,7 +74,7 @@ class MyApp extends StatelessWidget {
         // tested with just a hot reload.
         colorScheme: ColorScheme.fromSeed(seedColor: Colors.deepPurple),
       ),
-      home: const MyHomePage(title: 'Flutter Demo Home Page'),
+      home: const LoginPage(),
     );
   }
 }
