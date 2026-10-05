@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'session.dart' as app_session;
 import 'login_page.dart';
+import 'home_page.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -13,67 +15,36 @@ Future<void> main() async {
     anonKey: dotenv.env['SUPABASE_ANON_KEY']!,
   );
 
-  await _testFetchHouses();
-  await login('9999999999', '1234');
+  // Restore session from localStorage
+  final hasSession = await app_session.Session.instance.loadSession();
 
-  runApp(const MyApp());
-}
-
-Future<void> _testFetchHouses() async {
-  try {
-    final data = await Supabase.instance.client
-        .from('houses')
-        .select()
-        .limit(5);
-    debugPrint('Houses fetch success: $data');
-  } catch (e) {
-    debugPrint('Houses fetch error: $e');
-  }
-}
-
-Future<void> login(String phone, String pin) async {
-  try {
-    final response = await Supabase.instance.client.rpc(
-      'login_user',
-      params: {'p_phone': phone, 'p_pin': pin},
+  Widget home;
+  if (hasSession) {
+    home = HomePage(
+      houseId: app_session.Session.instance.houseId!,
+      houseNumber: app_session.Session.instance.houseNumber!,
     );
-    if (response == null || (response is List && response.isEmpty)) {
-      debugPrint('Login failed');
-    } else {
-      debugPrint('Login success: $response');
-    }
-  } catch (e) {
-    debugPrint('Login error: $e');
+  } else {
+    home = const LoginPage();
   }
+
+  runApp(MyApp(home: home));
 }
 
 class MyApp extends StatelessWidget {
-  const MyApp({super.key});
+  final Widget home;
+  const MyApp({super.key, required this.home});
 
   // This widget is the root of your application.
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Flutter Demo',
+      title: 'Ramapuram Mahall',
+      debugShowCheckedModeBanner: false,
       theme: ThemeData(
-        // This is the theme of your application.
-        //
-        // TRY THIS: Try running your application with "flutter run". You'll see
-        // the application has a purple toolbar. Then, without quitting the app,
-        // try changing the seedColor in the colorScheme below to Colors.green
-        // and then invoke "hot reload" (save your changes or press the "hot
-        // reload" button in a Flutter-supported IDE, or press "r" if you used
-        // the command line to start the app).
-        //
-        // Notice that the counter didn't reset back to zero; the application
-        // state is not lost during the reload. To reset the state, use hot
-        // restart instead.
-        //
-        // This works for code too, not just values: Most code changes can be
-        // tested with just a hot reload.
         colorScheme: ColorScheme.fromSeed(seedColor: Colors.deepPurple),
       ),
-      home: const LoginPage(),
+      home: home,
     );
   }
 }

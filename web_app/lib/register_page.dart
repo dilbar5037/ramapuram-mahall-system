@@ -40,8 +40,9 @@ class _RegisterPageState extends State<RegisterPage> {
     setState(() => _loading = true);
 
     try {
+      // ── Insert — DB unique constraints handle duplicates ──────
       await Supabase.instance.client.from('houses').insert({
-        'mahall_number': mahallNumber,
+        'mahall_house_number': mahallNumber,
         'phone_number': phone,
         'pin': pin,
         'is_approved': false,
@@ -50,24 +51,36 @@ class _RegisterPageState extends State<RegisterPage> {
       if (!mounted) return;
       _showSnackBar('Registered successfully');
       Navigator.of(context).pop();
+    } on PostgrestException catch (e) {
+      if (!mounted) return;
+      debugPrint(
+        'Register PostgrestException: code=${e.code} msg=${e.message}',
+      );
+      if (e.code == '23505') {
+        final detail = '${e.message}${e.details}';
+        if (detail.contains('mahall_house_number')) {
+          _showSnackBar('House already registered');
+        } else if (detail.contains('phone_number')) {
+          _showSnackBar('Phone number already registered');
+        } else {
+          _showSnackBar('Registration failed: duplicate entry detected');
+        }
+      } else {
+        _showSnackBar('Registration failed');
+      }
     } on Exception catch (e) {
       if (!mounted) return;
-      final message = e.toString();
-      if (message.contains('duplicate') || message.contains('unique')) {
-        _showSnackBar('Phone number already registered');
-      } else {
-        _showSnackBar('Error: $message');
-      }
       debugPrint('Register error: $e');
+      _showSnackBar('Registration failed');
     } finally {
       if (mounted) setState(() => _loading = false);
     }
   }
 
   void _showSnackBar(String message) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message)),
-    );
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
   }
 
   @override
@@ -88,7 +101,7 @@ class _RegisterPageState extends State<RegisterPage> {
       ),
       body: Center(
         child: SizedBox(
-          width: 360,
+          width: 440,
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(24),
             child: Column(
@@ -98,7 +111,7 @@ class _RegisterPageState extends State<RegisterPage> {
                   controller: _mahallNumberController,
                   onChanged: (_) => setState(() {}),
                   decoration: const InputDecoration(
-                    labelText: 'Mahall Number',
+                    labelText: 'Mahall House Number',
                     border: OutlineInputBorder(),
                   ),
                 ),
@@ -138,7 +151,9 @@ class _RegisterPageState extends State<RegisterPage> {
                 SizedBox(
                   width: double.infinity,
                   child: ElevatedButton(
-                    onPressed: (_loading || _fieldsEmpty) ? null : _handleRegister,
+                    onPressed: (_loading || _fieldsEmpty)
+                        ? null
+                        : _handleRegister,
                     child: _loading
                         ? const SizedBox(
                             height: 20,

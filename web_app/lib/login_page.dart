@@ -46,23 +46,25 @@ class _LoginPageState extends State<LoginPage> {
         debugPrint('Login success: $response');
         final house = (response as List).first as Map<String, dynamic>;
         final houseId = house['id'].toString();
-        final houseNumber = house['house_number']?.toString() ?? '';
-        app_session.Session.instance.save(houseId: houseId, houseNumber: houseNumber);
+        final houseNumber = house['mahall_house_number']?.toString() ?? '';
+        await app_session.Session.instance.saveSession(
+          houseId: houseId,
+          houseNumber: houseNumber,
+        );
+        if (!mounted) return;
         Navigator.of(context).pushReplacement(
           MaterialPageRoute(
-            builder: (_) => HomePage(
-              houseId: houseId,
-              houseNumber: houseNumber,
-            ),
+            builder: (_) =>
+                HomePage(houseId: houseId, houseNumber: houseNumber),
           ),
         );
       }
     } catch (e) {
       debugPrint('Login error: $e');
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Error: $e')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Error: $e')));
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -84,7 +86,7 @@ class _LoginPageState extends State<LoginPage> {
       ),
       body: Center(
         child: SizedBox(
-          width: 360,
+          width: 440,
           child: Padding(
             padding: const EdgeInsets.all(24),
             child: Column(

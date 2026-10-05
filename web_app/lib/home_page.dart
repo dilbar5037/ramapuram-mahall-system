@@ -2,16 +2,14 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'members_page.dart';
 import 'house_details_page.dart';
+import 'session.dart' as app_session;
+import 'login_page.dart';
 
 class HomePage extends StatefulWidget {
   final String houseId;
   final String houseNumber;
 
-  const HomePage({
-    super.key,
-    required this.houseId,
-    required this.houseNumber,
-  });
+  const HomePage({super.key, required this.houseId, required this.houseNumber});
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -35,11 +33,12 @@ class _HomePageState extends State<HomePage> {
 
   /// Fetches the house_details row for this house, or null if none found.
   Future<Map<String, dynamic>?> _fetchHouseDetailsRow() async {
+    print("FETCH houseNumber: ${widget.houseNumber}");
     try {
       final data = await Supabase.instance.client
           .from('house_details')
           .select()
-          .eq('house_id', widget.houseId)
+          .eq('mahall_house_number', widget.houseNumber)
           .limit(1);
       final list = data as List;
       debugPrint('checkHouseDetails: found ${list.length} rows');
@@ -84,8 +83,8 @@ class _HomePageState extends State<HomePage> {
     try {
       await Supabase.instance.client
           .from('houses')
-          .update({'is_approved': false, 'status': 'pending'}).eq(
-              'id', widget.houseId);
+          .update({'is_approved': false, 'status': 'pending'})
+          .eq('id', widget.houseId);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Data submitted for approval')),
@@ -94,9 +93,9 @@ class _HomePageState extends State<HomePage> {
     } catch (e) {
       debugPrint('Submit error: $e');
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Error: $e')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Error: $e')));
     } finally {
       if (mounted) setState(() => _submitting = false);
     }
@@ -129,7 +128,10 @@ class _HomePageState extends State<HomePage> {
         label = 'Pending';
     }
     return Chip(
-      label: Text(label, style: const TextStyle(color: Colors.white, fontSize: 12)),
+      label: Text(
+        label,
+        style: const TextStyle(color: Colors.white, fontSize: 12),
+      ),
       backgroundColor: color,
     );
   }
@@ -148,31 +150,35 @@ class _HomePageState extends State<HomePage> {
             child: Text(
               label,
               style: const TextStyle(
-                  fontWeight: FontWeight.w600, fontSize: 13, color: Colors.black87),
+                fontWeight: FontWeight.w600,
+                fontSize: 13,
+                color: Colors.black87,
+              ),
             ),
           ),
           Expanded(
-            child: Text(value,
-                style: const TextStyle(fontSize: 13, color: Colors.black54)),
+            child: Text(
+              value,
+              style: const TextStyle(fontSize: 13, color: Colors.black54),
+            ),
           ),
         ],
       ),
     );
   }
 
-
   Widget _sectionHeader(String title) => Padding(
-        padding: const EdgeInsets.only(top: 12, bottom: 6),
-        child: Text(
-          title,
-          style: const TextStyle(
-            fontWeight: FontWeight.bold,
-            fontSize: 12,
-            color: Colors.deepPurple,
-            letterSpacing: 0.5,
-          ),
-        ),
-      );
+    padding: const EdgeInsets.only(top: 12, bottom: 6),
+    child: Text(
+      title,
+      style: const TextStyle(
+        fontWeight: FontWeight.bold,
+        fontSize: 12,
+        color: Colors.deepPurple,
+        letterSpacing: 0.5,
+      ),
+    ),
+  );
 
   Widget _buildSummaryCard(Map<String, dynamic> d) {
     return Card(
@@ -197,21 +203,29 @@ class _HomePageState extends State<HomePage> {
 
             // Basic Info
             _sectionHeader('BASIC INFORMATION'),
-            _row('Head Name',    d['head_name']?.toString()),
-            _row('Address',      d['address']?.toString()),
-            _row('Phone',        d['phone_number']?.toString()),
+            _row('Head Name', d['head_name']?.toString()),
+            _row('Father Name', d['father_name']?.toString()),
+            _row(
+              'Father Alive',
+              d['father_alive'] == null
+                  ? null
+                  : (d['father_alive'] == true ? 'Yes' : 'No'),
+            ),
+            _row('Address', d['address']?.toString()),
+            _row('Ward Number', d['mahall_ward_number']?.toString()),
+            _row('Phone', d['phone_number']?.toString()),
             _row('Total Members', d['total_members']?.toString()),
 
             // Identification
             _sectionHeader('IDENTIFICATION'),
-            _row('Aadhaar No.',  d['aadhaar_number']?.toString()),
-            _row('Ration Card',  d['ration_card_number']?.toString()),
-            _row('Card Type',    d['financial_status']?.toString()),
+            _row('Aadhaar No.', d['aadhaar_number']?.toString()),
+            _row('Ration Card', d['ration_card_no']?.toString()),
+            _row('Card Type', d['ration_card_type']?.toString()),
 
             // House Info
             _sectionHeader('HOUSE INFORMATION'),
-            _row('House Type',   d['house_type']?.toString()),
-            _row('Condition',    d['house_condition']?.toString()),
+            _row('House Type', d['house_type']?.toString()),
+            _row('Condition', d['house_condition']?.toString()),
           ],
         ),
       ),
@@ -258,6 +272,19 @@ class _HomePageState extends State<HomePage> {
               _checkHouseDetails();
             },
           ),
+          IconButton(
+            icon: const Icon(Icons.logout),
+            tooltip: 'Logout',
+            onPressed: () async {
+              await app_session.Session.instance.clearSession();
+              if (!mounted) return;
+              // ignore: use_build_context_synchronously
+              Navigator.of(context).pushAndRemoveUntil(
+                MaterialPageRoute(builder: (_) => const LoginPage()),
+                (route) => false,
+              );
+            },
+          ),
         ],
       ),
       body: Center(
@@ -273,8 +300,11 @@ class _HomePageState extends State<HomePage> {
 
                       if (_houseDetails == null) ...[
                         // ── No house details yet ──────────────────────
-                        const Icon(Icons.home_outlined,
-                            size: 64, color: Colors.deepPurple),
+                        const Icon(
+                          Icons.home_outlined,
+                          size: 64,
+                          color: Colors.deepPurple,
+                        ),
                         const SizedBox(height: 12),
                         const Text(
                           'House details not filled yet.',
@@ -284,8 +314,7 @@ class _HomePageState extends State<HomePage> {
                         const SizedBox(height: 4),
                         const Text(
                           'Please fill your house details to continue.',
-                          style: TextStyle(
-                              fontSize: 13, color: Colors.black54),
+                          style: TextStyle(fontSize: 13, color: Colors.black54),
                           textAlign: TextAlign.center,
                         ),
                         const SizedBox(height: 24),
@@ -293,13 +322,15 @@ class _HomePageState extends State<HomePage> {
                           icon: Icons.home,
                           label: 'Fill House Details',
                           onPressed: () async {
-                            final result =
-                                await Navigator.of(context).push<bool>(
-                              MaterialPageRoute(
-                                builder: (_) => HouseDetailsPage(
-                                    houseId: widget.houseId),
-                              ),
-                            );
+                            final result = await Navigator.of(context)
+                                .push<bool>(
+                                  MaterialPageRoute(
+                                    builder: (_) => HouseDetailsPage(
+                                      houseId: widget.houseId,
+                                      houseNumber: widget.houseNumber,
+                                    ),
+                                  ),
+                                );
                             if (result == true) _checkHouseDetails();
                           },
                         ),
@@ -312,15 +343,16 @@ class _HomePageState extends State<HomePage> {
                           label: 'Edit House Details',
                           outlined: true,
                           onPressed: () async {
-                            final result =
-                                await Navigator.of(context).push<bool>(
-                              MaterialPageRoute(
-                                builder: (_) => HouseDetailsPage(
-                                  houseId: widget.houseId,
-                                  existingData: _houseDetails,
-                                ),
-                              ),
-                            );
+                            final result = await Navigator.of(context)
+                                .push<bool>(
+                                  MaterialPageRoute(
+                                    builder: (_) => HouseDetailsPage(
+                                      houseId: widget.houseId,
+                                      houseNumber: widget.houseNumber,
+                                      existingData: _houseDetails,
+                                    ),
+                                  ),
+                                );
                             if (result == true) _checkHouseDetails();
                           },
                         ),
@@ -342,8 +374,7 @@ class _HomePageState extends State<HomePage> {
                         // Submit for approval button
                         if (_status != 'approved')
                           Padding(
-                            padding:
-                                const EdgeInsets.symmetric(horizontal: 16),
+                            padding: const EdgeInsets.symmetric(horizontal: 16),
                             child: SizedBox(
                               width: double.infinity,
                               child: TextButton.icon(
@@ -353,7 +384,8 @@ class _HomePageState extends State<HomePage> {
                                         height: 16,
                                         width: 16,
                                         child: CircularProgressIndicator(
-                                            strokeWidth: 2),
+                                          strokeWidth: 2,
+                                        ),
                                       )
                                     : const Text('Submit for Approval'),
                                 onPressed: _submitting ? null : _submitData,
