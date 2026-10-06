@@ -20,9 +20,10 @@ class _HomePageState extends State<HomePage> {
   bool _loadingStatus = true;
   bool _submitting = false;
 
-  // null = loading in progress, {} = not found, non-empty = data exists
   Map<String, dynamic>? _houseDetails;
   bool _houseDetailsLoading = true;
+
+  static const _green = Color(0xFF2E7D32);
 
   @override
   void initState() {
@@ -31,7 +32,6 @@ class _HomePageState extends State<HomePage> {
     _checkHouseDetails();
   }
 
-  /// Fetches the house_details row for this house, or null if none found.
   Future<Map<String, dynamic>?> _fetchHouseDetailsRow() async {
     print("FETCH houseNumber: ${widget.houseNumber}");
     try {
@@ -41,7 +41,6 @@ class _HomePageState extends State<HomePage> {
           .eq('mahall_house_number', widget.houseNumber)
           .limit(1);
       final list = data as List;
-      debugPrint('checkHouseDetails: found ${list.length} rows');
       return list.isNotEmpty ? Map<String, dynamic>.from(list.first) : null;
     } catch (e) {
       debugPrint('checkHouseDetails error: $e');
@@ -83,83 +82,115 @@ class _HomePageState extends State<HomePage> {
     try {
       await Supabase.instance.client
           .from('houses')
-          .update({'is_approved': false, 'status': 'pending'})
-          .eq('id', widget.houseId);
+          .update({'is_approved': false, 'status': 'pending'}).eq(
+              'id', widget.houseId);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Data submitted for approval')),
-      );
+      _showSnack('Submitted for approval', isError: false);
       _fetchStatus();
     } catch (e) {
       debugPrint('Submit error: $e');
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('Error: $e')));
+      _showSnack('Error submitting data', isError: true);
     } finally {
       if (mounted) setState(() => _submitting = false);
     }
   }
 
-  // ── Status badge ──────────────────────────────────────────
-
-  Widget _buildStatusBadge() {
-    if (_loadingStatus) {
-      return const SizedBox(
-        height: 16,
-        width: 16,
-        child: CircularProgressIndicator(strokeWidth: 2),
-      );
-    }
-    final status = _status?.toLowerCase() ?? '';
-    Color color;
-    String label;
-    switch (status) {
-      case 'approved':
-        color = Colors.green;
-        label = 'Approved';
-        break;
-      case 'rejected':
-        color = Colors.red;
-        label = 'Rejected';
-        break;
-      default:
-        color = Colors.orange;
-        label = 'Pending';
-    }
-    return Chip(
-      label: Text(
-        label,
-        style: const TextStyle(color: Colors.white, fontSize: 12),
+  void _showSnack(String message, {required bool isError}) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Row(
+          children: [
+            Icon(
+              isError ? Icons.error_outline : Icons.check_circle_outline,
+              color: Colors.white,
+              size: 18,
+            ),
+            const SizedBox(width: 8),
+            Expanded(child: Text(message)),
+          ],
+        ),
+        backgroundColor: isError ? const Color(0xFFD32F2F) : _green,
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        margin: const EdgeInsets.all(16),
       ),
-      backgroundColor: color,
     );
   }
 
-  // ── Detail row helper ─────────────────────────────────────
+  // ── Status chip ───────────────────────────────────────────
 
-  Widget _row(String label, String? value) {
+  Widget _statusChip() {
+    if (_loadingStatus) {
+      return const SizedBox(
+        height: 14,
+        width: 14,
+        child: CircularProgressIndicator(strokeWidth: 2, color: _green),
+      );
+    }
+    final status = _status?.toLowerCase() ?? '';
+    Color dot;
+    String label;
+    switch (status) {
+      case 'approved':
+        dot = Colors.green;
+        label = 'Approved';
+        break;
+      case 'rejected':
+        dot = Colors.red;
+        label = 'Rejected';
+        break;
+      default:
+        dot = Colors.orange;
+        label = 'Pending';
+    }
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 8,
+          height: 8,
+          decoration: BoxDecoration(shape: BoxShape.circle, color: dot),
+        ),
+        const SizedBox(width: 6),
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+            color: dot,
+          ),
+        ),
+      ],
+    );
+  }
+
+  // ── Single info row ───────────────────────────────────────
+
+  Widget _infoRow(String label, String? value) {
     if (value == null || value.isEmpty) return const SizedBox.shrink();
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3),
+      padding: const EdgeInsets.symmetric(vertical: 10),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SizedBox(
-            width: 148,
+            width: 140,
             child: Text(
               label,
               style: const TextStyle(
-                fontWeight: FontWeight.w600,
                 fontSize: 13,
-                color: Colors.black87,
+                color: Color(0xFF6B7280),
               ),
             ),
           ),
           Expanded(
             child: Text(
               value,
-              style: const TextStyle(fontSize: 13, color: Colors.black54),
+              style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: Color(0xFF111827),
+              ),
             ),
           ),
         ],
@@ -167,92 +198,144 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Widget _sectionHeader(String title) => Padding(
-    padding: const EdgeInsets.only(top: 12, bottom: 6),
-    child: Text(
-      title,
-      style: const TextStyle(
-        fontWeight: FontWeight.bold,
-        fontSize: 12,
-        color: Colors.deepPurple,
-        letterSpacing: 0.5,
+  // ── White info card with section title ────────────────────
+
+  Widget _infoCard(String title, List<Widget> rows) {
+    // Filter out empty SizedBox.shrink() rows to avoid empty dividers
+    final validRows = rows.where((w) => w is! SizedBox || (w).width != null).toList();
+
+    final rowsWithDividers = <Widget>[];
+    for (int i = 0; i < rows.length; i++) {
+      rowsWithDividers.add(rows[i]);
+      if (i < rows.length - 1) {
+        rowsWithDividers.add(const Divider(height: 1, color: Color(0xFFF3F4F6)));
+      }
+    }
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.04),
+            blurRadius: 8,
+            offset: const Offset(0, 2),
+          ),
+        ],
       ),
-    ),
-  );
-
-  Widget _buildSummaryCard(Map<String, dynamic> d) {
-    return Card(
-      margin: const EdgeInsets.symmetric(horizontal: 16),
-      elevation: 2,
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const Text(
-                  'House Details',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                ),
-                _buildStatusBadge(),
-              ],
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+            child: Text(
+              title,
+              style: const TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: Color(0xFF9CA3AF),
+                letterSpacing: 1.0,
+              ),
             ),
-            const Divider(height: 20),
-
-            // Basic Info
-            _sectionHeader('BASIC INFORMATION'),
-            _row('Head Name', d['head_name']?.toString()),
-            _row('Father Name', d['father_name']?.toString()),
-            _row(
-              'Father Alive',
-              d['father_alive'] == null
-                  ? null
-                  : (d['father_alive'] == true ? 'Yes' : 'No'),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: rowsWithDividers,
             ),
-            _row('Address', d['address']?.toString()),
-            _row('Ward Number', d['mahall_ward_number']?.toString()),
-            _row('Phone', d['phone_number']?.toString()),
-            _row('Total Members', d['total_members']?.toString()),
-
-            // Identification
-            _sectionHeader('IDENTIFICATION'),
-            _row('Aadhaar No.', d['aadhaar_number']?.toString()),
-            _row('Ration Card', d['ration_card_no']?.toString()),
-            _row('Card Type', d['ration_card_type']?.toString()),
-
-            // House Info
-            _sectionHeader('HOUSE INFORMATION'),
-            _row('House Type', d['house_type']?.toString()),
-            _row('Condition', d['house_condition']?.toString()),
-          ],
-        ),
+          ),
+          const SizedBox(height: 4),
+        ],
       ),
     );
   }
 
-  Widget _actionButton({
-    required IconData icon,
-    required String label,
-    required VoidCallback onPressed,
-    bool outlined = false,
-  }) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-      child: SizedBox(
-        width: double.infinity,
-        child: outlined
-            ? OutlinedButton.icon(
-                icon: Icon(icon),
-                label: Text(label),
-                onPressed: onPressed,
-              )
-            : ElevatedButton.icon(
-                icon: Icon(icon),
-                label: Text(label),
-                onPressed: onPressed,
-              ),
+  // ── Summary hero card ─────────────────────────────────────
+
+  Widget _heroCard(Map<String, dynamic> d) {
+    final headName = d['head_name']?.toString() ?? 'House ${widget.houseNumber}';
+    final totalMembers = d['total_members']?.toString();
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.05),
+            blurRadius: 10,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          // Avatar circle
+          Container(
+            width: 48,
+            height: 48,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: const Color(0xFFE8F5E9),
+            ),
+            child: const Icon(Icons.person_rounded, color: _green, size: 26),
+          ),
+          const SizedBox(width: 14),
+          // Name & house
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  headName,
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                    color: Color(0xFF111827),
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'House #${widget.houseNumber}',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: Color(0xFF9CA3AF),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          // Status + members
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              _statusChip(),
+              if (totalMembers != null && totalMembers.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.group_rounded,
+                        size: 13, color: Color(0xFF9CA3AF)),
+                    const SizedBox(width: 4),
+                    Text(
+                      '$totalMembers members',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: Color(0xFF9CA3AF),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -260,12 +343,27 @@ class _HomePageState extends State<HomePage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: const Color(0xFFF9FAFB),
       appBar: AppBar(
-        backgroundColor: Theme.of(context).colorScheme.inversePrimary,
-        title: Text('House: ${widget.houseNumber}'),
+        backgroundColor: _green,
+        elevation: 0,
+        title: const Row(
+          children: [
+            Icon(Icons.mosque_rounded, color: Colors.white, size: 20),
+            SizedBox(width: 8),
+            Text(
+              'Ramapuram Mahall',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 16,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
         actions: [
           IconButton(
-            icon: const Icon(Icons.refresh),
+            icon: const Icon(Icons.refresh_rounded, color: Colors.white),
             tooltip: 'Refresh',
             onPressed: () {
               _fetchStatus();
@@ -273,130 +371,258 @@ class _HomePageState extends State<HomePage> {
             },
           ),
           IconButton(
-            icon: const Icon(Icons.logout),
+            icon: const Icon(Icons.logout_rounded, color: Colors.white),
             tooltip: 'Logout',
             onPressed: () async {
               await app_session.Session.instance.clearSession();
               if (!mounted) return;
               // ignore: use_build_context_synchronously
               Navigator.of(context).pushAndRemoveUntil(
-                MaterialPageRoute(builder: (_) => const LoginPage()),
+                PageRouteBuilder(
+                  pageBuilder: (_, __, ___) => const LoginPage(),
+                  transitionDuration: Duration.zero,
+                  reverseTransitionDuration: Duration.zero,
+                ),
                 (route) => false,
               );
             },
           ),
         ],
       ),
-      body: Center(
-        child: SizedBox(
-          width: 440,
-          child: _houseDetailsLoading
-              ? const Center(child: CircularProgressIndicator())
-              : SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const SizedBox(height: 24),
-
-                      if (_houseDetails == null) ...[
-                        // ── No house details yet ──────────────────────
-                        const Icon(
-                          Icons.home_outlined,
-                          size: 64,
-                          color: Colors.deepPurple,
-                        ),
-                        const SizedBox(height: 12),
-                        const Text(
-                          'House details not filled yet.',
-                          style: TextStyle(fontSize: 16),
-                          textAlign: TextAlign.center,
-                        ),
-                        const SizedBox(height: 4),
-                        const Text(
-                          'Please fill your house details to continue.',
-                          style: TextStyle(fontSize: 13, color: Colors.black54),
-                          textAlign: TextAlign.center,
-                        ),
-                        const SizedBox(height: 24),
-                        _actionButton(
-                          icon: Icons.home,
-                          label: 'Fill House Details',
-                          onPressed: () async {
-                            final result = await Navigator.of(context)
-                                .push<bool>(
-                                  MaterialPageRoute(
-                                    builder: (_) => HouseDetailsPage(
-                                      houseId: widget.houseId,
-                                      houseNumber: widget.houseNumber,
-                                    ),
-                                  ),
-                                );
-                            if (result == true) _checkHouseDetails();
-                          },
-                        ),
-                      ] else ...[
-                        // ── House details exist ───────────────────────
-                        _buildSummaryCard(_houseDetails!),
-                        const SizedBox(height: 16),
-                        _actionButton(
-                          icon: Icons.edit,
-                          label: 'Edit House Details',
-                          outlined: true,
-                          onPressed: () async {
-                            final result = await Navigator.of(context)
-                                .push<bool>(
-                                  MaterialPageRoute(
-                                    builder: (_) => HouseDetailsPage(
-                                      houseId: widget.houseId,
-                                      houseNumber: widget.houseNumber,
-                                      existingData: _houseDetails,
-                                    ),
-                                  ),
-                                );
-                            if (result == true) _checkHouseDetails();
-                          },
-                        ),
-                        _actionButton(
-                          icon: Icons.people,
-                          label: 'View / Manage Members',
-                          onPressed: () async {
-                            await Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (_) =>
-                                    MembersPage(houseId: widget.houseId),
-                              ),
-                            );
-                            // Refresh status when returning from members
-                            _checkHouseDetails();
-                          },
-                        ),
-                        const SizedBox(height: 12),
-                        // Submit for approval button
-                        if (_status != 'approved')
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 16),
-                            child: SizedBox(
-                              width: double.infinity,
-                              child: TextButton.icon(
-                                icon: const Icon(Icons.send),
-                                label: _submitting
-                                    ? const SizedBox(
-                                        height: 16,
-                                        width: 16,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 2,
-                                        ),
-                                      )
-                                    : const Text('Submit for Approval'),
-                                onPressed: _submitting ? null : _submitData,
-                              ),
-                            ),
-                          ),
-                      ],
-                      const SizedBox(height: 32),
-                    ],
+      body: _houseDetailsLoading
+          ? const Center(child: CircularProgressIndicator(color: _green))
+          : Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 480),
+                child: RefreshIndicator(
+                  color: _green,
+                  onRefresh: () async {
+                    await Future.wait([_fetchStatus(), _checkHouseDetails()]);
+                  },
+                  child: SingleChildScrollView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+                    child: _houseDetails == null
+                        ? _buildEmptyState()
+                        : _buildFullView(),
                   ),
                 ),
+              ),
+            ),
+    );
+  }
+
+  // ── Empty state ───────────────────────────────────────────
+
+  Widget _buildEmptyState() {
+    return Column(
+      children: [
+        const SizedBox(height: 60),
+        Container(
+          width: 88,
+          height: 88,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: const Color(0xFFE8F5E9),
+          ),
+          child: const Icon(Icons.home_work_outlined, size: 42, color: _green),
+        ),
+        const SizedBox(height: 20),
+        const Text(
+          'No House Details Yet',
+          style: TextStyle(
+            fontSize: 17,
+            fontWeight: FontWeight.bold,
+            color: Color(0xFF111827),
+          ),
+        ),
+        const SizedBox(height: 6),
+        const Text(
+          'Fill in your house details to get started.',
+          style: TextStyle(fontSize: 13, color: Color(0xFF9CA3AF)),
+          textAlign: TextAlign.center,
+        ),
+        const SizedBox(height: 32),
+        SizedBox(
+          width: double.infinity,
+          height: 50,
+          child: ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: _green,
+              foregroundColor: Colors.white,
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+            ),
+            onPressed: () async {
+              final result = await Navigator.of(context).push<bool>(
+                MaterialPageRoute(
+                  builder: (_) => HouseDetailsPage(
+                    houseId: widget.houseId,
+                    houseNumber: widget.houseNumber,
+                  ),
+                ),
+              );
+              if (result == true) _checkHouseDetails();
+            },
+            child: const Text('Fill House Details',
+                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
+          ),
+        ),
+      ],
+    );
+  }
+
+  // ── Full view ─────────────────────────────────────────────
+
+  Widget _buildFullView() {
+    final d = _houseDetails!;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // Hero summary card
+        _heroCard(d),
+
+        // Basic Information
+        _infoCard('BASIC INFORMATION', [
+          _infoRow('Head Name', d['head_name']?.toString()),
+          _infoRow('Father Name', d['father_name']?.toString()),
+          _infoRow('Father Alive',
+              d['father_alive'] == null ? null : (d['father_alive'] == true ? 'Yes' : 'No')),
+          _infoRow('Address', d['address']?.toString()),
+          _infoRow('Ward Number', d['mahall_ward_number']?.toString()),
+          _infoRow('Phone', d['phone_number']?.toString()),
+          _infoRow('Total Members', d['total_members']?.toString()),
+        ]),
+
+        // Identification
+        _infoCard('IDENTIFICATION', [
+          _infoRow('Aadhaar No.', d['aadhaar_number']?.toString()),
+          _infoRow('Ration Card', d['ration_card_no']?.toString()),
+          _infoRow('Card Type', d['ration_card_type']?.toString()),
+        ]),
+
+        // House Information
+        _infoCard('HOUSE INFORMATION', [
+          _infoRow('House Type', d['house_type']?.toString()),
+          _infoRow('Condition', d['house_condition']?.toString()),
+        ]),
+
+        const SizedBox(height: 8),
+
+        // ── Edit House Details ── (outlined)
+        _actionBtn(
+          label: 'Edit House Details',
+          icon: Icons.edit_rounded,
+          bg: Colors.white,
+          fg: _green,
+          border: _green,
+          onPressed: () async {
+            final result = await Navigator.of(context).push<bool>(
+              MaterialPageRoute(
+                builder: (_) => HouseDetailsPage(
+                  houseId: widget.houseId,
+                  houseNumber: widget.houseNumber,
+                  existingData: _houseDetails,
+                ),
+              ),
+            );
+            if (result == true) _checkHouseDetails();
+          },
+        ),
+
+        const SizedBox(height: 10),
+
+        // ── View / Manage Members ── (solid green)
+        _actionBtn(
+          label: 'View / Manage Members',
+          icon: Icons.group_rounded,
+          bg: _green,
+          fg: Colors.white,
+          border: _green,
+          badge: d['total_members']?.toString(),
+          onPressed: () async {
+            await Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => MembersPage(houseId: widget.houseId),
+              ),
+            );
+            _checkHouseDetails();
+          },
+        ),
+
+        // ── Submit for Approval ── (only when not approved)
+        if (_status != 'approved') ...[
+          const SizedBox(height: 10),
+          _actionBtn(
+            label: _submitting ? 'Submitting…' : 'Submit for Approval',
+            icon: Icons.send_rounded,
+            bg: const Color(0xFFFFF8F0),
+            fg: const Color(0xFFD97706),
+            border: const Color(0xFFD97706),
+            loading: _submitting,
+            onPressed: _submitting ? null : _submitData,
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _actionBtn({
+    required String label,
+    required IconData icon,
+    required Color bg,
+    required Color fg,
+    required Color border,
+    String? badge,
+    bool loading = false,
+    VoidCallback? onPressed,
+  }) {
+    return SizedBox(
+      width: double.infinity,
+      height: 50,
+      child: OutlinedButton(
+        onPressed: onPressed,
+        style: OutlinedButton.styleFrom(
+          backgroundColor: bg,
+          foregroundColor: fg,
+          side: BorderSide(color: border, width: 1.5),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          elevation: 0,
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            if (loading)
+              SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(strokeWidth: 2, color: fg),
+              )
+            else
+              Icon(icon, size: 17, color: fg),
+            const SizedBox(width: 8),
+            Text(label,
+                style: TextStyle(
+                    fontSize: 14, fontWeight: FontWeight.w600, color: fg)),
+            if (badge != null && badge.isNotEmpty) ...[
+              const SizedBox(width: 8),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: fg.withOpacity(0.15),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Text(badge,
+                    style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                        color: fg)),
+              ),
+            ],
+          ],
         ),
       ),
     );
