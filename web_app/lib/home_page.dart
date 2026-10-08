@@ -22,6 +22,7 @@ class _HomePageState extends State<HomePage> {
 
   Map<String, dynamic>? _houseDetails;
   bool _houseDetailsLoading = true;
+  int? _memberCount;
 
   static const _green = Color(0xFF2E7D32);
 
@@ -30,6 +31,22 @@ class _HomePageState extends State<HomePage> {
     super.initState();
     _fetchStatus();
     _checkHouseDetails();
+    _fetchMemberCount();
+  }
+
+  Future<void> _fetchMemberCount() async {
+    try {
+      final count = await Supabase.instance.client
+          .from('members')
+          .count()
+          .eq('house_id', widget.houseId);
+      if (!mounted) return;
+      setState(() => _memberCount = count);
+    } catch (e) {
+      debugPrint('Fetch member count error: $e');
+      if (!mounted) return;
+      _showSnack('Error loading member count: $e', isError: true);
+    }
   }
 
   Future<Map<String, dynamic>?> _fetchHouseDetailsRow() async {
@@ -257,7 +274,7 @@ class _HomePageState extends State<HomePage> {
 
   Widget _heroCard(Map<String, dynamic> d) {
     final headName = d['head_name']?.toString() ?? 'House ${widget.houseNumber}';
-    final totalMembers = d['total_members']?.toString();
+    final totalMembers = _memberCount?.toString();
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -489,23 +506,19 @@ class _HomePageState extends State<HomePage> {
           _infoRow('Father Name', d['father_name']?.toString()),
           _infoRow('Father Alive',
               d['father_alive'] == null ? null : (d['father_alive'] == true ? 'Yes' : 'No')),
-          _infoRow('Address', d['address']?.toString()),
+          _infoRow('House Name', d['house_name']?.toString()),
           _infoRow('Ward Number', d['mahall_ward_number']?.toString()),
+          _infoRow('Locality', d['locality']?.toString()),
           _infoRow('Phone', d['phone_number']?.toString()),
-          _infoRow('Total Members', d['total_members']?.toString()),
-        ]),
-
-        // Identification
-        _infoCard('IDENTIFICATION', [
-          _infoRow('Aadhaar No.', d['aadhaar_number']?.toString()),
-          _infoRow('Ration Card', d['ration_card_no']?.toString()),
-          _infoRow('Card Type', d['ration_card_type']?.toString()),
+          _infoRow('WhatsApp Number', d['whatsapp_number']?.toString()),
+          _infoRow('Total Members', _memberCount?.toString()),
         ]),
 
         // House Information
         _infoCard('HOUSE INFORMATION', [
           _infoRow('House Type', d['house_type']?.toString()),
-          _infoRow('Condition', d['house_condition']?.toString()),
+          _infoRow('Ration Card', d['ration_card_no']?.toString()),
+          _infoRow('Card Type', d['ration_card_type']?.toString()),
         ]),
 
         const SizedBox(height: 8),
@@ -540,14 +553,14 @@ class _HomePageState extends State<HomePage> {
           bg: _green,
           fg: Colors.white,
           border: _green,
-          badge: d['total_members']?.toString(),
+          badge: _memberCount?.toString(),
           onPressed: () async {
             await Navigator.of(context).push(
               MaterialPageRoute(
                 builder: (_) => MembersPage(houseId: widget.houseId),
               ),
             );
-            _checkHouseDetails();
+            await _fetchMemberCount();
           },
         ),
 

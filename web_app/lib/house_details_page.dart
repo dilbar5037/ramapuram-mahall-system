@@ -26,16 +26,15 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
   // ── Controllers ────────────────────────────────────────────
   final _headNameController = TextEditingController();
   final _fatherNameController = TextEditingController();
-  final _addressController = TextEditingController();
-  final _wardNumberController = TextEditingController();
+  final _houseNameController = TextEditingController();
   final _phoneController = TextEditingController();
-  final _aadhaarController = TextEditingController();
+  final _whatsAppNumberController = TextEditingController();
   final _rationCardController = TextEditingController();
-  final _totalMembersController = TextEditingController();
 
   // ── Dropdown state ─────────────────────────────────────────
   String? _houseType;
-  String? _houseCondition;
+  String? _wardNumber;
+  String? _locality;
   String? _rationCardType;
   bool? _fatherAlive;
 
@@ -46,7 +45,52 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
 
   // ── Dropdown options ───────────────────────────────────────
   static const _houseTypes = ['Oodu', 'Terrace', 'Rented'];
-  static const _houseConditions = ['Good', 'Average', 'Poor'];
+  static const _wardNumbers = ['1', '2', '3', '4'];
+  static const _localitiesByWard = {
+    '1': [
+      'Naranath',
+      'Melechola',
+      'Blockpadi',
+      'Pallipadi',
+      'Konimukk',
+      'Schoolpadi',
+      'Kallaramkunnu',
+      'Avathkattil Kulambu',
+      'Mele Kalavu',
+    ],
+    '2': [
+      'Konganpara',
+      'Manakkalthodi',
+      'Avathkattil',
+      'Valiyakulam',
+      'Pee paadam',
+      'Nellisheri Mukk',
+      'Kalakkapara Mukk',
+      'Erikkinkode',
+      'Mollakka School',
+      'Veluthedath Mukk',
+    ],
+    '3': [
+      'Thayyil Mukk',
+      'Thekkepuram',
+      'Poolenkunnan Kulambu',
+      'Rahath Nagar',
+      'Schoolpadi',
+      'Mambatta kunnu',
+      'Kallayi mukk',
+    ],
+    '4': [
+      'Punarppa',
+      'Naranath',
+      'porunnunparambu',
+      'Blockpadi',
+      'palliayal',
+      'Thottathodi Kadavu',
+      'Kallayi mukk',
+      'pallipadi',
+      'Kodumbally',
+    ],
+  };
   static const _rationCardTypes = [
     'Yellow (BPL)',
     'Pink (AAY)',
@@ -63,17 +107,15 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
     if (d != null) {
       _headNameController.text = d['head_name']?.toString() ?? '';
       _fatherNameController.text = d['father_name']?.toString() ?? '';
-      _addressController.text = d['address']?.toString() ?? '';
-      _wardNumberController.text = d['mahall_ward_number']?.toString() ?? '';
+      _houseNameController.text = d['house_name']?.toString() ?? '';
+      _wardNumber = _valid(d['mahall_ward_number'], _wardNumbers);
+      _locality = d['locality']?.toString();
+      if (_locality?.isEmpty == true) _locality = null;
       _phoneController.text = d['phone_number']?.toString() ?? '';
-      _aadhaarController.text = d['aadhaar_number']?.toString() ?? '';
+      _whatsAppNumberController.text = d['whatsapp_number']?.toString() ?? '';
       _rationCardController.text = d['ration_card_no']?.toString() ?? '';
-      _totalMembersController.text = d['total_members'] != null
-          ? d['total_members'].toString()
-          : '';
 
       _houseType = _valid(d['house_type'], _houseTypes);
-      _houseCondition = _valid(d['house_condition'], _houseConditions);
       _rationCardType = _valid(d['ration_card_type'], _rationCardTypes);
 
       final fa = d['father_alive'];
@@ -92,16 +134,17 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
     return opts.contains(s) ? s : null;
   }
 
+  List<String> _localitiesFor(String? ward) =>
+      _localitiesByWard[ward] ?? const [];
+
   @override
   void dispose() {
     _headNameController.dispose();
     _fatherNameController.dispose();
-    _addressController.dispose();
-    _wardNumberController.dispose();
+    _houseNameController.dispose();
     _phoneController.dispose();
-    _aadhaarController.dispose();
+    _whatsAppNumberController.dispose();
     _rationCardController.dispose();
-    _totalMembersController.dispose();
     super.dispose();
   }
 
@@ -135,10 +178,6 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
     if (!_formKey.currentState!.validate()) return;
     setState(() => _submitting = true);
 
-    // Parse total_members safely
-    final tmText = _totalMembersController.text.trim();
-    final totalMembers = tmText.isNotEmpty ? int.tryParse(tmText) : null;
-
     final payload = <String, dynamic>{
       'house_id': widget.houseId,
       'mahall_house_number': widget.houseNumber,
@@ -147,23 +186,20 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
           ? _fatherNameController.text.trim()
           : null,
       'father_alive': _fatherAlive,
-      'address': _addressController.text.trim(),
-      'mahall_ward_number': _wardNumberController.text.trim().isNotEmpty
-          ? _wardNumberController.text.trim()
-          : null,
+      'house_name': _houseNameController.text.trim(),
+      'mahall_ward_number': _wardNumber,
+      'locality': _locality,
       'phone_number': _phoneController.text.trim().isNotEmpty
           ? _phoneController.text.trim()
           : null,
-      'aadhaar_number': _aadhaarController.text.trim().isNotEmpty
-          ? _aadhaarController.text.trim()
+      'whatsapp_number': _whatsAppNumberController.text.trim().isNotEmpty
+          ? _whatsAppNumberController.text.trim()
           : null,
       'ration_card_no': _rationCardController.text.trim().isNotEmpty
           ? _rationCardController.text.trim()
           : null,
       'house_type': _houseType,
-      'house_condition': _houseCondition,
       'ration_card_type': _rationCardType,
-      'total_members': totalMembers,
     };
 
     try {
@@ -336,6 +372,7 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
     required String? value,
     required void Function(String?) onChanged,
     bool required = false,
+    String? helperText,
   }) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 16),
@@ -350,6 +387,7 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
               prefixIcon: Icon(icon, color: _green, size: 18),
               filled: true,
               fillColor: const Color(0xFFF9FAFB),
+              helperText: helperText,
               contentPadding: const EdgeInsets.symmetric(
                 horizontal: 14,
                 vertical: 14,
@@ -482,19 +520,36 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
                         }),
                       ),
                       _field(
-                        controller: _addressController,
-                        label: 'Address',
-                        icon: Icons.location_on_outlined,
+                        controller: _houseNameController,
+                        label: 'House Name',
+                        icon: Icons.house_outlined,
                         required: true,
-                        maxLines: 2,
-                        keyboardType: TextInputType.streetAddress,
-                        hint: 'Full residential address',
+                        hint: 'House name',
                       ),
-                      _field(
-                        controller: _wardNumberController,
+                      _dropdown(
                         label: 'Mahall Ward Number',
                         icon: Icons.map_outlined,
-                        hint: 'e.g. 3',
+                        items: _wardNumbers,
+                        value: _wardNumber,
+                        onChanged: (v) => setState(() {
+                          _wardNumber = v;
+                          if (!_localitiesFor(v).contains(_locality)) {
+                            _locality = null;
+                          }
+                        }),
+                      ),
+                      _dropdown(
+                        label: 'Locality',
+                        icon: Icons.place_outlined,
+                        items: _localitiesFor(_wardNumber),
+                        value: _localitiesFor(_wardNumber).contains(_locality)
+                            ? _locality
+                            : null,
+                        helperText: _locality != null &&
+                                !_localitiesFor(_wardNumber).contains(_locality)
+                            ? 'Existing locality "$_locality" is not listed for Ward ${_wardNumber ?? '—'}; select a locality to replace it.'
+                            : null,
+                        onChanged: (v) => setState(() => _locality = v),
                       ),
                       _field(
                         controller: _phoneController,
@@ -505,34 +560,26 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
                         hint: '10-digit mobile number',
                       ),
                       _field(
-                        controller: _totalMembersController,
-                        label: 'Total Members',
-                        icon: Icons.group_outlined,
-                        keyboardType: TextInputType.number,
+                        controller: _whatsAppNumberController,
+                        label: 'WhatsApp Number',
+                        icon: Icons.phone_android_outlined,
+                        keyboardType: TextInputType.phone,
                         formatters: [FilteringTextInputFormatter.digitsOnly],
-                        hint: 'Number of family members',
-                        extraValidator: (v) {
-                          if (v != null && v.trim().isNotEmpty) {
-                            final n = int.tryParse(v.trim());
-                            if (n == null || n < 1) return 'Enter a valid number';
-                          }
-                          return null;
-                        },
+                        hint: 'WhatsApp number',
                       ),
                     ],
                   ),
 
-                  // ── Section 2: Identification ──────────────────────
+                  // ── Section 2: House Info ──────────────────────────
                   _sectionCard(
-                    title: 'IDENTIFICATION',
+                    title: 'HOUSE INFORMATION',
                     children: [
-                      _field(
-                        controller: _aadhaarController,
-                        label: 'Aadhaar Number',
-                        icon: Icons.fingerprint_rounded,
-                        keyboardType: TextInputType.number,
-                        formatters: [FilteringTextInputFormatter.digitsOnly],
-                        hint: '12-digit Aadhaar number',
+                      _dropdown(
+                        label: 'House Type',
+                        icon: Icons.house_rounded,
+                        items: _houseTypes,
+                        value: _houseType,
+                        onChanged: (v) => setState(() => _houseType = v),
                       ),
                       _field(
                         controller: _rationCardController,
@@ -546,27 +593,6 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
                         items: _rationCardTypes,
                         value: _rationCardType,
                         onChanged: (v) => setState(() => _rationCardType = v),
-                      ),
-                    ],
-                  ),
-
-                  // ── Section 3: House Info ──────────────────────────
-                  _sectionCard(
-                    title: 'HOUSE INFORMATION',
-                    children: [
-                      _dropdown(
-                        label: 'House Type',
-                        icon: Icons.house_rounded,
-                        items: _houseTypes,
-                        value: _houseType,
-                        onChanged: (v) => setState(() => _houseType = v),
-                      ),
-                      _dropdown(
-                        label: 'House Condition',
-                        icon: Icons.construction_rounded,
-                        items: _houseConditions,
-                        value: _houseCondition,
-                        onChanged: (v) => setState(() => _houseCondition = v),
                       ),
                     ],
                   ),

@@ -336,7 +336,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
         children: [
           _fieldLabel(label, required: required),
           DropdownButtonFormField<String>(
-            initialValue: value,
+            value: value,
             style: const TextStyle(fontSize: 14, color: Color(0xFF111827)),
             decoration: InputDecoration(
               prefixIcon: Icon(icon, color: _green, size: 18),

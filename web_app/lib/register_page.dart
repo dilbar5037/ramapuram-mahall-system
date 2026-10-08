@@ -13,14 +13,17 @@ class _RegisterPageState extends State<RegisterPage> {
   final _phoneController = TextEditingController();
   final _rePhoneController = TextEditingController();
   final _pinController = TextEditingController();
+  final _confirmPinController = TextEditingController();
   bool _loading = false;
   bool _obscurePin = true;
+  bool _obscureConfirmPin = true;
 
   bool get _fieldsEmpty =>
       _mahallNumberController.text.trim().isEmpty ||
       _phoneController.text.trim().isEmpty ||
       _rePhoneController.text.trim().isEmpty ||
-      _pinController.text.trim().isEmpty;
+      _pinController.text.trim().isEmpty ||
+      _confirmPinController.text.trim().isEmpty;
 
   Future<void> _handleRegister() async {
     final mahallNumber = _mahallNumberController.text.trim();
@@ -38,6 +41,11 @@ class _RegisterPageState extends State<RegisterPage> {
       return;
     }
 
+    if (pin != _confirmPinController.text.trim()) {
+      _showSnack('PINs do not match.', isError: true);
+      return;
+    }
+
     setState(() => _loading = true);
 
     try {
@@ -50,7 +58,7 @@ class _RegisterPageState extends State<RegisterPage> {
       });
 
       if (!mounted) return;
-      _showSnack('Account created! Awaiting approval.', isError: false);
+      _showSnack('Your account was created successfully!', isError: false);
       Navigator.of(context).pop();
     } on PostgrestException catch (e) {
       if (!mounted) return;
@@ -107,6 +115,7 @@ class _RegisterPageState extends State<RegisterPage> {
     _phoneController.dispose();
     _rePhoneController.dispose();
     _pinController.dispose();
+    _confirmPinController.dispose();
     super.dispose();
   }
 
@@ -286,6 +295,31 @@ class _RegisterPageState extends State<RegisterPage> {
                                   ),
                                   onPressed: () => setState(
                                       () => _obscurePin = !_obscurePin),
+                                ),
+                              ),
+
+                              const SizedBox(height: 20),
+
+                              _buildLabel('Confirm PIN'),
+                              const SizedBox(height: 8),
+                              _buildTextField(
+                                controller: _confirmPinController,
+                                hint: 'Re-enter your PIN',
+                                icon: Icons.lock_outline_rounded,
+                                keyboardType: TextInputType.number,
+                                obscure: _obscureConfirmPin,
+                                maxLength: 4,
+                                suffixIcon: IconButton(
+                                  icon: Icon(
+                                    _obscureConfirmPin
+                                        ? Icons.visibility_off_outlined
+                                        : Icons.visibility_outlined,
+                                    color: Colors.grey[400],
+                                    size: 20,
+                                  ),
+                                  onPressed: () => setState(
+                                      () => _obscureConfirmPin =
+                                          !_obscureConfirmPin),
                                 ),
                               ),
 
