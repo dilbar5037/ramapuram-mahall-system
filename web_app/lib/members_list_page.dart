@@ -75,9 +75,16 @@ class _MembersListPageState extends State<MembersListPage> {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: const Row(
           children: [
-            Icon(Icons.warning_amber_rounded, color: Color(0xFFD32F2F), size: 22),
+            Icon(
+              Icons.warning_amber_rounded,
+              color: Color(0xFFD32F2F),
+              size: 22,
+            ),
             SizedBox(width: 8),
-            Text('Delete Member', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            Text(
+              'Delete Member',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            ),
           ],
         ),
         content: Text(
@@ -87,14 +94,19 @@ class _MembersListPageState extends State<MembersListPage> {
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancel', style: TextStyle(color: Color(0xFF6B7280))),
+            child: const Text(
+              'Cancel',
+              style: TextStyle(color: Color(0xFF6B7280)),
+            ),
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
               backgroundColor: const Color(0xFFD32F2F),
               foregroundColor: Colors.white,
               elevation: 0,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8),
+              ),
             ),
             onPressed: () => Navigator.of(ctx).pop(true),
             child: const Text('Delete'),
@@ -130,7 +142,8 @@ class _MembersListPageState extends State<MembersListPage> {
     if (m['gender'] != null && (m['gender'] as String).trim().isNotEmpty) {
       tags.add(m['gender'].toString().trim());
     }
-    if (m['occupation'] != null && (m['occupation'] as String).trim().isNotEmpty) {
+    if (m['occupation'] != null &&
+        (m['occupation'] as String).trim().isNotEmpty) {
       tags.add(m['occupation'].toString().trim());
     }
     return tags;
@@ -179,7 +192,9 @@ class _MembersListPageState extends State<MembersListPage> {
           : Center(
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 480),
-                child: _members.isEmpty ? _buildEmptyState() : _buildMembersList(),
+                child: _members.isEmpty
+                    ? _buildEmptyState()
+                    : _buildMembersList(),
               ),
             ),
       floatingActionButton: FloatingActionButton.extended(

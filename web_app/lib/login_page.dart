@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'register_page.dart';
-import 'home_page.dart';
 import 'session.dart' as app_session;
 
 class LoginPage extends StatefulWidget {
@@ -14,9 +13,9 @@ class LoginPage extends StatefulWidget {
 class _LoginPageState extends State<LoginPage>
     with SingleTickerProviderStateMixin {
   final _phoneController = TextEditingController();
-  final _pinController = TextEditingController();
+  final _passwordController = TextEditingController();
   bool _loading = false;
-  bool _obscurePin = true;
+  bool _obscurePassword = true;
   late AnimationController _animController;
   late Animation<double> _fadeAnim;
   late Animation<Offset> _slideAnim;
@@ -28,10 +27,7 @@ class _LoginPageState extends State<LoginPage>
       vsync: this,
       duration: const Duration(milliseconds: 800),
     );
-    _fadeAnim = CurvedAnimation(
-      parent: _animController,
-      curve: Curves.easeOut,
-    );
+    _fadeAnim = CurvedAnimation(parent: _animController, curve: Curves.easeOut);
     _slideAnim = Tween<Offset>(
       begin: const Offset(0, 0.12),
       end: Offset.zero,
@@ -42,55 +38,100 @@ class _LoginPageState extends State<LoginPage>
   @override
   void dispose() {
     _phoneController.dispose();
-    _pinController.dispose();
+    _passwordController.dispose();
     _animController.dispose();
     super.dispose();
   }
 
-  Future<void> _handleLogin() async {
-    final phone = _phoneController.text.trim();
-    final pin = _pinController.text.trim();
+  String? _normalizePhone(String raw) {
+    final digits = raw.replaceAll(RegExp(r'\D'), '');
+    if (digits.length == 10) return digits;
+    if (digits.length == 11 && digits.startsWith('0')) {
+      return digits.substring(1);
+    }
+    if (digits.length == 12 && digits.startsWith('91')) {
+      return digits.substring(2);
+    }
+    if (digits.length == 13 && digits.startsWith('091')) {
+      return digits.substring(3);
+    }
+    return null;
+  }
 
-    if (phone.isEmpty || pin.isEmpty) {
-      _showSnack('Please enter phone number and PIN', isError: true);
+  Future<void> _handleLogin() async {
+    final rawPhone = _phoneController.text.trim();
+    final password = _passwordController.text;
+
+    if (rawPhone.isEmpty || password.isEmpty) {
+      _showSnack('Please enter your mobile number and password', isError: true);
+      return;
+    }
+
+    final phone = _normalizePhone(rawPhone);
+    if (phone == null || !RegExp(r'^[6-9]\d{9}$').hasMatch(phone)) {
+      _showSnack(
+        'Please enter a valid 10-digit Indian mobile number',
+        isError: true,
+      );
       return;
     }
 
     setState(() => _loading = true);
 
     try {
-      final response = await Supabase.instance.client.rpc(
-        'login_user',
-        params: {'p_phone': phone, 'p_pin': pin},
-      );
+      final client = Supabase.instance.client;
+      final canonicalEmail = '$phone@accounts.ramapuram-mahall.local';
+      final legacyStaffEmail = '$phone@staff.ramapuram-mahall.local';
+
+      AuthResponse? authRes;
+      try {
+        // Attempt login with canonical account alias
+        authRes = await client.auth.signInWithPassword(
+          email: canonicalEmail,
+          password: password,
+        );
+      } on AuthException catch (e) {
+        // Fallback for unmigrated staff accounts
+        if (e.message.toLowerCase().contains('invalid login credentials')) {
+          try {
+            authRes = await client.auth.signInWithPassword(
+              email: legacyStaffEmail,
+              password: password,
+            );
+          } catch (_) {
+            rethrow; // Throw original invalid credentials error
+          }
+        } else {
+          rethrow;
+        }
+      }
 
       if (!mounted) return;
 
-      if (response == null || (response is List && response.isEmpty)) {
-        debugPrint('Login failed');
-        _showSnack('Invalid phone number or PIN. Please try again.',
-            isError: true);
-      } else {
-        debugPrint('Login success: $response');
-        final house = (response as List).first as Map<String, dynamic>;
-        final houseId = house['id'].toString();
-        final houseNumber = house['mahall_house_number']?.toString() ?? '';
-        await app_session.Session.instance.saveSession(
-          houseId: houseId,
-          houseNumber: houseNumber,
+      if (authRes.session == null) {
+        _showSnack(
+          'Invalid mobile number or password. Please try again.',
+          isError: true,
         );
-        if (!mounted) return;
-        Navigator.of(context).pushReplacement(
-          MaterialPageRoute(
-            builder: (_) =>
-                HomePage(houseId: houseId, houseNumber: houseNumber),
-          ),
-        );
+        return;
       }
+
+      // Clear previous active-module selection so AppSessionGate can perform
+      // fresh post-login routing via its onAuthStateChange subscription.
+      await app_session.Session.instance.clearActiveModule();
+    } on AuthException catch (e) {
+      debugPrint('Auth error: ${e.message}');
+      if (!mounted) return;
+      _showSnack(
+        e.message.toLowerCase().contains('invalid')
+            ? 'Incorrect mobile number or password.'
+            : e.message,
+        isError: true,
+      );
     } catch (e) {
       debugPrint('Login error: $e');
       if (!mounted) return;
-      _showSnack('Something went wrong. Please try again.', isError: true);
+      _showSnack('Connection error. Please try again.', isError: true);
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -110,7 +151,9 @@ class _LoginPageState extends State<LoginPage>
             Expanded(child: Text(message)),
           ],
         ),
-        backgroundColor: isError ? const Color(0xFFE53935) : const Color(0xFF2E7D32),
+        backgroundColor: isError
+            ? const Color(0xFFE53935)
+            : const Color(0xFF2E7D32),
         behavior: SnackBarBehavior.floating,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
         margin: const EdgeInsets.all(16),
@@ -176,7 +219,7 @@ class _LoginPageState extends State<LoginPage>
                               color: Colors.white,
                               boxShadow: [
                                 BoxShadow(
-                                  color: Colors.black.withOpacity(0.15),
+                                  color: Colors.black.withValues(alpha: 0.15),
                                   blurRadius: 20,
                                   offset: const Offset(0, 8),
                                 ),
@@ -201,105 +244,129 @@ class _LoginPageState extends State<LoginPage>
                               letterSpacing: 0.5,
                             ),
                           ),
-                          const SizedBox(height: 4),
+                          const SizedBox(height: 6),
                           Text(
-                            'Member Portal',
+                            'Household & Staff Portal',
                             style: TextStyle(
                               fontSize: 14,
-                              color: Colors.white.withOpacity(0.8),
-                              letterSpacing: 1.2,
+                              color: Colors.white.withValues(alpha: 0.85),
                             ),
                           ),
 
-                          const SizedBox(height: 40),
+                          const SizedBox(height: 28),
 
-                          // ── Card ──
-                          Container(
-                            padding: const EdgeInsets.all(28),
-                            decoration: BoxDecoration(
-                              color: Colors.white,
-                              borderRadius: BorderRadius.circular(24),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: Colors.black.withOpacity(0.08),
-                                  blurRadius: 30,
-                                  offset: const Offset(0, 12),
-                                ),
-                              ],
+                          // ── Login Card ──
+                          Card(
+                            elevation: 8,
+                            shadowColor: Colors.black.withValues(alpha: 0.12),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(20),
                             ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                const Text(
-                                  'Sign in',
-                                  style: TextStyle(
-                                    fontSize: 20,
-                                    fontWeight: FontWeight.bold,
-                                    color: Color(0xFF1A1A2E),
-                                  ),
-                                ),
-
-                                const SizedBox(height: 28),
-
-                                // ── Phone Field ──
-                                _buildLabel('Phone Number'),
-                                const SizedBox(height: 8),
-                                _buildTextField(
-                                  controller: _phoneController,
-                                  hint: 'Enter your phone number',
-                                  icon: Icons.phone_outlined,
-                                  keyboardType: TextInputType.phone,
-                                ),
-
-                                const SizedBox(height: 20),
-
-                                // ── PIN Field ──
-                                _buildLabel('PIN'),
-                                const SizedBox(height: 8),
-                                _buildTextField(
-                                  controller: _pinController,
-                                  hint: '4-digit PIN',
-                                  icon: Icons.lock_outline_rounded,
-                                  keyboardType: TextInputType.number,
-                                  obscure: _obscurePin,
-                                  maxLength: 4,
-                                  suffixIcon: IconButton(
-                                    icon: Icon(
-                                      _obscurePin
-                                          ? Icons.visibility_off_outlined
-                                          : Icons.visibility_outlined,
-                                      color: Colors.grey[400],
-                                      size: 20,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 28,
+                                vertical: 32,
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  const Text(
+                                    'Sign In',
+                                    style: TextStyle(
+                                      fontSize: 20,
+                                      fontWeight: FontWeight.bold,
+                                      color: Color(0xFF1B5E20),
                                     ),
-                                    onPressed: () => setState(
-                                        () => _obscurePin = !_obscurePin),
+                                    textAlign: TextAlign.center,
                                   ),
-                                ),
+                                  const SizedBox(height: 24),
 
-                                const SizedBox(height: 32),
+                                  // Mobile input
+                                  TextFormField(
+                                    controller: _phoneController,
+                                    keyboardType: TextInputType.phone,
+                                    decoration: InputDecoration(
+                                      labelText: 'Mobile Number',
+                                      hintText: '10-digit mobile number',
+                                      prefixIcon: const Icon(
+                                        Icons.phone_rounded,
+                                        color: Color(0xFF2E7D32),
+                                      ),
+                                      border: OutlineInputBorder(
+                                        borderRadius: BorderRadius.circular(12),
+                                      ),
+                                      focusedBorder: OutlineInputBorder(
+                                        borderRadius: BorderRadius.circular(12),
+                                        borderSide: const BorderSide(
+                                          color: Color(0xFF2E7D32),
+                                          width: 2,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
 
-                                // ── Login Button ──
-                                SizedBox(
-                                  width: double.infinity,
-                                  height: 52,
-                                  child: ElevatedButton(
+                                  const SizedBox(height: 18),
+
+                                  // Password input
+                                  TextFormField(
+                                    controller: _passwordController,
+                                    obscureText: _obscurePassword,
+                                    decoration: InputDecoration(
+                                      labelText: 'Password',
+                                      prefixIcon: const Icon(
+                                        Icons.lock_rounded,
+                                        color: Color(0xFF2E7D32),
+                                      ),
+                                      suffixIcon: IconButton(
+                                        icon: Icon(
+                                          _obscurePassword
+                                              ? Icons.visibility_off_rounded
+                                              : Icons.visibility_rounded,
+                                          color: Colors.grey,
+                                        ),
+                                        onPressed: () {
+                                          setState(() {
+                                            _obscurePassword =
+                                                !_obscurePassword;
+                                          });
+                                        },
+                                      ),
+                                      border: OutlineInputBorder(
+                                        borderRadius: BorderRadius.circular(12),
+                                      ),
+                                      focusedBorder: OutlineInputBorder(
+                                        borderRadius: BorderRadius.circular(12),
+                                        borderSide: const BorderSide(
+                                          color: Color(0xFF2E7D32),
+                                          width: 2,
+                                        ),
+                                      ),
+                                    ),
+                                    onFieldSubmitted: (_) => _handleLogin(),
+                                  ),
+
+                                  const SizedBox(height: 26),
+
+                                  // Submit button
+                                  ElevatedButton(
                                     onPressed: _loading ? null : _handleLogin,
                                     style: ElevatedButton.styleFrom(
                                       backgroundColor: const Color(0xFF2E7D32),
                                       foregroundColor: Colors.white,
-                                      disabledBackgroundColor:
-                                          const Color(0xFF2E7D32).withOpacity(0.6),
-                                      elevation: 0,
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(14),
+                                      padding: const EdgeInsets.symmetric(
+                                        vertical: 14,
                                       ),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(12),
+                                      ),
+                                      elevation: 2,
                                     ),
                                     child: _loading
                                         ? const SizedBox(
-                                            height: 22,
-                                            width: 22,
+                                            height: 20,
+                                            width: 20,
                                             child: CircularProgressIndicator(
-                                              strokeWidth: 2.5,
+                                              strokeWidth: 2,
                                               color: Colors.white,
                                             ),
                                           )
@@ -308,46 +375,47 @@ class _LoginPageState extends State<LoginPage>
                                             style: TextStyle(
                                               fontSize: 16,
                                               fontWeight: FontWeight.w600,
-                                              letterSpacing: 0.5,
                                             ),
                                           ),
                                   ),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
                           ),
 
                           const SizedBox(height: 20),
 
-                          // ── Register Link ──
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
+                          // ── Register Household Link ──
+                          Wrap(
+                            alignment: WrapAlignment.center,
+                            crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
                               Text(
-                                "Don't have an account? ",
+                                "New household resident? ",
                                 style: TextStyle(
-                                  color: Colors.grey[600],
                                   fontSize: 14,
+                                  color: Colors.grey.shade700,
                                 ),
                               ),
-                              GestureDetector(
-                                onTap: () => Navigator.of(context).push(
-                                  MaterialPageRoute(
-                                      builder: (_) => const RegisterPage()),
-                                ),
+                              TextButton(
+                                onPressed: () {
+                                  Navigator.of(context).push(
+                                    MaterialPageRoute(
+                                      builder: (_) => const RegisterPage(),
+                                    ),
+                                  );
+                                },
                                 child: const Text(
-                                  'Register',
+                                  'Register Household',
                                   style: TextStyle(
-                                    color: Color(0xFF2E7D32),
                                     fontSize: 14,
                                     fontWeight: FontWeight.bold,
+                                    color: Color(0xFF2E7D32),
                                   ),
                                 ),
                               ),
                             ],
                           ),
-
-                          const SizedBox(height: 24),
                         ],
                       ),
                     ),
@@ -357,59 +425,6 @@ class _LoginPageState extends State<LoginPage>
             ),
           ),
         ],
-      ),
-    );
-  }
-
-  Widget _buildLabel(String text) {
-    return Text(
-      text,
-      style: const TextStyle(
-        fontSize: 13,
-        fontWeight: FontWeight.w600,
-        color: Color(0xFF374151),
-        letterSpacing: 0.3,
-      ),
-    );
-  }
-
-  Widget _buildTextField({
-    required TextEditingController controller,
-    required String hint,
-    required IconData icon,
-    TextInputType keyboardType = TextInputType.text,
-    bool obscure = false,
-    int? maxLength,
-    Widget? suffixIcon,
-  }) {
-    return TextField(
-      controller: controller,
-      keyboardType: keyboardType,
-      obscureText: obscure,
-      maxLength: maxLength,
-      style: const TextStyle(fontSize: 15, color: Color(0xFF1A1A2E)),
-      decoration: InputDecoration(
-        hintText: hint,
-        hintStyle: TextStyle(color: Colors.grey[400], fontSize: 14),
-        prefixIcon: Icon(icon, color: const Color(0xFF2E7D32), size: 20),
-        suffixIcon: suffixIcon,
-        counterText: '',
-        filled: true,
-        fillColor: const Color(0xFFF8FAF8),
-        contentPadding:
-            const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide(color: Colors.grey[200]!, width: 1.5),
-        ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide(color: Colors.grey[200]!, width: 1.5),
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: Color(0xFF2E7D32), width: 2),
-        ),
       ),
     );
   }

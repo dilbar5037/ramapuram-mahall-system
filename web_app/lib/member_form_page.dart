@@ -44,8 +44,6 @@ class _MemberFormPageState extends State<MemberFormPage> {
   final _diseaseController = TextEditingController();
   bool _handicapped = false;
 
-  // ── Financial ────────────────────────────────────────────
-  final _incomeController = TextEditingController();
 
   // ── Other ─────────────────────────────────────────────────
   final _remarksController = TextEditingController();
@@ -75,7 +73,6 @@ class _MemberFormPageState extends State<MemberFormPage> {
       _educationController.text = m['education']?.toString() ?? '';
       _occupationController.text = m['occupation']?.toString() ?? '';
       _diseaseController.text = m['disease']?.toString() ?? '';
-      _incomeController.text = m['income']?.toString() ?? '';
       _remarksController.text = m['remarks']?.toString() ?? '';
 
       _handicapped = m['handicapped'] == true;
@@ -97,7 +94,6 @@ class _MemberFormPageState extends State<MemberFormPage> {
     _occupationController.dispose();
     _madrasaController.dispose();
     _diseaseController.dispose();
-    _incomeController.dispose();
     _remarksController.dispose();
     super.dispose();
   }
@@ -153,9 +149,6 @@ class _MemberFormPageState extends State<MemberFormPage> {
           ? _diseaseController.text.trim()
           : null,
       'handicapped': _handicapped,
-      'income': _incomeController.text.trim().isNotEmpty
-          ? _incomeController.text.trim()
-          : null,
       'remarks': _remarksController.text.trim().isNotEmpty
           ? _remarksController.text.trim()
           : null,
@@ -511,18 +504,10 @@ class _MemberFormPageState extends State<MemberFormPage> {
                     ],
                   ),
 
-                  // ── Section 4: Financial & Remarks ─────────────────
+                  // ── Section 4: Remarks ────────────────────────────
                   _sectionCard(
-                    title: 'FINANCIAL & REMARKS',
+                    title: 'REMARKS',
                     children: [
-                      _field(
-                        controller: _incomeController,
-                        label: 'Monthly Income (₹)',
-                        icon: Icons.currency_rupee_rounded,
-                        keyboardType: TextInputType.number,
-                        formatters: [FilteringTextInputFormatter.digitsOnly],
-                        hint: 'e.g. 15000',
-                      ),
                       _field(
                         controller: _remarksController,
                         label: 'Remarks',

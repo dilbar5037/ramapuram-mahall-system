@@ -124,7 +124,29 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
       } else if (fa == false) {
         _fatherAlive = false;
       }
+    } else {
+      _loadParentHouseDefaults();
     }
+  }
+
+  Future<void> _loadParentHouseDefaults() async {
+    try {
+      final res = await Supabase.instance.client
+          .from('houses')
+          .select('mahall_ward_number, locality')
+          .eq('id', widget.houseId)
+          .maybeSingle();
+      if (res != null && mounted) {
+        setState(() {
+          if (res['mahall_ward_number'] != null) {
+            _wardNumber = _valid(res['mahall_ward_number'], _wardNumbers);
+          }
+          if (res['locality'] != null && res['locality'].toString().trim().isNotEmpty) {
+            _locality = res['locality'].toString().trim();
+          }
+        });
+      }
+    } catch (_) {}
   }
 
   /// Returns [value] only if it exists in [opts], otherwise null.
@@ -204,17 +226,11 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
 
     try {
       if (_isEditMode) {
-        debugPrint(
-          'HouseDetailsPage: updating id=${widget.existingData!['id']}',
-        );
         await Supabase.instance.client
             .from('house_details')
             .update(payload)
             .eq('id', widget.existingData!['id']);
       } else {
-        debugPrint(
-          'HouseDetailsPage: inserting for house_id=${widget.houseId}',
-        );
         await Supabase.instance.client.from('house_details').insert(payload);
       }
       if (!mounted) return;
@@ -236,10 +252,7 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
 
   // ── Helper UI Widgets ──────────────────────────────────────
 
-  Widget _sectionCard({
-    required String title,
-    required List<Widget> children,
-  }) {
+  Widget _sectionCard({required String title, required List<Widget> children}) {
     return Container(
       margin: const EdgeInsets.only(bottom: 16),
       decoration: BoxDecoration(
@@ -329,7 +342,10 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
             style: const TextStyle(fontSize: 14, color: Color(0xFF111827)),
             decoration: InputDecoration(
               hintText: hint,
-              hintStyle: const TextStyle(color: Color(0xFF9CA3AF), fontSize: 13),
+              hintStyle: const TextStyle(
+                color: Color(0xFF9CA3AF),
+                fontSize: 13,
+              ),
               prefixIcon: Icon(icon, color: _green, size: 18),
               filled: true,
               fillColor: const Color(0xFFF9FAFB),
@@ -355,7 +371,9 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
               ),
             ),
             validator: (v) {
-              if (required && (v == null || v.trim().isEmpty)) return 'Required';
+              if (required && (v == null || v.trim().isEmpty)) {
+                return 'Required';
+              }
               if (extraValidator != null) return extraValidator(v);
               return null;
             },
@@ -451,7 +469,10 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
                   // ── House badge header ──
                   Container(
                     margin: const EdgeInsets.only(bottom: 16),
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 12,
+                    ),
                     decoration: BoxDecoration(
                       color: const Color(0xFFE8F5E9),
                       borderRadius: BorderRadius.circular(12),
@@ -545,7 +566,8 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
                         value: _localitiesFor(_wardNumber).contains(_locality)
                             ? _locality
                             : null,
-                        helperText: _locality != null &&
+                        helperText:
+                            _locality != null &&
                                 !_localitiesFor(_wardNumber).contains(_locality)
                             ? 'Existing locality "$_locality" is not listed for Ward ${_wardNumber ?? '—'}; select a locality to replace it.'
                             : null,
