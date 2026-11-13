@@ -123,12 +123,6 @@ Deno.serve(async (req: Request) => {
     typeof body.mahall_house_number === "string"
       ? body.mahall_house_number.trim().toUpperCase()
       : "";
-  const rawHouseName =
-    typeof body.house_name === "string" ? body.house_name.trim() : "";
-  const rawHeadName =
-    typeof body.head_name === "string" ? body.head_name.trim() : "";
-  const rawContactPhone =
-    typeof body.contact_phone === "string" ? body.contact_phone.trim() : "";
   const rawPhone =
     typeof body.phone_number === "string" ? body.phone_number.trim() : "";
   const rawPassword =
@@ -141,15 +135,6 @@ Deno.serve(async (req: Request) => {
   }
   if (rawHouseNumber.length > 20) {
     return jsonErr("Invalid Mahall house number format", 400);
-  }
-  if (!rawHouseName) {
-    return jsonErr("House name is required", 400);
-  }
-  if (!rawHeadName) {
-    return jsonErr("Head of household name is required", 400);
-  }
-  if (!rawContactPhone) {
-    return jsonErr("Household contact phone is required", 400);
   }
   if (!rawPhone) {
     return jsonErr("Login mobile number is required", 400);
@@ -169,14 +154,6 @@ Deno.serve(async (req: Request) => {
   if (!phone || !/^[6-9]\d{9}$/.test(phone)) {
     return jsonErr(
       "Invalid login mobile number. Provide a valid 10-digit Indian mobile number.",
-      400,
-    );
-  }
-
-  const contactPhone = normalisePhone(rawContactPhone);
-  if (!contactPhone || !/^[6-9]\d{9}$/.test(contactPhone)) {
-    return jsonErr(
-      "Invalid household contact phone. Provide a valid 10-digit Indian mobile number.",
       400,
     );
   }
@@ -647,9 +624,6 @@ Deno.serve(async (req: Request) => {
           p_auth_user_id: createdUserId,
           p_phone_number: phone,
           p_mahall_house_number: rawHouseNumber,
-          p_house_name: rawHouseName,
-          p_head_name: rawHeadName,
-          p_contact_phone: contactPhone,
         },
       );
       rpcResult = res.data;

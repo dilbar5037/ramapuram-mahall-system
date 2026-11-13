@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'members_list_page.dart';
 
 class HouseDetailsPage extends StatefulWidget {
   final String houseId;
@@ -9,11 +10,29 @@ class HouseDetailsPage extends StatefulWidget {
   /// Pass existing data to pre-fill the form in edit mode.
   final Map<String, dynamic>? existingData;
 
+  /// Whether to automatically navigate to [MembersListPage] upon the first
+  /// successful save of house details when no family members exist.
+  /// Defaults to false so staff or ordinary callers never trigger automatic redirects.
+  final bool autoNavigateToAddMemberOnFirstSave;
+
+  /// Visible for testing: mock hook for database save.
+  @visibleForTesting
+  static Future<void> Function(
+    Map<String, dynamic> payload, {
+    required bool isEdit,
+  })?
+  testSaveHandler;
+
+  /// Visible for testing: mock hook to verify if household has members.
+  @visibleForTesting
+  static Future<bool> Function(String houseId)? testHasMembersHandler;
+
   const HouseDetailsPage({
     super.key,
     required this.houseId,
     required this.houseNumber,
     this.existingData,
+    this.autoNavigateToAddMemberOnFirstSave = false,
   });
 
   @override
@@ -141,7 +160,8 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
           if (res['mahall_ward_number'] != null) {
             _wardNumber = _valid(res['mahall_ward_number'], _wardNumbers);
           }
-          if (res['locality'] != null && res['locality'].toString().trim().isNotEmpty) {
+          if (res['locality'] != null &&
+              res['locality'].toString().trim().isNotEmpty) {
             _locality = res['locality'].toString().trim();
           }
         });
@@ -193,6 +213,8 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
   }
 
   Future<void> _submit() async {
+    if (_submitting) return;
+
     if (widget.houseNumber.trim().isEmpty) {
       debugPrint('ERROR: houseNumber is empty; stopping house details insert.');
       return;
@@ -226,21 +248,70 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
 
     try {
       if (_isEditMode) {
-        await Supabase.instance.client
-            .from('house_details')
-            .update(payload)
-            .eq('id', widget.existingData!['id']);
+        if (HouseDetailsPage.testSaveHandler != null) {
+          await HouseDetailsPage.testSaveHandler!(payload, isEdit: true);
+        } else {
+          await Supabase.instance.client
+              .from('house_details')
+              .update(payload)
+              .eq('id', widget.existingData!['id']);
+        }
+        if (!mounted) return;
+        _showSnack('House details updated successfully', isError: false);
+        Navigator.of(context).pop(true);
       } else {
-        await Supabase.instance.client.from('house_details').insert(payload);
+        if (HouseDetailsPage.testSaveHandler != null) {
+          await HouseDetailsPage.testSaveHandler!(payload, isEdit: false);
+        } else {
+          await Supabase.instance.client.from('house_details').insert(payload);
+        }
+        if (!mounted) return;
+        _showSnack('House details saved successfully', isError: false);
+
+        // Only resident first-time onboarding with explicit flag may auto-navigate to Add Member
+        if (!widget.autoNavigateToAddMemberOnFirstSave) {
+          Navigator.of(context).pop(true);
+          return;
+        }
+
+        // Verify whether the household has no existing members before auto-opening Add Family Member
+        bool hasMembers = false;
+        try {
+          if (HouseDetailsPage.testHasMembersHandler != null) {
+            hasMembers = await HouseDetailsPage.testHasMembersHandler!(
+              widget.houseId,
+            );
+          } else {
+            final memberCheck = await Supabase.instance.client
+                .from('members')
+                .select('id')
+                .eq('house_id', widget.houseId)
+                .limit(1);
+            hasMembers = memberCheck.isNotEmpty;
+          }
+        } catch (e) {
+          debugPrint('Member existence check error: $e');
+        }
+
+        if (!mounted) return;
+
+        if (!hasMembers) {
+          try {
+            await Navigator.of(context).pushReplacement(
+              MaterialPageRoute(
+                builder: (_) => MembersListPage(houseId: widget.houseId),
+              ),
+            );
+          } catch (navError) {
+            debugPrint('Navigation error to MembersListPage: $navError');
+            if (mounted) {
+              Navigator.of(context).pop(true);
+            }
+          }
+        } else {
+          Navigator.of(context).pop(true);
+        }
       }
-      if (!mounted) return;
-      _showSnack(
-        _isEditMode
-            ? 'House details updated successfully'
-            : 'House details saved successfully',
-        isError: false,
-      );
-      Navigator.of(context).pop(true);
     } catch (e) {
       debugPrint('HouseDetailsPage submit error: $e');
       if (!mounted) return;
@@ -575,11 +646,19 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
                       ),
                       _field(
                         controller: _phoneController,
-                        label: 'Phone Number',
+                        label: 'Household Contact Phone',
                         icon: Icons.phone_outlined,
                         keyboardType: TextInputType.phone,
                         formatters: [FilteringTextInputFormatter.digitsOnly],
+                        required: true,
                         hint: '10-digit mobile number',
+                        extraValidator: (v) {
+                          final trimmed = v?.trim() ?? '';
+                          if (!RegExp(r'^[6-9]\d{9}$').hasMatch(trimmed)) {
+                            return 'Enter a valid 10-digit Indian mobile number';
+                          }
+                          return null;
+                        },
                       ),
                       _field(
                         controller: _whatsAppNumberController,

@@ -11,9 +11,6 @@ class RegisterPage extends StatefulWidget {
 
 class _RegisterPageState extends State<RegisterPage> {
   final _mahallNumberController = TextEditingController();
-  final _houseNameController = TextEditingController();
-  final _headNameController = TextEditingController();
-  final _contactPhoneController = TextEditingController();
   final _phoneController = TextEditingController();
   final _rePhoneController = TextEditingController();
   final _passwordController = TextEditingController();
@@ -25,9 +22,6 @@ class _RegisterPageState extends State<RegisterPage> {
   @override
   void dispose() {
     _mahallNumberController.dispose();
-    _houseNameController.dispose();
-    _headNameController.dispose();
-    _contactPhoneController.dispose();
     _phoneController.dispose();
     _rePhoneController.dispose();
     _passwordController.dispose();
@@ -54,9 +48,6 @@ class _RegisterPageState extends State<RegisterPage> {
 
   Future<void> _handleRegister() async {
     final mahallNumber = _mahallNumberController.text.trim();
-    final houseName = _houseNameController.text.trim();
-    final headName = _headNameController.text.trim();
-    final rawContactPhone = _contactPhoneController.text.trim();
     final rawPhone = _phoneController.text.trim();
     final rawRePhone = _rePhoneController.text.trim();
     final password = _passwordController.text;
@@ -65,27 +56,6 @@ class _RegisterPageState extends State<RegisterPage> {
     if (mahallNumber.isEmpty) {
       _showSnack(
         'Please enter your official Mahall House Number',
-        isError: true,
-      );
-      return;
-    }
-    if (houseName.isEmpty) {
-      _showSnack('Please enter your House Name', isError: true);
-      return;
-    }
-    if (headName.isEmpty) {
-      _showSnack('Please enter Head of Household Name', isError: true);
-      return;
-    }
-    if (rawContactPhone.isEmpty) {
-      _showSnack('Please enter Household Contact Phone Number', isError: true);
-      return;
-    }
-    final contactPhone = _normalizePhone(rawContactPhone);
-    if (contactPhone == null ||
-        !RegExp(r'^[6-9]\d{9}$').hasMatch(contactPhone)) {
-      _showSnack(
-        'Please enter a valid 10-digit Indian household contact number',
         isError: true,
       );
       return;
@@ -129,9 +99,6 @@ class _RegisterPageState extends State<RegisterPage> {
         'register-household',
         body: {
           'mahall_house_number': mahallNumber,
-          'house_name': houseName,
-          'head_name': headName,
-          'contact_phone': contactPhone,
           'phone_number': phone,
           'password': password,
           'confirm_password': confirmPassword,
@@ -158,7 +125,7 @@ class _RegisterPageState extends State<RegisterPage> {
       if (!mounted) return;
 
       _showSnack(
-        'Registration successful! Please complete your household details and submit for approval.',
+        'Registration successful! Complete your household and family details whenever you are ready.',
         isError: false,
       );
 
@@ -266,58 +233,6 @@ class _RegisterPageState extends State<RegisterPage> {
                         hintText: 'e.g. M-104',
                         prefixIcon: const Icon(
                           Icons.pin_rounded,
-                          color: Color(0xFF2E7D32),
-                        ),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-
-                    // House Name
-                    TextFormField(
-                      controller: _houseNameController,
-                      decoration: InputDecoration(
-                        labelText: 'House Name *',
-                        hintText: 'e.g. Baitul Noor',
-                        prefixIcon: const Icon(
-                          Icons.home_rounded,
-                          color: Color(0xFF2E7D32),
-                        ),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-
-                    // Head of Household Name
-                    TextFormField(
-                      controller: _headNameController,
-                      decoration: InputDecoration(
-                        labelText: 'Head of Household Name *',
-                        hintText: 'e.g. Abdul Rahman',
-                        prefixIcon: const Icon(
-                          Icons.person_rounded,
-                          color: Color(0xFF2E7D32),
-                        ),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-
-                    // Household Contact Phone
-                    TextFormField(
-                      controller: _contactPhoneController,
-                      keyboardType: TextInputType.phone,
-                      decoration: InputDecoration(
-                        labelText: 'Household Contact Phone *',
-                        hintText: 'Family contact number',
-                        prefixIcon: const Icon(
-                          Icons.contact_phone_rounded,
                           color: Color(0xFF2E7D32),
                         ),
                         border: OutlineInputBorder(

@@ -45,20 +45,34 @@ class _CommitteeAccountApi {
 String _accountError(Object error) =>
     error.toString().replaceFirst('Exception: ', '');
 
-String? _normalizeStaffPhone(String value) {
-  final digits = value.replaceAll(RegExp(r'\D'), '');
-  if (digits.length == 10) return digits;
-  if (digits.length == 11 && digits.startsWith('0')) {
-    return digits.substring(1);
+@visibleForTesting
+String? normalizeStaffPhone(String value) {
+  final trimmed = value.trim();
+  if (trimmed.isEmpty) return null;
+  // Reject numbers containing letters or invalid characters (allow only digits, whitespace, +, -, (, ))
+  if (RegExp(r'[^\d\s+\-()]').hasMatch(trimmed)) return null;
+
+  final digits = trimmed.replaceAll(RegExp(r'\D'), '');
+  String? candidate;
+  if (digits.length == 10) {
+    candidate = digits;
+  } else if (digits.length == 11 && digits.startsWith('0')) {
+    candidate = digits.substring(1);
+  } else if (digits.length == 12 && digits.startsWith('91')) {
+    candidate = digits.substring(2);
+  } else if (digits.length == 13 && digits.startsWith('091')) {
+    candidate = digits.substring(3);
+  } else {
+    return null;
   }
-  if (digits.length == 12 && digits.startsWith('91')) {
-    return digits.substring(2);
-  }
-  if (digits.length == 13 && digits.startsWith('091')) {
-    return digits.substring(3);
+
+  if (RegExp(r'^[6-9][0-9]{9}$').hasMatch(candidate)) {
+    return candidate;
   }
   return null;
 }
+
+String? _normalizeStaffPhone(String value) => normalizeStaffPhone(value);
 
 Map<String, dynamic> _accountMap(Object? value) =>
     value is Map ? Map<String, dynamic>.from(value) : <String, dynamic>{};
@@ -77,7 +91,11 @@ class StaffCommitteeAccountsPage extends StatelessWidget {
   static Future<Map<String, dynamic>> Function(
     String action,
     Map<String, dynamic> values,
-  )? testApiHandler;
+  )?
+  testApiHandler;
+
+  @visibleForTesting
+  static String? testCurrentUserId;
 
   @override
   Widget build(BuildContext context) {
@@ -100,6 +118,7 @@ class _CommitteeAccountsViewState extends State<_CommitteeAccountsView> {
   final _searchController = TextEditingController();
   Timer? _debounce;
   List<Map<String, dynamic>> _accounts = [];
+  List<Map<String, dynamic>> _pendingCleanups = [];
   int _total = 0;
   int _offset = 0;
   bool _loading = true;
@@ -113,7 +132,7 @@ class _CommitteeAccountsViewState extends State<_CommitteeAccountsView> {
   @override
   void initState() {
     super.initState();
-    if (widget.isAdmin) _loadAccounts(reset: true);
+    _loadAccounts(reset: true);
   }
 
   @override
@@ -124,7 +143,6 @@ class _CommitteeAccountsViewState extends State<_CommitteeAccountsView> {
   }
 
   Future<void> _loadAccounts({required bool reset}) async {
-    if (!widget.isAdmin) return;
     final sequence = ++_sequence;
     if (reset) {
       setState(() {
@@ -148,9 +166,13 @@ class _CommitteeAccountsViewState extends State<_CommitteeAccountsView> {
       final rows = (response['members'] as List? ?? const [])
           .map(_accountMap)
           .toList();
+      final pending = (response['pending_cleanups'] as List? ?? const [])
+          .map(_accountMap)
+          .toList();
       if (!mounted) return;
       setState(() {
         _accounts = reset ? rows : [..._accounts, ...rows];
+        _pendingCleanups = pending;
         _total = response['total'] is int ? response['total'] as int : 0;
         _offset = _accounts.length;
         _error = null;
@@ -209,7 +231,7 @@ class _CommitteeAccountsViewState extends State<_CommitteeAccountsView> {
           password: password,
         );
       }
-      if (widget.isAdmin && mounted) _loadAccounts(reset: true);
+      if (mounted) _loadAccounts(reset: true);
     } catch (error) {
       if (!mounted) return;
       _showMessage(_accountError(error), isError: true);
@@ -266,41 +288,185 @@ class _CommitteeAccountsViewState extends State<_CommitteeAccountsView> {
       ) ??
       false;
 
-  Future<void> _setActive(
-    Map<String, dynamic> account, {
-    required bool active,
-  }) async {
+  Future<void> _confirmRemove(Map<String, dynamic> account) async {
+    final hasHousehold = account['has_household_account'] == true;
+    final String title;
+    final String message;
+    final String actionLabel;
+
+    if (hasHousehold) {
+      title = 'Remove Committee Access?';
+      message =
+          'Committee access will be removed immediately for this member.\n\n'
+          'Their household account mapping, household records, family data, and phone identity mapping will be preserved.\n\n'
+          'Their existing sign-in status and any account ban status will remain unchanged. This action does not unban the account or guarantee that sign-in is currently available.';
+      actionLabel = 'Remove committee access';
+    } else {
+      title = 'Permanently Remove Committee Member?';
+      message =
+          'This committee member will be permanently deleted.\n\n'
+          'Their associated authentication account will also be deleted via backend cleanup. If authentication cleanup cannot be completed immediately, it will remain pending and retryable.';
+      actionLabel = 'Remove permanently';
+    }
+
     final confirmed = await _confirm(
-      title: active ? 'Reactivate account?' : 'Deactivate account?',
-      message: active
-          ? 'This will enable this member to sign in again.'
-          : 'This prevents sign-in for this member. Continue?',
-      action: active ? 'Reactivate' : 'Deactivate',
+      title: title,
+      message: message,
+      action: actionLabel,
     );
     if (!confirmed || !mounted) return;
+    await _removeAccount(account);
+  }
+
+  Future<void> _removeAccount(Map<String, dynamic> account) async {
     setState(() => _actionBusy = true);
     try {
-      await _CommitteeAccountApi.call(
-        active ? 'reactivate' : 'deactivate',
+      final response = await _CommitteeAccountApi.call(
+        'remove',
         values: {'target_id': account['id'].toString()},
       );
       if (!mounted) return;
-      _showMessage(active ? 'Account reactivated' : 'Account deactivated');
-      await _loadAccounts(reset: true);
+      final message = response['message'] as String? ??
+          'Committee member removed successfully.';
+      _showMessage(message);
     } catch (error) {
       if (!mounted) return;
       _showMessage(_accountError(error), isError: true);
-      await _loadAccounts(reset: true);
     } finally {
-      if (mounted) setState(() => _actionBusy = false);
+      if (mounted) {
+        setState(() => _actionBusy = false);
+        await _loadAccounts(reset: true);
+      }
     }
   }
 
+  Future<void> _retryCleanup(String committeeMemberId) async {
+    if (committeeMemberId.isEmpty) return;
+    setState(() => _actionBusy = true);
+    try {
+      final response = await _CommitteeAccountApi.call(
+        'retry_auth_cleanup',
+        values: {'committee_member_id': committeeMemberId},
+      );
+      if (!mounted) return;
+      final message = response['message'] as String? ??
+          'Auth cleanup completed successfully.';
+      _showMessage(message);
+    } catch (error) {
+      if (!mounted) return;
+      _showMessage(_accountError(error), isError: true);
+    } finally {
+      if (mounted) {
+        setState(() => _actionBusy = false);
+        await _loadAccounts(reset: true);
+      }
+    }
+  }
+
+  Widget _buildPendingCleanupsSection() {
+    if (_pendingCleanups.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+      child: Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: const Color(0xFFFFF3E0),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: const Color(0xFFFFB74D)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                const Icon(
+                  Icons.warning_amber_rounded,
+                  color: Color(0xFFE65100),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Pending Authentication Cleanups (${_pendingCleanups.length})',
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFFE65100),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              'Committee access has been removed, but Auth account cleanup still requires completion.',
+              style: TextStyle(fontSize: 13, color: Color(0xFF5D4037)),
+            ),
+            const SizedBox(height: 12),
+            for (var i = 0; i < _pendingCleanups.length; i++) ...[
+              if (i > 0) const Divider(height: 16),
+              _buildPendingCleanupCard(_pendingCleanups[i], i + 1),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPendingCleanupCard(Map<String, dynamic> cleanup, int index) {
+    final status = cleanup['status']?.toString() ?? 'pending';
+    final attempts = cleanup['attempts']?.toString() ?? '0';
+    final lastAttempt = cleanup['last_attempt_at']?.toString();
+    final committeeMemberId =
+        cleanup['committee_member_id']?.toString() ?? '';
+
+    return Row(
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Job #$index • Status: $status • Attempts: $attempts',
+                style: const TextStyle(
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13,
+                ),
+              ),
+              if (lastAttempt != null && lastAttempt.isNotEmpty) ...[
+                const SizedBox(height: 2),
+                Text(
+                  'Last attempt: $lastAttempt',
+                  style: const TextStyle(fontSize: 12, color: Colors.black54),
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(width: 8),
+        OutlinedButton.icon(
+          onPressed: (_actionBusy || _creating)
+              ? null
+              : () => _retryCleanup(committeeMemberId),
+          icon: const Icon(Icons.refresh, size: 16),
+          label: const Text('Retry Cleanup'),
+          style: OutlinedButton.styleFrom(
+            foregroundColor: const Color(0xFFE65100),
+            side: const BorderSide(color: Color(0xFFFFB74D)),
+          ),
+        ),
+      ],
+    );
+  }
+
   Future<void> _resetPassword(Map<String, dynamic> account) async {
+    final hasHousehold = account['has_household_account'] == true;
+    final message = hasHousehold
+        ? 'Warning: This member also has a linked household account. Resetting their password will change the sign-in password for both their Committee and Household portal access.\n\nA new temporary password will replace this member’s current password. Share it securely.'
+        : 'A new temporary password will replace this member’s current password. Share it securely.';
     final confirmed = await _confirm(
       title: 'Reset password?',
-      message:
-          'A new temporary password will replace this member’s current password. Share it securely.',
+      message: message,
       action: 'Reset password',
     );
     if (!confirmed || !mounted) return;
@@ -317,6 +483,7 @@ class _CommitteeAccountsViewState extends State<_CommitteeAccountsView> {
           'Password reset completed but no temporary password was returned.',
         );
       }
+      setState(() => _actionBusy = false);
       await _showTemporaryPassword(
         context,
         title: 'Temporary password',
@@ -464,60 +631,6 @@ class _CommitteeAccountsViewState extends State<_CommitteeAccountsView> {
 
   @override
   Widget build(BuildContext context) {
-    if (!widget.isAdmin) {
-      return Scaffold(
-        appBar: AppBar(
-          title: const Text('Create committee account'),
-          leading: IconButton(
-            tooltip: 'Back to dashboard',
-            onPressed: widget.onBack,
-            icon: const Icon(Icons.arrow_back),
-          ),
-          backgroundColor: _green,
-          foregroundColor: Colors.white,
-        ),
-        body: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 560),
-            child: Padding(
-              padding: const EdgeInsets.all(24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.person_add_alt_1, size: 48, color: _green),
-                  const SizedBox(height: 16),
-                  Text(
-                    'Create a Committee Member account',
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.headlineSmall,
-                  ),
-                  const SizedBox(height: 8),
-                  const Text(
-                    'New accounts are always created with the Committee Member role. Admin privileges cannot be granted here.',
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 20),
-                  FilledButton.icon(
-                    onPressed: _creating ? null : _createAccount,
-                    icon: _creating
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.add),
-                    label: Text(
-                      _creating ? 'Creating account…' : 'Create account',
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-
     return Scaffold(
       backgroundColor: const Color(0xFFF5F7F6),
       appBar: AppBar(
@@ -590,6 +703,7 @@ class _CommitteeAccountsViewState extends State<_CommitteeAccountsView> {
                   ),
                 ),
               ),
+              if (_pendingCleanups.isNotEmpty) _buildPendingCleanupsSection(),
               Expanded(child: _buildAccountList()),
             ],
           ),
@@ -658,12 +772,13 @@ class _CommitteeAccountsViewState extends State<_CommitteeAccountsView> {
                 }
                 return _AccountCard(
                   account: _accounts[index],
-                  currentUserId: Supabase.instance.client.auth.currentUser?.id,
+                  isAdmin: widget.isAdmin,
+                  currentUserId: StaffCommitteeAccountsPage.testCurrentUserId ??
+                      Supabase.instance.client.auth.currentUser?.id,
                   actionsEnabled: !_actionBusy && !_creating,
                   onEdit: () => _editAccount(_accounts[index]),
                   onResetPassword: () => _resetPassword(_accounts[index]),
-                  onSetActive: (active) =>
-                      _setActive(_accounts[index], active: active),
+                  onRemove: () => _confirmRemove(_accounts[index]),
                 );
               },
             ),
@@ -677,23 +792,24 @@ class _CommitteeAccountsViewState extends State<_CommitteeAccountsView> {
 class _AccountCard extends StatelessWidget {
   const _AccountCard({
     required this.account,
+    required this.isAdmin,
     required this.currentUserId,
     required this.actionsEnabled,
     required this.onEdit,
     required this.onResetPassword,
-    required this.onSetActive,
+    required this.onRemove,
   });
 
   final Map<String, dynamic> account;
+  final bool isAdmin;
   final String? currentUserId;
   final bool actionsEnabled;
   final VoidCallback onEdit;
   final VoidCallback onResetPassword;
-  final ValueChanged<bool> onSetActive;
+  final VoidCallback onRemove;
 
   @override
   Widget build(BuildContext context) {
-    final active = account['is_active'] == true;
     final isSelf = account['user_id'] == currentUserId;
     return Card(
       child: ExpansionTile(
@@ -706,7 +822,7 @@ class _AccountCard extends StatelessWidget {
           style: const TextStyle(fontWeight: FontWeight.w700),
         ),
         subtitle: Text(
-          '${account['phone_number'] ?? ''} • Committee Member • ${active ? 'Active' : 'Inactive'}',
+          '${account['phone_number'] ?? ''} • Committee Member${account['has_household_account'] == true ? ' • Linked Household' : ''}',
         ),
         childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
         children: [
@@ -726,9 +842,12 @@ class _AccountCard extends StatelessWidget {
                   label: const Text('Reset password'),
                 ),
                 OutlinedButton.icon(
-                  onPressed: actionsEnabled ? () => onSetActive(!active) : null,
-                  icon: Icon(active ? Icons.block : Icons.check_circle_outline),
-                  label: Text(active ? 'Deactivate' : 'Reactivate'),
+                  onPressed: actionsEnabled ? onRemove : null,
+                  icon: const Icon(Icons.person_remove_outlined),
+                  label: const Text('Remove'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: Theme.of(context).colorScheme.error,
+                  ),
                 ),
               ],
               if (isSelf)

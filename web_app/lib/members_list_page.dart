@@ -3,11 +3,42 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'member_form_page.dart';
 
 /// Lists all members for a given house.
-/// Supports Add, Edit, and Delete with confirmation dialog.
+/// Supports Add, Edit, and Delete with confirmation dialog,
+/// and final household submission.
 class MembersListPage extends StatefulWidget {
   final String houseId;
+  final String? initialHouseStatus;
+  final Map<String, dynamic>? initialHouseDetails;
 
-  const MembersListPage({super.key, required this.houseId});
+  /// Visible for testing: mock hook for fetching members.
+  @visibleForTesting
+  static Future<List<Map<String, dynamic>>> Function(String houseId)?
+  testFetchMembersHandler;
+
+  /// Visible for testing: mock hook for fetching house status.
+  @visibleForTesting
+  static Future<String?> Function(String houseId)? testFetchStatusHandler;
+
+  /// Visible for testing: mock hook for fetching house details.
+  @visibleForTesting
+  static Future<Map<String, dynamic>?> Function(String houseId)?
+  testFetchHouseDetailsHandler;
+
+  /// Visible for testing: mock hook for submitting household.
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function(String houseId)?
+  testSubmitHandler;
+
+  /// Visible for testing: mock hook for current time in age calculations.
+  @visibleForTesting
+  static DateTime Function()? testCurrentTimeProvider;
+
+  const MembersListPage({
+    super.key,
+    required this.houseId,
+    this.initialHouseStatus,
+    this.initialHouseDetails,
+  });
 
   @override
   State<MembersListPage> createState() => _MembersListPageState();
@@ -16,25 +47,216 @@ class MembersListPage extends StatefulWidget {
 class _MembersListPageState extends State<MembersListPage> {
   List<Map<String, dynamic>> _members = [];
   bool _loading = true;
+  bool _submitting = false;
+
+  String? _houseStatus;
+  Map<String, dynamic>? _houseDetails;
 
   static const _green = Color(0xFF2E7D32);
 
   @override
   void initState() {
     super.initState();
-    _fetchMembers();
+    _houseStatus = widget.initialHouseStatus;
+    _houseDetails = widget.initialHouseDetails;
+    _loadAll();
+  }
+
+  Future<void> _loadAll() async {
+    await Future.wait([_fetchMembers(), _fetchHouseInfo()]);
+  }
+
+  Future<void> _fetchHouseInfo() async {
+    try {
+      if (MembersListPage.testFetchStatusHandler != null) {
+        final status = await MembersListPage.testFetchStatusHandler!(
+          widget.houseId,
+        );
+        if (!mounted) return;
+        setState(() => _houseStatus = status ?? 'draft');
+      } else {
+        final data = await Supabase.instance.client
+            .from('houses')
+            .select('status')
+            .eq('id', widget.houseId)
+            .maybeSingle();
+        if (!mounted) return;
+        setState(() => _houseStatus = data?['status']?.toString() ?? 'draft');
+      }
+
+      if (MembersListPage.testFetchHouseDetailsHandler != null) {
+        final details = await MembersListPage.testFetchHouseDetailsHandler!(
+          widget.houseId,
+        );
+        if (!mounted) return;
+        setState(() => _houseDetails = details);
+      } else {
+        final data = await Supabase.instance.client
+            .from('house_details')
+            .select()
+            .eq('house_id', widget.houseId)
+            .limit(1);
+        final list = data as List;
+        if (!mounted) return;
+        setState(() {
+          _houseDetails = list.isNotEmpty
+              ? Map<String, dynamic>.from(list.first as Map)
+              : null;
+        });
+      }
+    } catch (e) {
+      debugPrint('MembersListPage fetchHouseInfo error: $e');
+    }
+  }
+
+  bool get _isDraft => (_houseStatus?.toLowerCase() ?? 'draft') == 'draft';
+
+  bool get _isDetailsComplete {
+    if (_houseDetails == null) return false;
+    final head = _houseDetails!['head_name']?.toString().trim() ?? '';
+    final house = _houseDetails!['house_name']?.toString().trim() ?? '';
+    final phone = _houseDetails!['phone_number']?.toString().trim() ?? '';
+    return head.isNotEmpty && house.isNotEmpty && phone.isNotEmpty;
+  }
+
+  bool get _canSubmit => _isDraft && _isDetailsComplete && _members.isNotEmpty;
+
+  Future<void> _submitHousehold() async {
+    if (_submitting) return;
+
+    // 1. Validate house details existence & completeness
+    if (_houseDetails == null) {
+      _showSnack(
+        'Please complete and save your House Details before submitting.',
+        isError: true,
+      );
+      return;
+    }
+
+    final headName = _houseDetails!['head_name']?.toString().trim() ?? '';
+    final houseName = _houseDetails!['house_name']?.toString().trim() ?? '';
+    final phone = _houseDetails!['phone_number']?.toString().trim() ?? '';
+
+    if (headName.isEmpty || houseName.isEmpty || phone.isEmpty) {
+      _showSnack(
+        'House name, head of family name, and contact phone are required before submitting.',
+        isError: true,
+      );
+      return;
+    }
+
+    // 2. Validate at least 1 family member
+    if (_members.isEmpty) {
+      _showSnack(
+        'Please add at least one family member before submitting.',
+        isError: true,
+      );
+      return;
+    }
+
+    // 3. Confirmation dialog
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Row(
+          children: [
+            Icon(Icons.check_circle_outline_rounded, color: _green, size: 24),
+            SizedBox(width: 8),
+            Text('Submit Household Details?'),
+          ],
+        ),
+        content: const Text(
+          'Have you added all the members of your household? Once submitted, your information will be sent to the Mahall Committee.\n\n'
+          'Are you ready to submit?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text(
+              'Cancel',
+              style: TextStyle(color: Color(0xFF6B7280)),
+            ),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: _green,
+              foregroundColor: Colors.white,
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Submit Now'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true) return;
+
+    setState(() => _submitting = true);
+    try {
+      dynamic res;
+      if (MembersListPage.testSubmitHandler != null) {
+        res = await MembersListPage.testSubmitHandler!(widget.houseId);
+      } else {
+        res = await Supabase.instance.client.rpc(
+          'submit_household_for_approval',
+          params: {'p_house_id': widget.houseId},
+        );
+      }
+
+      final isSuccess = res is Map && res['success'] == true;
+      if (!isSuccess) {
+        final errMsg = (res is Map && res['message'] is String)
+            ? res['message'] as String
+            : 'Submission was not accepted by the server. Please check your details and try again.';
+        if (!mounted) return;
+        _showSnack(errMsg, isError: true);
+        return;
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _houseStatus = 'pending';
+      });
+      _showSnack(
+        'Your household details have been submitted successfully. Thank you!',
+        isError: false,
+      );
+      await _fetchHouseInfo();
+    } catch (e) {
+      debugPrint('MembersListPage submit error: $e');
+      if (!mounted) return;
+      _showSnack(
+        'Submission failed: ${e.toString().replaceFirst('Exception: ', '').replaceFirst('PostgrestException: ', '')}',
+        isError: true,
+      );
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
   }
 
   Future<void> _fetchMembers() async {
     setState(() => _loading = true);
     try {
-      final data = await Supabase.instance.client
-          .from('members')
-          .select()
-          .eq('house_id', widget.houseId)
-          .order('created_at', ascending: true);
-      if (!mounted) return;
-      setState(() => _members = List<Map<String, dynamic>>.from(data));
+      if (MembersListPage.testFetchMembersHandler != null) {
+        final data = await MembersListPage.testFetchMembersHandler!(
+          widget.houseId,
+        );
+        if (!mounted) return;
+        setState(() => _members = List<Map<String, dynamic>>.from(data));
+      } else {
+        final data = await Supabase.instance.client
+            .from('members')
+            .select()
+            .eq('house_id', widget.houseId)
+            .order('created_at', ascending: true);
+        if (!mounted) return;
+        setState(() => _members = List<Map<String, dynamic>>.from(data));
+      }
       debugPrint('MembersListPage: loaded ${_members.length} members');
     } catch (e) {
       debugPrint('MembersListPage fetch error: $e');
@@ -130,14 +352,37 @@ class _MembersListPageState extends State<MembersListPage> {
     }
   }
 
+  int? _resolveMemberAge(Map<String, dynamic> m) {
+    final rawDob = m['date_of_birth'];
+    if (rawDob != null && rawDob.toString().trim().isNotEmpty) {
+      final parsed = DateTime.tryParse(rawDob.toString().trim());
+      if (parsed != null) {
+        final now = MembersListPage.testCurrentTimeProvider != null
+            ? MembersListPage.testCurrentTimeProvider!()
+            : DateTime.now().toUtc().add(const Duration(hours: 5, minutes: 30));
+        int age = now.year - parsed.year;
+        if (now.month < parsed.month ||
+            (now.month == parsed.month && now.day < parsed.day)) {
+          age--;
+        }
+        return age;
+      }
+    }
+    final rawAge = m['age'];
+    if (rawAge is int) return rawAge;
+    if (rawAge != null) return int.tryParse(rawAge.toString());
+    return null;
+  }
+
   /// Returns a formatted list of badges/tags for the member
   List<String> _memberTags(Map<String, dynamic> m) {
     final tags = <String>[];
     if (m['relation'] != null && (m['relation'] as String).trim().isNotEmpty) {
       tags.add(m['relation'].toString().trim());
     }
-    if (m['age'] != null) {
-      tags.add('${m['age']} yrs');
+    final age = _resolveMemberAge(m);
+    if (age != null) {
+      tags.add('$age yrs');
     }
     if (m['gender'] != null && (m['gender'] as String).trim().isNotEmpty) {
       tags.add(m['gender'].toString().trim());
@@ -172,7 +417,7 @@ class _MembersListPageState extends State<MembersListPage> {
           onPressed: () => Navigator.of(context).pop(),
         ),
         title: const Text(
-          'Family Members',
+          'Family Member List',
           style: TextStyle(
             color: Colors.white,
             fontSize: 16,
@@ -183,7 +428,7 @@ class _MembersListPageState extends State<MembersListPage> {
           IconButton(
             icon: const Icon(Icons.refresh_rounded, color: Colors.white),
             tooltip: 'Refresh',
-            onPressed: _fetchMembers,
+            onPressed: _loadAll,
           ),
         ],
       ),
@@ -197,24 +442,140 @@ class _MembersListPageState extends State<MembersListPage> {
                     : _buildMembersList(),
               ),
             ),
-      floatingActionButton: FloatingActionButton.extended(
-        backgroundColor: _green,
-        foregroundColor: Colors.white,
-        elevation: 2,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-        tooltip: 'Add Member',
-        onPressed: () async {
-          final added = await Navigator.of(context).push<bool>(
-            MaterialPageRoute(
-              builder: (_) => MemberFormPage(houseId: widget.houseId),
+      bottomNavigationBar: _buildBottomBar(),
+    );
+  }
+
+  Widget? _buildBottomBar() {
+    if (_members.isEmpty) return null;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.05),
+            blurRadius: 10,
+            offset: const Offset(0, -3),
+          ),
+        ],
+      ),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+      child: SafeArea(
+        top: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (_canSubmit) ...[
+              SizedBox(
+                width: double.infinity,
+                height: 48,
+                child: Tooltip(
+                  message: 'Finish & Submit',
+                  child: ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: _green,
+                      foregroundColor: Colors.white,
+                      elevation: 0,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    onPressed: _submitting ? null : _submitHousehold,
+                    icon: _submitting
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Icon(
+                            Icons.check_circle_outline_rounded,
+                            size: 20,
+                          ),
+                    label: Text(
+                      _submitting ? 'Submitting…' : 'Finish & Submit',
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+            ] else if (!_isDraft) ...[
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(
+                  vertical: 12,
+                  horizontal: 14,
+                ),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFE8F5E9),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: const Color(0xFFA5D6A7),
+                    width: 1.2,
+                  ),
+                ),
+                child: const Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      Icons.check_circle_outline_rounded,
+                      color: _green,
+                      size: 18,
+                    ),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Your household details have been submitted successfully. Thank you!',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: _green,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
+            SizedBox(
+              width: double.infinity,
+              height: 46,
+              child: Tooltip(
+                message: 'Add Family Members',
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: _green,
+                    side: const BorderSide(color: _green, width: 1.5),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  onPressed: () async {
+                    final added = await Navigator.of(context).push<bool>(
+                      MaterialPageRoute(
+                        builder: (_) => MemberFormPage(houseId: widget.houseId),
+                      ),
+                    );
+                    if (added == true) _loadAll();
+                  },
+                  icon: const Icon(Icons.person_add_rounded, size: 18),
+                  label: const Text(
+                    'Add Family Members',
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ),
             ),
-          );
-          if (added == true) _fetchMembers();
-        },
-        icon: const Icon(Icons.person_add_rounded, size: 20),
-        label: const Text(
-          'Add Member',
-          style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+          ],
         ),
       ),
     );
@@ -268,11 +629,11 @@ class _MembersListPageState extends State<MembersListPage> {
                     builder: (_) => MemberFormPage(houseId: widget.houseId),
                   ),
                 );
-                if (added == true) _fetchMembers();
+                if (added == true) _loadAll();
               },
               icon: const Icon(Icons.add_rounded, size: 18),
               label: const Text(
-                'Add First Member',
+                'Add Family Members',
                 style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
               ),
             ),
@@ -285,10 +646,10 @@ class _MembersListPageState extends State<MembersListPage> {
   Widget _buildMembersList() {
     return RefreshIndicator(
       color: _green,
-      onRefresh: _fetchMembers,
+      onRefresh: _loadAll,
       child: ListView.separated(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 88),
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
         itemCount: _members.length + 1,
         separatorBuilder: (_, __) => const SizedBox(height: 10),
         itemBuilder: (context, index) {

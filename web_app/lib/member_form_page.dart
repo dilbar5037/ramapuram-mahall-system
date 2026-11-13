@@ -13,11 +13,19 @@ class MemberFormPage extends StatefulWidget {
   /// Provide the existing member map to switch to edit mode.
   final Map<String, dynamic>? existingMember;
 
-  const MemberFormPage({
-    super.key,
-    required this.houseId,
-    this.existingMember,
-  });
+  /// Visible for testing: mock hook for database save.
+  @visibleForTesting
+  static Future<void> Function(
+    Map<String, dynamic> payload, {
+    required bool isEdit,
+  })?
+  testSaveHandler;
+
+  /// Visible for testing: mock hook for current time in age calculations.
+  @visibleForTesting
+  static DateTime Function()? testCurrentTimeProvider;
+
+  const MemberFormPage({super.key, required this.houseId, this.existingMember});
 
   @override
   State<MemberFormPage> createState() => _MemberFormPageState();
@@ -28,9 +36,11 @@ class _MemberFormPageState extends State<MemberFormPage> {
 
   // ── Basic ─────────────────────────────────────────────────
   final _nameController = TextEditingController();
+  final _dobController = TextEditingController();
   final _ageController = TextEditingController();
   final _relationController = TextEditingController();
   String? _gender;
+  DateTime? _dateOfBirth;
 
   // ── Personal ──────────────────────────────────────────────
   String? _maritalStatus;
@@ -42,8 +52,6 @@ class _MemberFormPageState extends State<MemberFormPage> {
 
   // ── Health ───────────────────────────────────────────────
   final _diseaseController = TextEditingController();
-  bool _handicapped = false;
-
 
   // ── Other ─────────────────────────────────────────────────
   final _remarksController = TextEditingController();
@@ -57,14 +65,83 @@ class _MemberFormPageState extends State<MemberFormPage> {
 
   static const _green = Color(0xFF2E7D32);
 
+  DateTime _kolkataNow() {
+    if (MemberFormPage.testCurrentTimeProvider != null) {
+      return MemberFormPage.testCurrentTimeProvider!();
+    }
+    return DateTime.now().toUtc().add(const Duration(hours: 5, minutes: 30));
+  }
+
+  String _formatDate(DateTime d) {
+    return '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year.toString().padLeft(4, '0')}';
+  }
+
+  String _toIsoDate(DateTime d) {
+    return '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+  }
+
+  int _calculateAge(DateTime dob, DateTime today) {
+    int age = today.year - dob.year;
+    if (today.month < dob.month ||
+        (today.month == dob.month && today.day < dob.day)) {
+      age--;
+    }
+    return age;
+  }
+
+  Future<void> _pickDateOfBirth() async {
+    final now = _kolkataNow();
+    final today = DateTime(now.year, now.month, now.day);
+    final initial = _dateOfBirth ?? DateTime(now.year - 20, now.month, now.day);
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial.isAfter(today) ? today : initial,
+      firstDate: DateTime(now.year - 130),
+      lastDate: today,
+      helpText: 'Select Date of Birth',
+      cancelText: 'Cancel',
+      confirmText: 'Select',
+    );
+    if (picked != null) {
+      setState(() {
+        _dateOfBirth = DateTime(picked.year, picked.month, picked.day);
+        _dobController.text = _formatDate(_dateOfBirth!);
+        final age = _calculateAge(_dateOfBirth!, today);
+        _ageController.text = age.toString();
+      });
+    }
+  }
+
+  void _clearDateOfBirth() {
+    setState(() {
+      _dateOfBirth = null;
+      _dobController.clear();
+      _ageController.clear();
+    });
+  }
+
   @override
   void initState() {
     super.initState();
     final m = widget.existingMember;
     if (m != null) {
       _nameController.text = m['full_name']?.toString() ?? '';
-      _ageController.text = m['age'] != null ? m['age'].toString() : '';
       _relationController.text = m['relation']?.toString() ?? '';
+
+      if (m['date_of_birth'] != null &&
+          m['date_of_birth'].toString().trim().isNotEmpty) {
+        final parsed = DateTime.tryParse(m['date_of_birth'].toString().trim());
+        if (parsed != null) {
+          _dateOfBirth = DateTime(parsed.year, parsed.month, parsed.day);
+          _dobController.text = _formatDate(_dateOfBirth!);
+          final calculatedAge = _calculateAge(_dateOfBirth!, _kolkataNow());
+          _ageController.text = calculatedAge.toString();
+        }
+      }
+
+      if (_dateOfBirth == null) {
+        _ageController.text = m['age'] != null ? m['age'].toString() : '';
+      }
 
       _gender = _valid(m['gender'], _genders);
       _maritalStatus = _valid(m['marital_status'], _maritalOptions);
@@ -74,8 +151,6 @@ class _MemberFormPageState extends State<MemberFormPage> {
       _occupationController.text = m['occupation']?.toString() ?? '';
       _diseaseController.text = m['disease']?.toString() ?? '';
       _remarksController.text = m['remarks']?.toString() ?? '';
-
-      _handicapped = m['handicapped'] == true;
     }
   }
 
@@ -88,6 +163,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
   @override
   void dispose() {
     _nameController.dispose();
+    _dobController.dispose();
     _ageController.dispose();
     _relationController.dispose();
     _educationController.dispose();
@@ -131,6 +207,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
       'house_id': widget.houseId,
       'full_name': _nameController.text.trim(),
       'gender': _gender,
+      'date_of_birth': _dateOfBirth != null ? _toIsoDate(_dateOfBirth!) : null,
       'age': age,
       'relation': _relationController.text.trim().isNotEmpty
           ? _relationController.text.trim()
@@ -148,23 +225,26 @@ class _MemberFormPageState extends State<MemberFormPage> {
       'disease': _diseaseController.text.trim().isNotEmpty
           ? _diseaseController.text.trim()
           : null,
-      'handicapped': _handicapped,
       'remarks': _remarksController.text.trim().isNotEmpty
           ? _remarksController.text.trim()
           : null,
     };
 
     try {
-      if (_isEditMode) {
+      if (MemberFormPage.testSaveHandler != null) {
+        await MemberFormPage.testSaveHandler!(payload, isEdit: _isEditMode);
+      } else if (_isEditMode) {
         debugPrint(
-            'MemberFormPage: updating member id=${widget.existingMember!['id']}');
+          'MemberFormPage: updating member id=${widget.existingMember!['id']}',
+        );
         await Supabase.instance.client
             .from('members')
             .update(payload)
             .eq('id', widget.existingMember!['id']);
       } else {
         debugPrint(
-            'MemberFormPage: inserting new member for house_id=${widget.houseId}');
+          'MemberFormPage: inserting new member for house_id=${widget.houseId}',
+        );
         await Supabase.instance.client.from('members').insert(payload);
       }
       if (!mounted) return;
@@ -186,10 +266,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
 
   // ── Helper UI Widgets ──────────────────────────────────────
 
-  Widget _sectionCard({
-    required String title,
-    required List<Widget> children,
-  }) {
+  Widget _sectionCard({required String title, required List<Widget> children}) {
     return Container(
       margin: const EdgeInsets.only(bottom: 16),
       decoration: BoxDecoration(
@@ -261,6 +338,11 @@ class _MemberFormPageState extends State<MemberFormPage> {
     bool required = false,
     String? hint,
     TextCapitalization? textCapitalization,
+    bool readOnly = false,
+    VoidCallback? onTap,
+    Widget? suffixIcon,
+    String? helperText,
+    String? Function(String?)? validator,
   }) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 16),
@@ -270,20 +352,39 @@ class _MemberFormPageState extends State<MemberFormPage> {
           _fieldLabel(label, required: required),
           TextFormField(
             controller: controller,
+            readOnly: readOnly,
+            onTap: onTap,
             keyboardType: keyboardType,
             inputFormatters: formatters,
             maxLines: maxLines,
-            textCapitalization: textCapitalization ??
+            textCapitalization:
+                textCapitalization ??
                 (keyboardType == TextInputType.text
                     ? TextCapitalization.words
                     : TextCapitalization.none),
-            style: const TextStyle(fontSize: 14, color: Color(0xFF111827)),
+            style: TextStyle(
+              fontSize: 14,
+              color: readOnly && onTap == null
+                  ? const Color(0xFF4B5563)
+                  : const Color(0xFF111827),
+            ),
             decoration: InputDecoration(
               hintText: hint,
-              hintStyle: const TextStyle(color: Color(0xFF9CA3AF), fontSize: 13),
+              hintStyle: const TextStyle(
+                color: Color(0xFF9CA3AF),
+                fontSize: 13,
+              ),
+              helperText: helperText,
+              helperStyle: const TextStyle(
+                color: Color(0xFF6B7280),
+                fontSize: 11,
+              ),
               prefixIcon: Icon(icon, color: _green, size: 18),
+              suffixIcon: suffixIcon,
               filled: true,
-              fillColor: const Color(0xFFF9FAFB),
+              fillColor: readOnly && onTap == null
+                  ? const Color(0xFFF3F4F6)
+                  : const Color(0xFFF9FAFB),
               contentPadding: const EdgeInsets.symmetric(
                 horizontal: 14,
                 vertical: 14,
@@ -305,9 +406,11 @@ class _MemberFormPageState extends State<MemberFormPage> {
                 borderSide: const BorderSide(color: Color(0xFFEF4444)),
               ),
             ),
-            validator: required
-                ? (v) => (v == null || v.trim().isEmpty) ? 'Required' : null
-                : null,
+            validator:
+                validator ??
+                (required
+                    ? (v) => (v == null || v.trim().isEmpty) ? 'Required' : null
+                    : null),
           ),
         ],
       ),
@@ -415,12 +518,44 @@ class _MemberFormPageState extends State<MemberFormPage> {
                         required: true,
                       ),
                       _field(
+                        controller: _dobController,
+                        label: 'Date of Birth (Optional)',
+                        icon: Icons.calendar_today_rounded,
+                        hint: 'DD/MM/YYYY',
+                        readOnly: true,
+                        onTap: _pickDateOfBirth,
+                        suffixIcon: _dateOfBirth != null
+                            ? IconButton(
+                                icon: const Icon(
+                                  Icons.clear_rounded,
+                                  size: 18,
+                                  color: Color(0xFF6B7280),
+                                ),
+                                tooltip: 'Clear Date of Birth',
+                                onPressed: _clearDateOfBirth,
+                              )
+                            : null,
+                      ),
+                      _field(
                         controller: _ageController,
                         label: 'Age',
                         icon: Icons.cake_outlined,
                         keyboardType: TextInputType.number,
                         formatters: [FilteringTextInputFormatter.digitsOnly],
                         hint: 'Years',
+                        readOnly: _dateOfBirth != null,
+                        helperText: _dateOfBirth != null
+                            ? 'Calculated automatically from Date of Birth'
+                            : null,
+                        validator: (v) {
+                          if (v != null && v.trim().isNotEmpty) {
+                            final parsed = int.tryParse(v.trim());
+                            if (parsed == null || parsed < 0 || parsed > 130) {
+                              return 'Age must be a whole number from 0 to 130';
+                            }
+                          }
+                          return null;
+                        },
                       ),
                       _field(
                         controller: _relationController,
@@ -473,33 +608,6 @@ class _MemberFormPageState extends State<MemberFormPage> {
                         label: 'Disease / Chronic Illness',
                         icon: Icons.medical_services_outlined,
                         hint: 'Leave blank if healthy',
-                      ),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 12, vertical: 8),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFF9FAFB),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: const Color(0xFFE5E7EB)),
-                        ),
-                        child: CheckboxListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: const Text(
-                            'Has Physical Handicap',
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                              color: Color(0xFF374151),
-                            ),
-                          ),
-                          value: _handicapped,
-                          activeColor: _green,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          onChanged: (v) =>
-                              setState(() => _handicapped = v ?? false),
-                        ),
                       ),
                     ],
                   ),

@@ -172,7 +172,12 @@ class _StaffSessionGateState extends State<StaffSessionGate> {
                           child: const Text('Retry'),
                         ),
                         if (widget.onSwitchModule != null &&
-                            app_session.Session.instance.authorizedModules.length > 1)
+                            app_session
+                                    .Session
+                                    .instance
+                                    .authorizedModules
+                                    .length >
+                                1)
                           OutlinedButton(
                             onPressed: () async {
                               await widget.onSwitchModule!();
@@ -305,13 +310,12 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
       description: 'Browse household records',
       icon: Icons.groups_outlined,
     ),
-    if (_isAdmin)
-      const _StaffNavigationItem(
-        section: _StaffSection.committeeAccounts,
-        label: 'Committee accounts',
-        description: 'Manage staff access',
-        icon: Icons.manage_accounts_outlined,
-      ),
+    const _StaffNavigationItem(
+      section: _StaffSection.committeeAccounts,
+      label: 'Committee accounts',
+      description: 'Manage staff access',
+      icon: Icons.manage_accounts_outlined,
+    ),
     _StaffNavigationItem(
       section: _StaffSection.security,
       label: _isAdmin ? 'Account & security' : 'My password',
@@ -436,9 +440,13 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
                       ),
                     ),
                   if (widget.onSwitchModule != null &&
-                      app_session.Session.instance.authorizedModules.length > 1) ...[
+                      app_session.Session.instance.authorizedModules.length >
+                          1) ...[
                     const Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                      padding: EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 6,
+                      ),
                       child: Divider(),
                     ),
                     Padding(
@@ -660,13 +668,12 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
         value: count('total_members'),
         icon: Icons.groups_outlined,
       ),
-      if (_isAdmin)
-        _SummaryCard(
-          label: 'Committee accounts',
-          value: count('committee_accounts'),
-          icon: Icons.manage_accounts_outlined,
-          onTap: () => _selectSection(_StaffSection.committeeAccounts),
-        ),
+      _SummaryCard(
+        label: 'Committee accounts',
+        value: count('committee_accounts'),
+        icon: Icons.manage_accounts_outlined,
+        onTap: () => _selectSection(_StaffSection.committeeAccounts),
+      ),
     ];
 
     return Column(
@@ -769,10 +776,8 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
     final detail = switch (item.section) {
       _StaffSection.households =>
         'Household and member records will be connected in a later phase. No records are loaded or changed here.',
-      _StaffSection.committeeAccounts when _isAdmin =>
-        'Committee account administration will be connected in a later phase. Admin-only controls are not active yet.',
       _StaffSection.committeeAccounts =>
-        'Committee account creation will be connected in a later phase. No account can be created from this screen yet.',
+        'Committee account administration will be connected in a later phase.',
       _StaffSection.security when _isAdmin =>
         'Admin account and security controls will be connected in a later phase.',
       _StaffSection.security =>

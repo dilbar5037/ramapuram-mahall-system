@@ -59,13 +59,26 @@ function jsonErr(
 //   12 digits, 91-prefix - 919876543210 (country code, no +)
 //   13 digits, 091-prefix- 0919876543210 (trunk + country code)
 // +91XXXXXXXXXX is stripped of non-digits to 91XXXXXXXXXX (12 digits) above.
-// Returns a canonical 10-digit string, or null if the format is unrecognised.
+// Rejects letters, symbols, or numbers not starting with 6, 7, 8, 9.
+// Returns a canonical 10-digit string conforming to ^[6-9][0-9]{9}$, or null.
 function normalisePhone(raw: string): string | null {
-  const digits = raw.replace(/\D/g, "");
-  if (digits.length === 10) return digits;
-  if (digits.length === 11 && digits.startsWith("0")) return digits.slice(1);
-  if (digits.length === 12 && digits.startsWith("91")) return digits.slice(2);
-  if (digits.length === 13 && digits.startsWith("091")) return digits.slice(3);
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  // Reject numbers containing letters or invalid characters (allow only digits, whitespace, +, -, (, ))
+  if (/[^\d\s+\-()]/.test(trimmed)) return null;
+
+  const digits = trimmed.replace(/\D/g, "");
+  let candidate: string | null = null;
+  if (digits.length === 10) candidate = digits;
+  else if (digits.length === 11 && digits.startsWith("0")) candidate = digits.slice(1);
+  else if (digits.length === 12 && digits.startsWith("91")) candidate = digits.slice(2);
+  else if (digits.length === 13 && digits.startsWith("091")) candidate = digits.slice(3);
+  else return null;
+
+  if (candidate && /^[6-9][0-9]{9}$/.test(candidate)) {
+    return candidate;
+  }
   return null;
 }
 
@@ -201,6 +214,558 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   const isAdmin = caller.role === "admin";
 
+  const syncGlobalAndHouseholdPhone = async (
+    userId: string,
+    newPhone: string,
+  ): Promise<{ success: true } | { success: false; response: Response }> => {
+    const { error: phoneIdentErr } = await adminClient
+      .from("user_phone_identities")
+      .upsert(
+        {
+          user_id: userId,
+          phone_number: newPhone,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "user_id" },
+      );
+    if (phoneIdentErr) {
+      console.error(
+        "phone sync user_phone_identities, code:",
+        phoneIdentErr.code,
+      );
+      return {
+        success: false,
+        response: jsonErr(
+          "Phone update was applied to staff records, but global phone identity synchronization failed. The update remains pending for recovery.",
+          503,
+        ),
+      };
+    }
+
+    const { data: householdMap, error: hhErr } = await adminClient
+      .from("household_users")
+      .select("house_id")
+      .eq("user_id", userId)
+      .maybeSingle();
+
+    if (hhErr) {
+      console.error("phone sync household_users, code:", hhErr.code);
+      return {
+        success: false,
+        response: jsonErr(
+          "Phone update was applied to staff records, but household identity verification failed. The update remains pending for recovery.",
+          503,
+        ),
+      };
+    }
+
+    if (householdMap?.house_id) {
+      const { data: updatedHouse, error: housePhoneErr } = await adminClient
+        .from("houses")
+        .update({ phone_number: newPhone })
+        .eq("id", householdMap.house_id)
+        .select("id")
+        .maybeSingle();
+
+      if (housePhoneErr) {
+        console.error(
+          "phone sync houses phone_number, code:",
+          housePhoneErr.code,
+        );
+        return {
+          success: false,
+          response: jsonErr(
+            "Phone update was applied to staff records, but household phone synchronization failed. The update remains pending for recovery.",
+            503,
+          ),
+        };
+      }
+
+      if (!updatedHouse) {
+        console.error(
+          "phone sync houses phone_number: targeted house row was not updated",
+        );
+        return {
+          success: false,
+          response: jsonErr(
+            "Phone update was applied to staff records, but the associated household record could not be updated. The update remains pending for recovery.",
+            503,
+          ),
+        };
+      }
+    }
+
+    return { success: true };
+  };
+
+  const finishPhoneOperation = async (
+    operation: PhoneSyncOperation,
+  ): Promise<
+    | { member: CMRow; nameConflict: boolean }
+    | { response: Response }
+  > => {
+    const expectedEmail =
+      `${operation.expected_phone}@staff.ramapuram-mahall.local`;
+    const desiredEmail =
+      `${operation.desired_phone}@staff.ramapuram-mahall.local`;
+
+    const { data: authResult, error: authReadErr } =
+      await adminClient.auth.admin.getUserById(operation.user_id);
+    if (authReadErr || !authResult.user) {
+      console.error(
+        "phone sync Auth lookup, status:",
+        authReadErr?.status ?? "unknown",
+      );
+      return {
+        response: jsonErr(
+          "Phone update is pending; authentication state could not be verified. Retry later.",
+          503,
+        ),
+      };
+    }
+
+    if (
+      authResult.user.email !== expectedEmail &&
+      authResult.user.email !== desiredEmail
+    ) {
+      return {
+        response: jsonErr(
+          "Phone update is pending because the Auth email differs from both the expected and requested identity. Manual review is required.",
+          409,
+        ),
+      };
+    }
+
+    if (authResult.user.email === expectedEmail) {
+      const { error: authUpdateErr } =
+        await adminClient.auth.admin.updateUserById(operation.user_id, {
+          email: desiredEmail,
+          user_metadata: { phone_number: operation.desired_phone },
+        });
+      if (authUpdateErr) {
+        const { data: verifyResult, error: verifyErr } =
+          await adminClient.auth.admin.getUserById(operation.user_id);
+        if (verifyErr || !verifyResult.user) {
+          console.error(
+            "phone sync Auth verification, status:",
+            verifyErr?.status ?? "unknown",
+          );
+          return {
+            response: jsonErr(
+              "Phone update is pending; authentication state could not be verified. Retry later.",
+              503,
+            ),
+          };
+        }
+        if (verifyResult.user.email !== desiredEmail) {
+          if (
+            verifyResult.user.email === expectedEmail &&
+            authUpdateErr.status >= 400 &&
+            authUpdateErr.status < 500
+          ) {
+            const { error: cleanupErr } = await adminClient
+              .from(PHONE_SYNC_TABLE)
+              .delete()
+              .eq("operation_id", operation.operation_id)
+              .eq("member_id", operation.member_id);
+            if (cleanupErr) {
+              console.error(
+                "phone sync operation cleanup, code:",
+                cleanupErr.code,
+              );
+              return {
+                response: jsonErr(
+                  "Phone update was rejected and remains pending for recovery.",
+                  503,
+                ),
+              };
+            }
+            return {
+              response: jsonErr(
+                "Authentication rejected the new phone identity. No database phone change was made.",
+                409,
+              ),
+            };
+          }
+          return {
+            response: jsonErr(
+              "Phone update is pending because authentication state is uncertain. Retry later.",
+              503,
+            ),
+          };
+        }
+      }
+    }
+
+    const { data: syncedAuthResult, error: syncedAuthReadErr } =
+      await adminClient.auth.admin.getUserById(operation.user_id);
+    if (syncedAuthReadErr || !syncedAuthResult.user) {
+      console.error(
+        "phone sync Auth verification, status:",
+        syncedAuthReadErr?.status ?? "unknown",
+      );
+      return {
+        response: jsonErr(
+          "Phone update is pending; authentication state could not be verified. Retry later.",
+          503,
+        ),
+      };
+    }
+    if (syncedAuthResult.user.email !== desiredEmail) {
+      return {
+        response: jsonErr(
+          "Phone update is pending because the Auth email changed concurrently. Manual review is required.",
+          409,
+        ),
+      };
+    }
+    if (
+      syncedAuthResult.user.user_metadata?.phone_number !==
+      operation.desired_phone
+    ) {
+      const { error: metadataErr } =
+        await adminClient.auth.admin.updateUserById(operation.user_id, {
+          user_metadata: { phone_number: operation.desired_phone },
+        });
+      if (metadataErr) {
+        console.error(
+          "phone sync metadata, status:",
+          metadataErr.status ?? "unknown",
+        );
+        const { data: verifyMetadataResult, error: verifyMetadataErr } =
+          await adminClient.auth.admin.getUserById(operation.user_id);
+        if (
+          verifyMetadataErr ||
+          !verifyMetadataResult.user ||
+          verifyMetadataResult.user.email !== desiredEmail ||
+          verifyMetadataResult.user.user_metadata?.phone_number !==
+            operation.desired_phone
+        ) {
+          return {
+            response: jsonErr(
+              "Phone update is pending; Auth metadata could not be synchronized. Retry later.",
+              503,
+            ),
+          };
+        }
+      }
+    }
+
+    const memberSelection =
+      "id, name, phone_number, role, is_active, created_at, user_id";
+    const memberUpdates: Record<string, unknown> = {
+      phone_number: operation.desired_phone,
+    };
+    if (operation.name_requested && operation.desired_name !== null) {
+      memberUpdates.name = operation.desired_name;
+    }
+
+    let dbUpdate = adminClient
+      .from("committee_members")
+      .update(memberUpdates)
+      .eq("id", operation.member_id)
+      .eq("phone_number", operation.expected_phone);
+    if (operation.name_requested) {
+      dbUpdate = dbUpdate.eq("name", operation.expected_name);
+    }
+    const { data: updatedMember, error: dbUpdateErr } = await dbUpdate
+      .select(memberSelection)
+      .maybeSingle<CMRow>();
+    if (updatedMember) {
+      const syncResult = await syncGlobalAndHouseholdPhone(
+        operation.user_id,
+        operation.desired_phone,
+      );
+      if (!syncResult.success) {
+        return { response: syncResult.response };
+      }
+      const { error: completeErr } = await adminClient
+        .from(PHONE_SYNC_TABLE)
+        .delete()
+        .eq("operation_id", operation.operation_id)
+        .eq("member_id", operation.member_id);
+      if (completeErr) {
+        console.error("phone sync completion, code:", completeErr.code);
+        return {
+          response: jsonErr(
+            "Phone update was applied but remains pending for recovery. Retry later.",
+            503,
+          ),
+        };
+      }
+      return { member: updatedMember, nameConflict: false };
+    }
+
+    if (dbUpdateErr) {
+      console.error("phone sync database update, code:", dbUpdateErr.code);
+    }
+    const { data: currentMember, error: currentMemberErr } =
+      await adminClient
+        .from("committee_members")
+        .select(memberSelection)
+        .eq("id", operation.member_id)
+        .maybeSingle<CMRow>();
+    if (currentMemberErr || !currentMember) {
+      console.error(
+        "phone sync database verification, code:",
+        currentMemberErr?.code ?? "not_found",
+      );
+      return {
+        response: jsonErr(
+          "Phone update is pending; database state could not be verified. Retry later.",
+          503,
+        ),
+      };
+    }
+
+    let nameConflict = false;
+    if (currentMember.phone_number === operation.desired_phone) {
+      if (
+        operation.name_requested &&
+        operation.desired_name !== null &&
+        currentMember.name === operation.expected_name &&
+        currentMember.name !== operation.desired_name
+      ) {
+        const { data: renamedMember, error: renameErr } = await adminClient
+          .from("committee_members")
+          .update({ name: operation.desired_name })
+          .eq("id", operation.member_id)
+          .eq("phone_number", operation.desired_phone)
+          .eq("name", operation.expected_name)
+          .select(memberSelection)
+          .maybeSingle<CMRow>();
+        if (renamedMember) {
+          currentMember.name = renamedMember.name;
+        } else if (renameErr) {
+          console.error("phone sync name update, code:", renameErr.code);
+        }
+      }
+      if (
+        operation.name_requested &&
+        operation.desired_name !== null &&
+        currentMember.name !== operation.desired_name
+      ) {
+        if (currentMember.name !== operation.expected_name) {
+          nameConflict = true;
+        } else {
+          return {
+            response: jsonErr(
+              "Phone update is pending; the requested name could not be verified. Retry later.",
+              503,
+            ),
+          };
+        }
+      }
+    } else if (
+      currentMember.phone_number === operation.expected_phone &&
+      operation.name_requested &&
+      currentMember.name !== operation.expected_name
+    ) {
+      const { data: phoneOnlyMember, error: phoneOnlyErr } =
+        await adminClient
+          .from("committee_members")
+          .update({ phone_number: operation.desired_phone })
+          .eq("id", operation.member_id)
+          .eq("phone_number", operation.expected_phone)
+          .select(memberSelection)
+          .maybeSingle<CMRow>();
+      if (phoneOnlyMember) {
+        currentMember.phone_number = phoneOnlyMember.phone_number;
+        currentMember.name = phoneOnlyMember.name;
+        nameConflict = true;
+        const syncResult = await syncGlobalAndHouseholdPhone(
+          operation.user_id,
+          operation.desired_phone,
+        );
+        if (!syncResult.success) {
+          return { response: syncResult.response };
+        }
+      } else {
+        if (phoneOnlyErr) {
+          console.error(
+            "phone sync conditional update, code:",
+            phoneOnlyErr.code,
+          );
+        }
+        return {
+          response: jsonErr(
+            "Phone update is pending because the member record changed concurrently. Retry later.",
+            409,
+          ),
+        };
+      }
+    } else if (currentMember.phone_number === operation.expected_phone) {
+      return {
+        response: jsonErr(
+          "Phone update is pending because the database write did not complete. Retry later.",
+          503,
+        ),
+      };
+    } else if (currentMember.phone_number !== operation.desired_phone) {
+      return {
+        response: jsonErr(
+          "Phone update is pending because the database phone changed concurrently. Manual review is required.",
+          409,
+        ),
+      };
+    }
+
+    const syncResult = await syncGlobalAndHouseholdPhone(
+      operation.user_id,
+      operation.desired_phone,
+    );
+    if (!syncResult.success) {
+      return { response: syncResult.response };
+    }
+    const { error: completeErr } = await adminClient
+      .from(PHONE_SYNC_TABLE)
+      .delete()
+      .eq("operation_id", operation.operation_id)
+      .eq("member_id", operation.member_id);
+    if (completeErr) {
+      console.error("phone sync completion, code:", completeErr.code);
+      return {
+        response: jsonErr(
+          "Phone update was applied but remains pending for recovery. Retry later.",
+          503,
+        ),
+      };
+    }
+    return { member: currentMember, nameConflict };
+  };
+
+  const processClaimedAuthCleanup = async (
+    committeeMemberId: string,
+    claimResult: {
+      claimed: boolean;
+      already_completed: boolean;
+      job_id?: string;
+      auth_user_id?: string;
+      attempts?: number;
+      message?: string;
+    },
+  ): Promise<Response> => {
+    if (claimResult.already_completed) {
+      return jsonOk({
+        message: "Committee account permanently removed",
+        has_household_account: false,
+        committee_member_id: committeeMemberId,
+        status: "completed",
+      });
+    }
+
+    if (
+      !claimResult.claimed ||
+      !claimResult.job_id ||
+      !claimResult.auth_user_id ||
+      typeof claimResult.attempts !== "number"
+    ) {
+      return jsonErr(
+        claimResult.message ||
+          "Auth cleanup is actively processing or no claimable job exists.",
+        409,
+      );
+    }
+
+    const { error: delAuthErr } = await adminClient.auth.admin.deleteUser(
+      claimResult.auth_user_id,
+    );
+
+    let isPurged = false;
+    let safeAuthErrorCode: string | null = null;
+
+    if (!delAuthErr) {
+      isPurged = true;
+    } else {
+      const authErrorCode =
+        typeof (delAuthErr as any)?.code === "string"
+          ? (delAuthErr as any).code.toLowerCase().trim()
+          : "";
+
+      // Reliable structured evidence: HTTP 404 from Supabase Auth with code 'user_not_found'
+      if (delAuthErr.status === 404 && authErrorCode === "user_not_found") {
+        isPurged = true;
+      } else {
+        safeAuthErrorCode =
+          authErrorCode ||
+          (delAuthErr.status ? `auth_${delAuthErr.status}` : "auth_error");
+      }
+    }
+
+    if (isPurged) {
+      const { data: updatedJob, error: updateCompleteErr } = await adminClient
+        .from("pending_auth_cleanups")
+        .update({
+          status: "completed",
+          error_message: null,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", claimResult.job_id)
+        .eq("attempts", claimResult.attempts)
+        .eq("status", "processing")
+        .select("id")
+        .maybeSingle();
+
+      if (updateCompleteErr) {
+        console.error(
+          "cleanup status update failed, code:",
+          updateCompleteErr.code,
+        );
+        return jsonErr(
+          "Committee account removed, but Auth cleanup status reconciliation failed.",
+          502,
+        );
+      }
+
+      if (!updatedJob) {
+        console.error(
+          "cleanup status update: claim lease expired or superseded",
+        );
+        return jsonErr(
+          "Committee account removed, but Auth cleanup lease expired before status reconciliation could be recorded. Please retry cleanup.",
+          502,
+        );
+      }
+
+      return jsonOk({
+        message: "Committee account permanently removed",
+        has_household_account: false,
+        committee_member_id: committeeMemberId,
+        status: "completed",
+        attempts: claimResult.attempts,
+      });
+    } else {
+      const { data: updatedJob, error: updateFailedErr } = await adminClient
+        .from("pending_auth_cleanups")
+        .update({
+          status: "failed",
+          error_message: safeAuthErrorCode,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", claimResult.job_id)
+        .eq("attempts", claimResult.attempts)
+        .eq("status", "processing")
+        .select("id")
+        .maybeSingle();
+
+      if (updateFailedErr) {
+        console.error(
+          "cleanup status update failed, code:",
+          updateFailedErr.code,
+        );
+      } else if (!updatedJob) {
+        console.error(
+          "cleanup status update: failed claim lease expired or superseded",
+        );
+      }
+
+      return jsonErr(
+        "Committee account removed, but Auth cleanup failed. Please retry cleanup.",
+        502,
+      );
+    }
+  };
+
   // Dispatch staff actions only after resolving an active staff profile.
   switch (action) {
     // AUTHENTICATED PROFILE FOR STAFF ROLE ROUTING
@@ -278,21 +843,19 @@ Deno.serve(async (req: Request): Promise<Response> => {
         unclaimed_houses: unclaimedHouses ?? 0,
         committee_managed_households: committeeManagedHouseholds ?? 0,
       };
-      if (isAdmin) {
-        const { count: committeeAccounts, error: committeeAccountsErr } =
-          await adminClient
-            .from("committee_members")
-            .select("id", { count: "exact", head: true })
-            .eq("role", "committee");
-        if (committeeAccountsErr) {
-          console.error(
-            "staff dashboard committee account count failed:",
-            committeeAccountsErr.code,
-          );
-          return jsonErr("Failed to retrieve dashboard summary", 500);
-        }
-        summary.committee_accounts = committeeAccounts ?? 0;
+      const { count: committeeAccounts, error: committeeAccountsErr } =
+        await adminClient
+          .from("committee_members")
+          .select("id", { count: "exact", head: true })
+          .eq("role", "committee");
+      if (committeeAccountsErr) {
+        console.error(
+          "staff dashboard committee account count failed:",
+          committeeAccountsErr.code,
+        );
+        return jsonErr("Failed to retrieve dashboard summary", 500);
       }
+      summary.committee_accounts = committeeAccounts ?? 0;
       return jsonOk({ summary });
     }
 
@@ -809,7 +1372,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
           adminClient
             .from("members")
             .select(
-              "id, house_id, full_name, gender, age, relation, marital_status, education, occupation, madrasa_education, disease, handicapped, remarks",
+              "id, house_id, full_name, gender, age, relation, marital_status, education, occupation, madrasa_education, disease, remarks, date_of_birth",
             )
             .eq("house_id", houseId)
             .order("created_at", { ascending: true }),
@@ -832,7 +1395,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
       const { data: member, error: memberErr } = await adminClient
         .from("members")
         .select(
-          "id, house_id, full_name, gender, age, relation, marital_status, education, occupation, madrasa_education, disease, handicapped, remarks",
+          "id, house_id, full_name, gender, age, relation, marital_status, education, occupation, madrasa_education, disease, remarks, date_of_birth",
         )
         .eq("id", memberId)
         .maybeSingle();
@@ -1367,7 +1930,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
         const value = body[key];
         return typeof value === "string" && value.trim() ? value.trim() : null;
       };
-      const payload = {
+      const payload: Record<string, unknown> = {
         house_id: house.id,
         full_name: fullName,
         gender: gender || null,
@@ -1378,9 +1941,59 @@ Deno.serve(async (req: Request): Promise<Response> => {
         occupation: nullableText("occupation"),
         madrasa_education: nullableText("madrasa_education"),
         disease: nullableText("disease"),
-        handicapped: body.handicapped === true,
         remarks: nullableText("remarks"),
       };
+
+      if (Object.prototype.hasOwnProperty.call(body, "date_of_birth")) {
+        const rawDob = body.date_of_birth;
+        if (
+          rawDob === null ||
+          rawDob === undefined ||
+          (typeof rawDob === "string" && !rawDob.trim())
+        ) {
+          payload.date_of_birth = null;
+        } else if (typeof rawDob === "string") {
+          const dobStr = rawDob.trim();
+          const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dobStr);
+          if (!match) {
+            return jsonErr(
+              "'date_of_birth' must be a valid date in YYYY-MM-DD format",
+              400,
+            );
+          }
+          const y = parseInt(match[1], 10);
+          const m = parseInt(match[2], 10);
+          const d = parseInt(match[3], 10);
+          if (m < 1 || m > 12) {
+            return jsonErr(
+              "'date_of_birth' month must be between 01 and 12",
+              400,
+            );
+          }
+          // Verify real calendar day for the month (rejects e.g. 2026-02-31, 2025-04-31)
+          const dateObj = new Date(Date.UTC(y, m - 1, d));
+          if (
+            dateObj.getUTCFullYear() !== y ||
+            dateObj.getUTCMonth() !== m - 1 ||
+            dateObj.getUTCDate() !== d
+          ) {
+            return jsonErr(
+              "'date_of_birth' is not a valid calendar date",
+              400,
+            );
+          }
+
+          // Reject future dates using Asia/Kolkata current date (UTC + 05:30)
+          const kolkataNow = new Date(Date.now() + (5 * 60 + 30) * 60 * 1000);
+          const todayKolkata = kolkataNow.toISOString().slice(0, 10);
+          if (dobStr > todayKolkata) {
+            return jsonErr("'date_of_birth' cannot be in the future", 400);
+          }
+          payload.date_of_birth = dobStr;
+        } else {
+          return jsonErr("'date_of_birth' must be a string or null", 400);
+        }
+      }
 
       let saveQuery = memberId
         ? adminClient
@@ -1391,7 +2004,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
         : adminClient.from("members").insert(payload);
       const { data: saved, error: saveErr } = await saveQuery
         .select(
-          "id, house_id, full_name, gender, age, relation, marital_status, education, occupation, madrasa_education, disease, handicapped, remarks",
+          "id, house_id, full_name, gender, age, relation, marital_status, education, occupation, madrasa_education, disease, remarks, date_of_birth",
         )
         .single();
       if (saveErr || !saved) {
@@ -1404,10 +2017,13 @@ Deno.serve(async (req: Request): Promise<Response> => {
       return jsonOk({ member: saved }, memberId ? 200 : 201);
     }
 
-    // LIST
+    // LIST (active admin or committee member)
     case "list": {
-      if (!isAdmin) {
-        return jsonErr("Forbidden: only admins can list committee accounts", 403);
+      if (!isAdmin && caller.role !== "committee") {
+        return jsonErr(
+          "Forbidden: only active staff can list committee accounts",
+          403,
+        );
       }
 
       const search =
@@ -1443,16 +2059,57 @@ Deno.serve(async (req: Request): Promise<Response> => {
         console.error("list:", error.message);
         return jsonErr("Failed to retrieve committee members", 500);
       }
-      return jsonOk({ members: data, total: count ?? 0 });
+
+      const members = data ?? [];
+      const userIds = members.map((m: any) => m.user_id).filter(Boolean);
+      let householdUserIds = new Set<string>();
+      if (userIds.length > 0) {
+        const { data: hhUsers, error: hhErr } = await adminClient
+          .from("household_users")
+          .select("user_id")
+          .in("user_id", userIds);
+        if (hhErr) {
+          console.error("list household_users failed, code:", hhErr.code);
+          return jsonErr("Failed to retrieve committee members", 500);
+        }
+        if (hhUsers) {
+          householdUserIds = new Set(hhUsers.map((h: any) => h.user_id));
+        }
+      }
+      const enrichedMembers = members.map((m: any) => ({
+        ...m,
+        has_household_account: householdUserIds.has(m.user_id),
+      }));
+
+      // Query unfinished committee_removal cleanup jobs
+      const { data: pendingCleanups, error: pendingErr } = await adminClient
+        .from("pending_auth_cleanups")
+        .select("committee_member_id, status, attempts, last_attempt_at, created_at")
+        .eq("reason", "committee_removal")
+        .neq("status", "completed");
+
+      if (pendingErr) {
+        console.error("list pending_auth_cleanups failed, code:", pendingErr.code);
+        return jsonErr("Failed to retrieve committee members", 500);
+      }
+
+      return jsonOk({
+        members: enrichedMembers,
+        total: count ?? 0,
+        pending_cleanups: pendingCleanups ?? [],
+      });
     }
 
-    // CREATE
-    // Admin creates a committee account. If the phone already belongs to an existing
+    // CREATE (active admin or committee member)
+    // Creates a committee account. If the phone already belongs to an existing
     // household user identity, their Auth identity is linked without creating a second
     // user or resetting their password.
     case "create": {
-      if (!isAdmin) {
-        return jsonErr("Forbidden: only admins can create committee accounts", 403);
+      if (!isAdmin && caller.role !== "committee") {
+        return jsonErr(
+          "Forbidden: only active staff can create committee accounts",
+          403,
+        );
       }
       if ("role" in body && body.role !== "committee") {
         return jsonErr(
@@ -1468,9 +2125,9 @@ Deno.serve(async (req: Request): Promise<Response> => {
       if (!rawPhone) return jsonErr("'phone_number' is required", 400);
 
       const phone = normalisePhone(rawPhone);
-      if (!phone) {
+      if (!phone || !/^[6-9][0-9]{9}$/.test(phone)) {
         return jsonErr(
-          "Invalid phone number. Provide 10 digits or +91-prefixed.",
+          "Invalid phone number. Provide a valid 10-digit Indian mobile number.",
           400,
         );
       }
@@ -1612,6 +2269,50 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
       const newUserId = authData.user.id;
 
+      // Safe creation sequence:
+      // Insert user_phone_identities FIRST (before committee_members).
+      // user_phone_identities has: references auth.users (id) on delete cascade.
+      // If identity insertion fails, deleting the Auth user cleanly succeeds without FK RESTRICT blocks.
+      const { error: phoneIdentErr } = await adminClient
+        .from("user_phone_identities")
+        .insert({
+          user_id: newUserId,
+          phone_number: phone,
+        });
+
+      if (phoneIdentErr) {
+        console.error(
+          "db insert user_phone_identities failed, code:",
+          phoneIdentErr.code,
+        );
+        let cleanupFailed = false;
+        try {
+          const { error: deleteUserErr } = await adminClient.auth.admin.deleteUser(newUserId);
+          if (deleteUserErr) {
+            console.error("compensation deleteUser failed, code:", deleteUserErr.status);
+            cleanupFailed = true;
+          }
+        } catch (cleanupEx) {
+          console.error(
+            "compensation deleteUser threw error:",
+            cleanupEx instanceof Error ? cleanupEx.name : "UnknownError",
+          );
+          cleanupFailed = true;
+        }
+
+        if (cleanupFailed) {
+          return jsonErr(
+            "Failed to establish global phone identity; account cleanup could not be completed.",
+            500,
+          );
+        }
+        if (phoneIdentErr.code === "23505") {
+          return jsonErr("An account with this phone number already exists.", 409);
+        }
+        return jsonErr("Failed to establish global phone identity", 500);
+      }
+
+      // Insert committee_members SECOND (after identity mapping is confirmed).
       const { data: newMember, error: insertErr } = await adminClient
         .from("committee_members")
         .insert({
@@ -1625,8 +2326,36 @@ Deno.serve(async (req: Request): Promise<Response> => {
         .single();
 
       if (insertErr || !newMember) {
-        console.error("db insert committee_members:", insertErr?.message);
-        await adminClient.auth.admin.deleteUser(newUserId).catch(() => {});
+        console.error(
+          "db insert committee_members failed, code:",
+          insertErr?.code,
+        );
+        let cleanupFailed = false;
+        try {
+          // Deleting auth user cascades to user_phone_identities (on delete cascade).
+          // Since committee_members insert failed, no RESTRICT FK exists on auth.users.
+          const { error: deleteUserErr } = await adminClient.auth.admin.deleteUser(newUserId);
+          if (deleteUserErr) {
+            console.error(
+              "compensation deleteUser after cm insert failure failed, code:",
+              deleteUserErr.status,
+            );
+            cleanupFailed = true;
+          }
+        } catch (cleanupEx) {
+          console.error(
+            "compensation deleteUser after cm insert failure threw error:",
+            cleanupEx instanceof Error ? cleanupEx.name : "UnknownError",
+          );
+          cleanupFailed = true;
+        }
+
+        if (cleanupFailed) {
+          return jsonErr(
+            "Failed to create committee member record; account cleanup could not be completed.",
+            500,
+          );
+        }
         if (insertErr?.code === "23505") {
           return jsonErr(
             "A committee member with this phone number already exists.",
@@ -1634,21 +2363,6 @@ Deno.serve(async (req: Request): Promise<Response> => {
           );
         }
         return jsonErr("Failed to create committee member record", 500);
-      }
-
-      // Insert global phone identity mapping
-      const { error: phoneIdentErr } = await adminClient
-        .from("user_phone_identities")
-        .insert({
-          user_id: newUserId,
-          phone_number: phone,
-        });
-
-      if (phoneIdentErr) {
-        console.error("db insert user_phone_identities:", phoneIdentErr.message);
-        await adminClient.from("committee_members").delete().eq("id", newMember.id);
-        await adminClient.auth.admin.deleteUser(newUserId).catch(() => {});
-        return jsonErr("Failed to establish global phone identity", 500);
       }
 
       // Temporary password returned ONCE -- not stored, not logged
@@ -1663,9 +2377,16 @@ Deno.serve(async (req: Request): Promise<Response> => {
       );
     }
 
-    // UPDATE (name / phone)
-    // Admin: any member. Committee member: own record only.
+    // UPDATE (name / phone) (active admin or committee member)
+    // Both Admins and Committee members can update committee member records.
+    // Admin accounts cannot be managed here.
     case "update": {
+      if (!isAdmin && caller.role !== "committee") {
+        return jsonErr(
+          "Forbidden: only active staff can update committee accounts",
+          403,
+        );
+      }
       const targetId =
         typeof body.target_id === "string" ? body.target_id.trim() : "";
       if (!targetId) return jsonErr("'target_id' is required", 400);
@@ -1679,8 +2400,11 @@ Deno.serve(async (req: Request): Promise<Response> => {
       let requestedPhone: string | null = null;
       if (rawPhone) {
         requestedPhone = normalisePhone(rawPhone);
-        if (!requestedPhone) {
-          return jsonErr("Invalid phone_number format", 400);
+        if (!requestedPhone || !/^[6-9][0-9]{9}$/.test(requestedPhone)) {
+          return jsonErr(
+            "Invalid phone_number format. Provide a valid 10-digit Indian mobile number.",
+            400,
+          );
         }
       }
       if (requestedName === null && requestedPhone === null) {
@@ -1704,360 +2428,6 @@ Deno.serve(async (req: Request): Promise<Response> => {
           403,
         );
       }
-
-      if (!isAdmin && target.user_id !== callerUser.id) {
-        return jsonErr(
-          "Forbidden: committee members may only update their own record",
-          403,
-        );
-      }
-
-      const syncGlobalAndHouseholdPhone = async (
-        userId: string,
-        newPhone: string,
-      ): Promise<void> => {
-        const { error: phoneIdentErr } = await adminClient
-          .from("user_phone_identities")
-          .upsert(
-            {
-              user_id: userId,
-              phone_number: newPhone,
-              updated_at: new Date().toISOString(),
-            },
-            { onConflict: "user_id" },
-          );
-        if (phoneIdentErr) {
-          console.error("phone sync user_phone_identities:", phoneIdentErr.message);
-        }
-
-        const { data: householdMap } = await adminClient
-          .from("household_users")
-          .select("house_id")
-          .eq("user_id", userId)
-          .maybeSingle();
-
-        if (householdMap?.house_id) {
-          const { error: housePhoneErr } = await adminClient
-            .from("houses")
-            .update({ phone_number: newPhone })
-            .eq("id", householdMap.house_id);
-          if (housePhoneErr) {
-            console.error("phone sync houses phone_number:", housePhoneErr.message);
-          }
-        }
-      };
-
-      const finishPhoneOperation = async (
-        operation: PhoneSyncOperation,
-      ): Promise<
-        | { member: CMRow; nameConflict: boolean }
-        | { response: Response }
-      > => {
-        const expectedEmail =
-          `${operation.expected_phone}@staff.ramapuram-mahall.local`;
-        const desiredEmail =
-          `${operation.desired_phone}@staff.ramapuram-mahall.local`;
-
-        const { data: authResult, error: authReadErr } =
-          await adminClient.auth.admin.getUserById(operation.user_id);
-        if (authReadErr || !authResult.user) {
-          console.error(
-            "phone sync Auth lookup:",
-            authReadErr?.message ?? "Auth user not found",
-          );
-          return {
-            response: jsonErr(
-              "Phone update is pending; authentication state could not be verified. Retry later.",
-              503,
-            ),
-          };
-        }
-
-        if (
-          authResult.user.email !== expectedEmail &&
-          authResult.user.email !== desiredEmail
-        ) {
-          return {
-            response: jsonErr(
-              "Phone update is pending because the Auth email differs from both the expected and requested identity. Manual review is required.",
-              409,
-            ),
-          };
-        }
-
-        if (authResult.user.email === expectedEmail) {
-          const { error: authUpdateErr } =
-            await adminClient.auth.admin.updateUserById(operation.user_id, {
-              email: desiredEmail,
-              user_metadata: { phone_number: operation.desired_phone },
-            });
-          if (authUpdateErr) {
-            const { data: verifyResult, error: verifyErr } =
-              await adminClient.auth.admin.getUserById(operation.user_id);
-            if (verifyErr || !verifyResult.user) {
-              console.error(
-                "phone sync Auth verification:",
-                verifyErr?.message ?? "Auth user not found",
-              );
-              return {
-                response: jsonErr(
-                  "Phone update is pending; authentication state could not be verified. Retry later.",
-                  503,
-                ),
-              };
-            }
-            if (verifyResult.user.email !== desiredEmail) {
-              if (
-                verifyResult.user.email === expectedEmail &&
-                authUpdateErr.status >= 400 &&
-                authUpdateErr.status < 500
-              ) {
-                const { error: cleanupErr } = await adminClient
-                  .from(PHONE_SYNC_TABLE)
-                  .delete()
-                  .eq("operation_id", operation.operation_id)
-                  .eq("member_id", operation.member_id);
-                if (cleanupErr) {
-                  console.error(
-                    "phone sync operation cleanup:",
-                    cleanupErr.message,
-                  );
-                  return {
-                    response: jsonErr(
-                      "Phone update was rejected and remains pending for recovery.",
-                      503,
-                    ),
-                  };
-                }
-                return {
-                  response: jsonErr(
-                    "Authentication rejected the new phone identity. No database phone change was made.",
-                    409,
-                  ),
-                };
-              }
-              return {
-                response: jsonErr(
-                  "Phone update is pending because authentication state is uncertain. Retry later.",
-                  503,
-                ),
-              };
-            }
-          }
-        }
-
-        const { data: syncedAuthResult, error: syncedAuthReadErr } =
-          await adminClient.auth.admin.getUserById(operation.user_id);
-        if (syncedAuthReadErr || !syncedAuthResult.user) {
-          console.error(
-            "phone sync Auth verification:",
-            syncedAuthReadErr?.message ?? "Auth user not found",
-          );
-          return {
-            response: jsonErr(
-              "Phone update is pending; authentication state could not be verified. Retry later.",
-              503,
-            ),
-          };
-        }
-        if (syncedAuthResult.user.email !== desiredEmail) {
-          return {
-            response: jsonErr(
-              "Phone update is pending because the Auth email changed concurrently. Manual review is required.",
-              409,
-            ),
-          };
-        }
-        if (
-          syncedAuthResult.user.user_metadata?.phone_number !==
-          operation.desired_phone
-        ) {
-          const { error: metadataErr } =
-            await adminClient.auth.admin.updateUserById(operation.user_id, {
-              user_metadata: { phone_number: operation.desired_phone },
-            });
-          if (metadataErr) {
-            console.error("phone sync metadata:", metadataErr.message);
-            const { data: verifyMetadataResult, error: verifyMetadataErr } =
-              await adminClient.auth.admin.getUserById(operation.user_id);
-            if (
-              verifyMetadataErr ||
-              !verifyMetadataResult.user ||
-              verifyMetadataResult.user.email !== desiredEmail ||
-              verifyMetadataResult.user.user_metadata?.phone_number !==
-                operation.desired_phone
-            ) {
-              return {
-                response: jsonErr(
-                  "Phone update is pending; Auth metadata could not be synchronized. Retry later.",
-                  503,
-                ),
-              };
-            }
-          }
-        }
-
-        const memberSelection =
-          "id, name, phone_number, role, is_active, created_at, user_id";
-        const memberUpdates: Record<string, unknown> = {
-          phone_number: operation.desired_phone,
-        };
-        if (operation.name_requested && operation.desired_name !== null) {
-          memberUpdates.name = operation.desired_name;
-        }
-
-        let dbUpdate = adminClient
-          .from("committee_members")
-          .update(memberUpdates)
-          .eq("id", operation.member_id)
-          .eq("phone_number", operation.expected_phone);
-        if (operation.name_requested) {
-          dbUpdate = dbUpdate.eq("name", operation.expected_name);
-        }
-        const { data: updatedMember, error: dbUpdateErr } = await dbUpdate
-          .select(memberSelection)
-          .maybeSingle<CMRow>();
-        if (updatedMember) {
-          await syncGlobalAndHouseholdPhone(operation.user_id, operation.desired_phone);
-          const { error: completeErr } = await adminClient
-            .from(PHONE_SYNC_TABLE)
-            .delete()
-            .eq("operation_id", operation.operation_id)
-            .eq("member_id", operation.member_id);
-          if (completeErr) {
-            console.error("phone sync completion:", completeErr.message);
-            return {
-              response: jsonErr(
-                "Phone update was applied but remains pending for recovery. Retry later.",
-                503,
-              ),
-            };
-          }
-          return { member: updatedMember, nameConflict: false };
-        }
-
-        if (dbUpdateErr) {
-          console.error("phone sync database update:", dbUpdateErr.message);
-        }
-        const { data: currentMember, error: currentMemberErr } =
-          await adminClient
-            .from("committee_members")
-            .select(memberSelection)
-            .eq("id", operation.member_id)
-            .maybeSingle<CMRow>();
-        if (currentMemberErr || !currentMember) {
-          console.error(
-            "phone sync database verification:",
-            currentMemberErr?.message ?? "Member not found",
-          );
-          return {
-            response: jsonErr(
-              "Phone update is pending; database state could not be verified. Retry later.",
-              503,
-            ),
-          };
-        }
-
-        let nameConflict = false;
-        if (currentMember.phone_number === operation.desired_phone) {
-          if (
-            operation.name_requested &&
-            operation.desired_name !== null &&
-            currentMember.name === operation.expected_name &&
-            currentMember.name !== operation.desired_name
-          ) {
-            const { data: renamedMember, error: renameErr } = await adminClient
-              .from("committee_members")
-              .update({ name: operation.desired_name })
-              .eq("id", operation.member_id)
-              .eq("phone_number", operation.desired_phone)
-              .eq("name", operation.expected_name)
-              .select(memberSelection)
-              .maybeSingle<CMRow>();
-            if (renamedMember) {
-              currentMember.name = renamedMember.name;
-            } else if (renameErr) {
-              console.error("phone sync name update:", renameErr.message);
-            }
-          }
-          if (
-            operation.name_requested &&
-            operation.desired_name !== null &&
-            currentMember.name !== operation.desired_name
-          ) {
-            if (currentMember.name !== operation.expected_name) {
-              nameConflict = true;
-            } else {
-              return {
-                response: jsonErr(
-                  "Phone update is pending; the requested name could not be verified. Retry later.",
-                  503,
-                ),
-              };
-            }
-          }
-        } else if (
-          currentMember.phone_number === operation.expected_phone &&
-          operation.name_requested &&
-          currentMember.name !== operation.expected_name
-        ) {
-          const { data: phoneOnlyMember, error: phoneOnlyErr } =
-            await adminClient
-              .from("committee_members")
-              .update({ phone_number: operation.desired_phone })
-              .eq("id", operation.member_id)
-              .eq("phone_number", operation.expected_phone)
-              .select(memberSelection)
-              .maybeSingle<CMRow>();
-          if (phoneOnlyMember) {
-            currentMember.phone_number = phoneOnlyMember.phone_number;
-            currentMember.name = phoneOnlyMember.name;
-            nameConflict = true;
-            await syncGlobalAndHouseholdPhone(operation.user_id, operation.desired_phone);
-          } else {
-            if (phoneOnlyErr) {
-              console.error("phone sync conditional update:", phoneOnlyErr.message);
-            }
-            return {
-              response: jsonErr(
-                "Phone update is pending because the member record changed concurrently. Retry later.",
-                409,
-              ),
-            };
-          }
-        } else if (currentMember.phone_number === operation.expected_phone) {
-          return {
-            response: jsonErr(
-              "Phone update is pending because the database write did not complete. Retry later.",
-              503,
-            ),
-          };
-        } else if (currentMember.phone_number !== operation.desired_phone) {
-          return {
-            response: jsonErr(
-              "Phone update is pending because the database phone changed concurrently. Manual review is required.",
-              409,
-            ),
-          };
-        }
-
-        await syncGlobalAndHouseholdPhone(operation.user_id, operation.desired_phone);
-        const { error: completeErr } = await adminClient
-          .from(PHONE_SYNC_TABLE)
-          .delete()
-          .eq("operation_id", operation.operation_id)
-          .eq("member_id", operation.member_id);
-        if (completeErr) {
-          console.error("phone sync completion:", completeErr.message);
-          return {
-            response: jsonErr(
-              "Phone update was applied but remains pending for recovery. Retry later.",
-              503,
-            ),
-          };
-        }
-        return { member: currentMember, nameConflict };
-      };
 
       const { data: pendingOperation, error: pendingErr } = await adminClient
         .from(PHONE_SYNC_TABLE)
@@ -2189,16 +2559,19 @@ Deno.serve(async (req: Request): Promise<Response> => {
       return jsonOk({ member: completed.member });
     }
 
-    // DEACTIVATE (admin only)
-    case "deactivate": {
-      if (!isAdmin) {
-        return jsonErr("Forbidden: only admins can deactivate accounts", 403);
+    // REMOVE (active admin or committee member)
+    case "remove": {
+      if (!isAdmin && caller.role !== "committee") {
+        return jsonErr(
+          "Forbidden: only admins and committee members can remove accounts",
+          403,
+        );
       }
       const targetId =
         typeof body.target_id === "string" ? body.target_id.trim() : "";
       if (!targetId) return jsonErr("'target_id' is required", 400);
       if (targetId === caller.id) {
-        return jsonErr("You cannot deactivate your own account", 400);
+        return jsonErr("You cannot remove your own account", 400);
       }
 
       const { data: target, error: fetchErr } = await adminClient
@@ -2208,7 +2581,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
         .maybeSingle<CMRow>();
 
       if (fetchErr) {
-        console.error("deactivate fetch:", fetchErr.message);
+        console.error("remove fetch:", fetchErr.message);
         return jsonErr("Server error", 500);
       }
       if (!target) return jsonErr("Target member not found", 404);
@@ -2218,133 +2591,203 @@ Deno.serve(async (req: Request): Promise<Response> => {
           403,
         );
       }
-      if (!target.is_active) {
-        return jsonErr("Account is already deactivated", 400);
+
+      // Check and recover any pending phone synchronization operation
+      const { data: pendingOperation, error: pendingErr } = await adminClient
+        .from(PHONE_SYNC_TABLE)
+        .select("*")
+        .eq("member_id", target.id)
+        .maybeSingle<PhoneSyncOperation>();
+      if (pendingErr) {
+        console.error("phone sync pending lookup:", pendingErr.message);
+        return jsonErr("Could not check for a pending phone update", 500);
+      }
+      if (pendingOperation) {
+        const recovered = await finishPhoneOperation(pendingOperation);
+        if ("response" in recovered) {
+          return recovered.response;
+        }
+        // Verify no pending operation remains
+        const { data: checkOp, error: checkOpErr } = await adminClient
+          .from(PHONE_SYNC_TABLE)
+          .select("operation_id")
+          .eq("member_id", target.id)
+          .maybeSingle();
+        if (checkOpErr || checkOp) {
+          return jsonErr(
+            "Cannot remove member while a phone update is pending resolution. Please retry.",
+            409,
+          );
+        }
       }
 
-      const { error: updateErr } = await adminClient.rpc(
-        "deactivate_committee_member_safely",
-        { target_member_id: targetId },
+      // Call safe atomic removal RPC
+      const { data: removeData, error: removeErr } = await adminClient.rpc(
+        "remove_committee_member_safely",
+        {
+          p_caller_id: caller.id,
+          p_target_id: targetId,
+        },
       );
 
-      if (updateErr) {
-        console.error("deactivate:", updateErr.message);
-        if (updateErr.code === "23514") {
+      if (removeErr) {
+        console.error("remove_committee_member_safely, code:", removeErr.code);
+        if (removeErr.code === "P0001") {
+          return jsonErr("Missing required caller or target identifier", 400);
+        }
+        if (removeErr.code === "P0002") {
+          return jsonErr("Caller committee account not found", 403);
+        }
+        if (removeErr.code === "42501") {
           return jsonErr(
-            "Cannot deactivate: at least one active admin must remain",
+            "Forbidden: caller is not authorized to remove committee accounts",
+            403,
+          );
+        }
+        if (removeErr.code === "P0003") {
+          return jsonErr(
+            "Self-removal is not permitted. Another administrator or committee member must remove this account.",
             400,
           );
         }
-        if (updateErr.code === "P0002") {
+        if (removeErr.code === "P0004") {
           return jsonErr("Target member not found", 404);
         }
-        if (updateErr.code === "P0001") {
-          return jsonErr("Account status changed before deactivation", 409);
+        if (removeErr.code === "P0005") {
+          return jsonErr("Admin accounts cannot be removed", 403);
         }
-        return jsonErr("Failed to deactivate account", 500);
+        if (removeErr.code === "P0006") {
+          return jsonErr(
+            "Cannot remove committee member with pending phone synchronization operation",
+            409,
+          );
+        }
+        return jsonErr("Failed to remove committee member", 500);
       }
 
-      // Apply an Auth ban while the account is deactivated. This does not
-      // guarantee immediate invalidation of already-issued access JWTs.
-      // This function checks is_active on every request.
-      // ban_duration "876000h" = 100 years (effectively permanent until
-      // reactivated).
-      const { error: banErr } = await adminClient.auth.admin.updateUserById(
-        target.user_id,
-        { ban_duration: "876000h" },
-      );
-      if (banErr) {
-        console.error(
-          `REMEDIATION REQUIRED: Auth ban for user_id ${target.user_id} ` +
-            `failed after DB deactivation. Error: ${banErr.message}`,
-        );
-        return jsonErr(
-          "Account was deactivated in the database, but the Auth ban failed. Manual remediation is required.",
-          500,
-        );
+      const removeResult = removeData as {
+        target_id: string;
+        target_user_id: string;
+        has_household_account: boolean;
+        should_delete_auth_user: boolean;
+        affected_approvals: number;
+      };
+
+      // For shared household accounts, Auth user must be preserved
+      if (!removeResult.should_delete_auth_user) {
+        let authBanStatus: "banned" | "unbanned" | "unknown" = "unknown";
+        let bannedUntil: string | null = null;
+
+        const { data: userData, error: userErr } =
+          await adminClient.auth.admin.getUserById(removeResult.target_user_id);
+        if (!userErr && userData?.user) {
+          bannedUntil = userData.user.banned_until ?? null;
+          if (bannedUntil && new Date(bannedUntil).getTime() > Date.now()) {
+            authBanStatus = "banned";
+          } else {
+            authBanStatus = "unbanned";
+          }
+        } else if (userErr) {
+          console.error(
+            "getUserById ban check failed, status:",
+            userErr.status ?? "unknown",
+          );
+        }
+
+        return jsonOk({
+          message: "Committee access removed. Household account preserved.",
+          has_household_account: true,
+          auth_ban_status: authBanStatus,
+          banned_until: bannedUntil,
+          target_id: targetId,
+          affected_approvals: removeResult.affected_approvals,
+        });
       }
 
-      return jsonOk({
-        member: {
-          id: target.id,
-          name: target.name,
-          phone_number: target.phone_number,
-          role: target.role,
-          is_active: false,
+      // For committee-only accounts, atomically claim lease and process Auth deletion
+      const { data: claimData, error: claimErr } = await adminClient.rpc(
+        "claim_committee_auth_cleanup",
+        {
+          p_committee_member_id: targetId,
+          p_lease_seconds: 60,
         },
-      });
+      );
+
+      if (claimErr) {
+        console.error("claim_committee_auth_cleanup error, code:", claimErr.code);
+        return jsonErr(
+          "Committee account removed, but Auth cleanup could not be initiated. Please retry cleanup.",
+          502,
+        );
+      }
+
+      return await processClaimedAuthCleanup(
+        targetId,
+        claimData as {
+          claimed: boolean;
+          already_completed: boolean;
+          job_id?: string;
+          auth_user_id?: string;
+          attempts?: number;
+          message?: string;
+        },
+      );
     }
 
-    // REACTIVATE (admin only)
-    case "reactivate": {
-      if (!isAdmin) {
-        return jsonErr("Forbidden: only admins can reactivate accounts", 403);
-      }
-      const targetId =
-        typeof body.target_id === "string" ? body.target_id.trim() : "";
-      if (!targetId) return jsonErr("'target_id' is required", 400);
-
-      const { data: target, error: fetchErr } = await adminClient
-        .from("committee_members")
-        .select("id, user_id, role, is_active")
-        .eq("id", targetId)
-        .maybeSingle<CMRow>();
-
-      if (fetchErr) {
-        console.error("reactivate fetch:", fetchErr.message);
-        return jsonErr("Server error", 500);
-      }
-      if (!target) return jsonErr("Target member not found", 404);
-      if (target.role === "admin") {
+    // RETRY_AUTH_CLEANUP (active admin or committee member)
+    case "retry_auth_cleanup": {
+      if (!isAdmin && caller.role !== "committee") {
         return jsonErr(
-          "Admin accounts cannot be managed through Committee Accounts",
+          "Forbidden: only admins and committee members can retry Auth cleanup",
           403,
         );
       }
-      if (target.is_active) {
-        return jsonErr("Account is already active", 400);
+
+      const committeeMemberId =
+        typeof body.committee_member_id === "string"
+          ? body.committee_member_id.trim()
+          : "";
+      if (!committeeMemberId) {
+        return jsonErr("'committee_member_id' is required", 400);
       }
 
-      const { data: updated, error: updateErr } = await adminClient
-        .from("committee_members")
-        .update({ is_active: true })
-        .eq("id", targetId)
-        .select("id, name, phone_number, role, is_active")
-        .single();
-
-      if (updateErr) {
-        console.error("reactivate:", updateErr.message);
-        return jsonErr("Failed to reactivate account", 500);
-      }
-
-      // Lift the Auth ban so the user can sign in again.
-      const { error: unbanErr } = await adminClient.auth.admin.updateUserById(
-        target.user_id,
-        { ban_duration: "none" },
+      const { data: claimData, error: claimErr } = await adminClient.rpc(
+        "claim_committee_auth_cleanup",
+        {
+          p_committee_member_id: committeeMemberId,
+          p_lease_seconds: 60,
+        },
       );
-      if (unbanErr) {
-        console.error(
-          `REMEDIATION REQUIRED: Auth unban for user_id ${target.user_id} ` +
-            `failed after DB reactivation. Error: ${unbanErr.message}`,
-        );
-        return jsonErr(
-          "Account was reactivated in the database, but the Auth ban could not be lifted. Manual remediation is required.",
-          500,
-        );
+
+      if (claimErr) {
+        console.error("claim_committee_auth_cleanup error, code:", claimErr.code);
+        return jsonErr("Failed to claim Auth cleanup job", 500);
       }
 
-      return jsonOk({ member: updated });
+      return await processClaimedAuthCleanup(
+        committeeMemberId,
+        claimData as {
+          claimed: boolean;
+          already_completed: boolean;
+          job_id?: string;
+          auth_user_id?: string;
+          attempts?: number;
+          message?: string;
+        },
+      );
     }
 
 
-    // RESET_PASSWORD (admin only)
+    // RESET_PASSWORD (active admin or committee member)
     // Issues a new temporary password. Never reveals the existing password.
-    // Blocked for inactive accounts. This action does not explicitly revoke
-    // sessions or guarantee immediate invalidation of issued access JWTs.
+    // Blocked for inactive accounts and admin accounts.
+    // Callers cannot reset their own password (must use change_own_password).
+    // This action does not explicitly revoke sessions or guarantee immediate
+    // invalidation of issued access JWTs.
     case "reset_password": {
-      if (!isAdmin) {
+      if (!isAdmin && caller.role !== "committee") {
         return jsonErr(
-          "Forbidden: only admins can reset another member's password",
+          "Forbidden: only active staff can reset another member's password",
           403,
         );
       }
@@ -2377,7 +2820,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
       }
       if (!target.is_active) {
         return jsonErr(
-          "Cannot reset password for an inactive account. Reactivate the account first.",
+          "Cannot reset password for an inactive account.",
           400,
         );
       }
@@ -2476,7 +2919,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     // Unknown action
     default:
       return jsonErr(
-        `Unknown action '${action}'. Valid: profile | dashboard_summary | remove_household | archive_house | approve_household | list_households | get_household | get_member | create_household | save_house_details | save_member | list | create | update | deactivate | reactivate | reset_password | change_own_password`,
+        `Unknown action '${action}'. Valid: profile | dashboard_summary | remove_household | archive_house | approve_household | list_households | get_household | get_member | create_household | save_house_details | save_member | list | create | update | remove | retry_auth_cleanup | reset_password | change_own_password`,
         400,
       );
   }

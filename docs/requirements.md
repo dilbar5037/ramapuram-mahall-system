@@ -6,6 +6,5 @@
 - Members list
 - Occupation
 - Diseases
-- Handicapped status
 - Birth/Death tracking
 - Notes

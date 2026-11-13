@@ -13,6 +13,10 @@ class _StaffManagementApi {
     String action, {
     Map<String, dynamic> values = const {},
   }) async {
+    if (StaffHouseholdManagementPage.testApiHandler != null) {
+      return StaffHouseholdManagementPage.testApiHandler!(action, values);
+    }
+
     late final FunctionResponse response;
 
     try {
@@ -69,7 +73,7 @@ String _householdStatusLabel(Map<String, dynamic> household) {
 
   if (status == 'pending' && !approved) return 'Pending';
 
-  if (status == 'draft' && !approved) return 'Draft';
+  if (status == 'draft' && !approved) return 'Incomplete';
 
   return 'Status: ${_display(status, fallback: 'unknown')} • '
       'Approval flag: ${approved ? 'approved' : 'not approved'}';
@@ -88,6 +92,43 @@ class StaffHouseholdManagementPage extends StatelessWidget {
   final String initialStatusFilter;
   final Future<void> Function() onStatusChanged;
   final VoidCallback onBack;
+
+  /// Visible for testing: mock hook for API calls.
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function(
+    String action,
+    Map<String, dynamic> values,
+  )?
+  testApiHandler;
+
+  /// Visible for testing: mock hook for current time in age calculations.
+  @visibleForTesting
+  static DateTime Function()? testCurrentTimeProvider;
+
+  /// Visible for testing: constructs the staff member form page.
+  @visibleForTesting
+  static Widget buildStaffMemberFormPage({
+    required String houseId,
+    Map<String, dynamic>? existingMember,
+  }) {
+    return _StaffMemberFormPage(
+      houseId: houseId,
+      existingMember: existingMember,
+    );
+  }
+
+  /// Visible for testing: constructs the staff household detail page.
+  @visibleForTesting
+  static Widget buildStaffHouseholdDetailPage({
+    required Map<String, dynamic> household,
+    bool isAdmin = true,
+  }) {
+    return _HouseholdDetailPage(
+      household: household,
+      isAdmin: isAdmin,
+      onStatusChanged: () async {},
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -144,7 +185,7 @@ class _HouseholdListPageState extends State<_HouseholdListPage> {
 
   static const _statusFilters = <(String, String)>[
     ('all', 'All Active'),
-    ('draft', 'Draft'),
+    ('draft', 'Incomplete'),
     ('pending', 'Pending'),
     ('approved', 'Approved'),
     ('unclaimed', 'Unclaimed Official'),
@@ -579,10 +620,8 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
   Future<void> _openMember(Map<String, dynamic> member) async {
     final saved = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
-        builder: (_) => _StaffMemberFormPage(
-          houseId: _houseId,
-          existingMember: member,
-        ),
+        builder: (_) =>
+            _StaffMemberFormPage(houseId: _houseId, existingMember: member),
       ),
     );
 
@@ -634,8 +673,9 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
       await widget.onStatusChanged();
 
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('Household approved')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Household approved')));
     } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -670,9 +710,7 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
       await widget.onStatusChanged();
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Household submitted for approval'),
-        ),
+        const SnackBar(content: Text('Household submitted for approval')),
       );
     } catch (error) {
       if (!mounted) return;
@@ -772,6 +810,28 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
     }
   }
 
+  int? _resolveMemberAge(Map<String, dynamic> m) {
+    final rawDob = m['date_of_birth'];
+    if (rawDob != null && rawDob.toString().trim().isNotEmpty) {
+      final parsed = DateTime.tryParse(rawDob.toString().trim());
+      if (parsed != null) {
+        final now = StaffHouseholdManagementPage.testCurrentTimeProvider != null
+            ? StaffHouseholdManagementPage.testCurrentTimeProvider!()
+            : DateTime.now().toUtc().add(const Duration(hours: 5, minutes: 30));
+        int age = now.year - parsed.year;
+        if (now.month < parsed.month ||
+            (now.month == parsed.month && now.day < parsed.day)) {
+          age--;
+        }
+        return age;
+      }
+    }
+    final rawAge = m['age'];
+    if (rawAge is int) return rawAge;
+    if (rawAge != null) return int.tryParse(rawAge.toString());
+    return null;
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -855,7 +915,7 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
                         children: [
                           Text(
                             isDraft
-                                ? 'This household is currently in draft. It must be submitted for approval before it can be approved.'
+                                ? 'This household is currently incomplete. It must be submitted for approval before it can be approved.'
                                 : 'This household is pending review.',
                             style: const TextStyle(fontWeight: FontWeight.w500),
                           ),
@@ -866,9 +926,8 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
                             children: [
                               if (isDraft)
                                 FilledButton.icon(
-                                  onPressed: _submitting ||
-                                          _approving ||
-                                          _removing
+                                  onPressed:
+                                      _submitting || _approving || _removing
                                       ? null
                                       : _submitHousehold,
                                   icon: _submitting
@@ -906,8 +965,9 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
                                 ),
                               OutlinedButton.icon(
                                 style: OutlinedButton.styleFrom(
-                                  foregroundColor:
-                                      Theme.of(context).colorScheme.error,
+                                  foregroundColor: Theme.of(
+                                    context,
+                                  ).colorScheme.error,
                                   side: BorderSide(
                                     color: Theme.of(context).colorScheme.error,
                                   ),
@@ -924,9 +984,7 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
                                         ),
                                       )
                                     : const Icon(Icons.delete_outline),
-                                label: Text(
-                                  _removing ? 'Removing' : 'Remove',
-                                ),
+                                label: Text(_removing ? 'Removing' : 'Remove'),
                               ),
                             ],
                           ),
@@ -1002,8 +1060,9 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
                     message: 'No members are recorded for this household.',
                   )
                 else
-                  ...members.map(
-                    (member) => Card(
+                  ...members.map((member) {
+                    final age = _resolveMemberAge(member);
+                    return Card(
                       clipBehavior: Clip.antiAlias,
                       child: ListTile(
                         leading: const CircleAvatar(
@@ -1013,15 +1072,15 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
                         subtitle: Text(
                           [
                             if (member['gender'] != null) member['gender'],
-                            if (member['age'] != null) '${member['age']} years',
+                            if (age != null) '$age years',
                             if (member['relation'] != null) member['relation'],
                           ].join(' • ').ifEmpty('Member details'),
                         ),
                         trailing: const Icon(Icons.chevron_right),
                         onTap: () => _openMember(member),
                       ),
-                    ),
-                  ),
+                    );
+                  }),
               ],
             ),
           );
@@ -1124,9 +1183,15 @@ class _CreateHouseholdPageState extends State<CreateHouseholdPage> {
   String? _normalizePhone(String raw) {
     final digits = raw.replaceAll(RegExp(r'\D'), '');
     if (digits.length == 10) return digits;
-    if (digits.length == 11 && digits.startsWith('0')) return digits.substring(1);
-    if (digits.length == 12 && digits.startsWith('91')) return digits.substring(2);
-    if (digits.length == 13 && digits.startsWith('091')) return digits.substring(3);
+    if (digits.length == 11 && digits.startsWith('0')) {
+      return digits.substring(1);
+    }
+    if (digits.length == 12 && digits.startsWith('91')) {
+      return digits.substring(2);
+    }
+    if (digits.length == 13 && digits.startsWith('091')) {
+      return digits.substring(3);
+    }
     return null;
   }
 
@@ -1143,7 +1208,9 @@ class _CreateHouseholdPageState extends State<CreateHouseholdPage> {
     final password = _password.text;
     final confirmPassword = _confirmPassword.text;
 
-    if (!_committeeManaged && !_registerOwnHousehold && rawPhone != rawRePhone) {
+    if (!_committeeManaged &&
+        !_registerOwnHousehold &&
+        rawPhone != rawRePhone) {
       setState(() => _error = 'Login mobile numbers do not match');
       return;
     }
@@ -1154,13 +1221,20 @@ class _CreateHouseholdPageState extends State<CreateHouseholdPage> {
     if (!_committeeManaged &&
         !_registerOwnHousehold &&
         (phone == null || !RegExp(r'^[6-9]\d{9}$').hasMatch(phone))) {
-      setState(() => _error = 'Please enter a valid 10-digit Indian login mobile number');
+      setState(
+        () =>
+            _error = 'Please enter a valid 10-digit Indian login mobile number',
+      );
       return;
     }
 
     final contactPhone = _normalizePhone(rawContactPhone);
-    if (contactPhone == null || !RegExp(r'^[6-9]\d{9}$').hasMatch(contactPhone)) {
-      setState(() => _error = 'Please enter a valid 10-digit Indian household contact number');
+    if (contactPhone == null ||
+        !RegExp(r'^[6-9]\d{9}$').hasMatch(contactPhone)) {
+      setState(
+        () => _error =
+            'Please enter a valid 10-digit Indian household contact number',
+      );
       return;
     }
 
@@ -1179,7 +1253,9 @@ class _CreateHouseholdPageState extends State<CreateHouseholdPage> {
       return;
     }
 
-    if (!_committeeManaged && !_registerOwnHousehold && password != confirmPassword) {
+    if (!_committeeManaged &&
+        !_registerOwnHousehold &&
+        password != confirmPassword) {
       setState(() => _error = 'Passwords do not match');
       return;
     }
@@ -1226,8 +1302,10 @@ class _CreateHouseholdPageState extends State<CreateHouseholdPage> {
           'head_name': headName,
           'contact_phone': contactPhone,
           'registration_mode': _registrationMode,
-          if (!_committeeManaged && !_registerOwnHousehold) 'phone_number': phone,
-          if (!_committeeManaged && !_registerOwnHousehold) 'password': password,
+          if (!_committeeManaged && !_registerOwnHousehold)
+            'phone_number': phone,
+          if (!_committeeManaged && !_registerOwnHousehold)
+            'password': password,
           if (!_committeeManaged && !_registerOwnHousehold)
             'confirm_password': confirmPassword,
           'mahall_ward_number': _ward,
@@ -1238,9 +1316,11 @@ class _CreateHouseholdPageState extends State<CreateHouseholdPage> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(_committeeManaged
-              ? 'Committee-managed household registered successfully'
-              : 'Household registered successfully in draft status'),
+          content: Text(
+            _committeeManaged
+                ? 'Committee-managed household registered successfully'
+                : 'Household registered successfully in incomplete status',
+          ),
           backgroundColor: Color(0xFF2E7D32),
         ),
       );
@@ -1286,8 +1366,8 @@ class _CreateHouseholdPageState extends State<CreateHouseholdPage> {
                   message: _committeeManaged
                       ? 'Create an offline committee-managed household. No resident account or household login will be created.'
                       : _registerOwnHousehold
-                          ? 'Claim your own household using your current staff account. Your staff session and credentials will not change.'
-                          : 'Register a normal Household User account for the resident. Enter the resident\'s official house number, contact details, login mobile number, and password. You will then proceed to complete house details and family members.',
+                      ? 'Claim your own household using your current staff account. Your staff session and credentials will not change.'
+                      : 'Register a normal Household User account for the resident. Enter the resident\'s official house number, contact details, login mobile number, and password. You will then proceed to complete house details and family members.',
                 ),
                 const SizedBox(height: 18),
                 SegmentedButton<String>(
@@ -1309,9 +1389,8 @@ class _CreateHouseholdPageState extends State<CreateHouseholdPage> {
                     ),
                   ],
                   selected: {_registrationMode},
-                  onSelectionChanged: (selected) => setState(
-                    () => _registrationMode = selected.first,
-                  ),
+                  onSelectionChanged: (selected) =>
+                      setState(() => _registrationMode = selected.first),
                 ),
                 const SizedBox(height: 18),
                 TextFormField(
@@ -1329,35 +1408,76 @@ class _CreateHouseholdPageState extends State<CreateHouseholdPage> {
                 const SizedBox(height: 14),
                 TextFormField(
                   controller: _houseName,
-                  decoration: const InputDecoration(labelText: 'House name *', hintText: 'e.g. Baitul Noor', border: OutlineInputBorder()),
-                  validator: (value) => value == null || value.trim().isEmpty ? 'House name is required' : null,
+                  decoration: const InputDecoration(
+                    labelText: 'House name *',
+                    hintText: 'e.g. Baitul Noor',
+                    border: OutlineInputBorder(),
+                  ),
+                  validator: (value) => value == null || value.trim().isEmpty
+                      ? 'House name is required'
+                      : null,
                 ),
                 const SizedBox(height: 14),
                 TextFormField(
                   controller: _headName,
-                  decoration: const InputDecoration(labelText: 'Head of family name *', hintText: 'e.g. Abdul Rahman', border: OutlineInputBorder()),
-                  validator: (value) => value == null || value.trim().isEmpty ? 'Head of family name is required' : null,
+                  decoration: const InputDecoration(
+                    labelText: 'Head of family name *',
+                    hintText: 'e.g. Abdul Rahman',
+                    border: OutlineInputBorder(),
+                  ),
+                  validator: (value) => value == null || value.trim().isEmpty
+                      ? 'Head of family name is required'
+                      : null,
                 ),
                 const SizedBox(height: 14),
                 DropdownButtonFormField<String>(
                   value: _ward,
-                  decoration: const InputDecoration(labelText: 'Mahall Ward', border: OutlineInputBorder()),
-                  items: _wards.map((w) => DropdownMenuItem<String>(value: w, child: Text('Ward $w'))).toList(),
-                  onChanged: (val) => setState(() { _ward = val; _locality = null; }),
+                  decoration: const InputDecoration(
+                    labelText: 'Mahall Ward',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: _wards
+                      .map(
+                        (w) => DropdownMenuItem<String>(
+                          value: w,
+                          child: Text('Ward $w'),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: (val) => setState(() {
+                    _ward = val;
+                    _locality = null;
+                  }),
                 ),
                 const SizedBox(height: 14),
                 DropdownButtonFormField<String>(
                   value: _locality,
-                  decoration: const InputDecoration(labelText: 'Locality', border: OutlineInputBorder()),
-                  items: localities.map((loc) => DropdownMenuItem<String>(value: loc, child: Text(loc))).toList(),
+                  decoration: const InputDecoration(
+                    labelText: 'Locality',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: localities
+                      .map(
+                        (loc) => DropdownMenuItem<String>(
+                          value: loc,
+                          child: Text(loc),
+                        ),
+                      )
+                      .toList(),
                   onChanged: (val) => setState(() => _locality = val),
                 ),
                 const SizedBox(height: 14),
                 TextFormField(
                   controller: _contactPhone,
                   keyboardType: TextInputType.phone,
-                  decoration: const InputDecoration(labelText: 'Household contact phone *', hintText: 'Family contact number', border: OutlineInputBorder()),
-                  validator: (value) => value == null || value.trim().isEmpty ? 'Contact phone is required' : null,
+                  decoration: const InputDecoration(
+                    labelText: 'Household contact phone *',
+                    hintText: 'Family contact number',
+                    border: OutlineInputBorder(),
+                  ),
+                  validator: (value) => value == null || value.trim().isEmpty
+                      ? 'Contact phone is required'
+                      : null,
                 ),
                 if (_registerOwnHousehold) ...[
                   const SizedBox(height: 14),
@@ -1376,29 +1496,75 @@ class _CreateHouseholdPageState extends State<CreateHouseholdPage> {
                   TextFormField(
                     controller: _phone,
                     keyboardType: TextInputType.phone,
-                    decoration: const InputDecoration(labelText: 'Login mobile number *', hintText: '10-digit mobile number for resident login', border: OutlineInputBorder()),
-                    validator: (value) => value == null || value.trim().isEmpty ? 'Login mobile number is required' : null,
+                    decoration: const InputDecoration(
+                      labelText: 'Login mobile number *',
+                      hintText: '10-digit mobile number for resident login',
+                      border: OutlineInputBorder(),
+                    ),
+                    validator: (value) => value == null || value.trim().isEmpty
+                        ? 'Login mobile number is required'
+                        : null,
                   ),
                   const SizedBox(height: 14),
                   TextFormField(
                     controller: _rePhone,
                     keyboardType: TextInputType.phone,
-                    decoration: const InputDecoration(labelText: 'Confirm login mobile number *', hintText: 'Re-enter login mobile number', border: OutlineInputBorder()),
-                    validator: (value) => value == null || value.trim().isEmpty ? 'Please confirm login mobile number' : null,
+                    decoration: const InputDecoration(
+                      labelText: 'Confirm login mobile number *',
+                      hintText: 'Re-enter login mobile number',
+                      border: OutlineInputBorder(),
+                    ),
+                    validator: (value) => value == null || value.trim().isEmpty
+                        ? 'Please confirm login mobile number'
+                        : null,
                   ),
                   const SizedBox(height: 14),
                   TextFormField(
                     controller: _password,
                     obscureText: _obscurePassword,
-                    decoration: InputDecoration(labelText: 'Password *', hintText: 'Minimum 6 characters', border: const OutlineInputBorder(), suffixIcon: IconButton(icon: Icon(_obscurePassword ? Icons.visibility_off : Icons.visibility, color: Colors.grey), onPressed: () => setState(() => _obscurePassword = !_obscurePassword))),
-                    validator: (value) => value == null || value.length < 6 ? 'Password must be at least 6 characters' : null,
+                    decoration: InputDecoration(
+                      labelText: 'Password *',
+                      hintText: 'Minimum 6 characters',
+                      border: const OutlineInputBorder(),
+                      suffixIcon: IconButton(
+                        icon: Icon(
+                          _obscurePassword
+                              ? Icons.visibility_off
+                              : Icons.visibility,
+                          color: Colors.grey,
+                        ),
+                        onPressed: () => setState(
+                          () => _obscurePassword = !_obscurePassword,
+                        ),
+                      ),
+                    ),
+                    validator: (value) => value == null || value.length < 6
+                        ? 'Password must be at least 6 characters'
+                        : null,
                   ),
                   const SizedBox(height: 14),
                   TextFormField(
                     controller: _confirmPassword,
                     obscureText: _obscureConfirmPassword,
-                    decoration: InputDecoration(labelText: 'Confirm password *', border: const OutlineInputBorder(), suffixIcon: IconButton(icon: Icon(_obscureConfirmPassword ? Icons.visibility_off : Icons.visibility, color: Colors.grey), onPressed: () => setState(() => _obscureConfirmPassword = !_obscureConfirmPassword))),
-                    validator: (value) => value == null || value.isEmpty ? 'Please confirm password' : null,
+                    decoration: InputDecoration(
+                      labelText: 'Confirm password *',
+                      border: const OutlineInputBorder(),
+                      suffixIcon: IconButton(
+                        icon: Icon(
+                          _obscureConfirmPassword
+                              ? Icons.visibility_off
+                              : Icons.visibility,
+                          color: Colors.grey,
+                        ),
+                        onPressed: () => setState(
+                          () => _obscureConfirmPassword =
+                              !_obscureConfirmPassword,
+                        ),
+                      ),
+                    ),
+                    validator: (value) => value == null || value.isEmpty
+                        ? 'Please confirm password'
+                        : null,
                   ),
                 ],
                 if (_error != null) ...[
@@ -1413,10 +1579,10 @@ class _CreateHouseholdPageState extends State<CreateHouseholdPage> {
                     _loading
                         ? 'Registering...'
                         : _committeeManaged
-                            ? 'Register Committee-Managed Household'
-                            : _registerOwnHousehold
-                                ? 'Register My Own Household'
-                                : 'Register Household & Continue',
+                        ? 'Register Committee-Managed Household'
+                        : _registerOwnHousehold
+                        ? 'Register My Own Household'
+                        : 'Register Household & Continue',
                   ),
                 ),
               ],
@@ -1606,10 +1772,7 @@ class _StaffHouseDetailsPageState extends State<_StaffHouseDetailsPage> {
     try {
       await _StaffManagementApi.call(
         'save_house_details',
-        values: {
-          'house_id': widget.houseId,
-          'details': details,
-        },
+        values: {'house_id': widget.houseId, 'details': details},
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -2040,10 +2203,7 @@ class _StaffMemberFormPage extends StatefulWidget {
   final String houseId;
   final Map<String, dynamic>? existingMember;
 
-  const _StaffMemberFormPage({
-    required this.houseId,
-    this.existingMember,
-  });
+  const _StaffMemberFormPage({required this.houseId, this.existingMember});
 
   @override
   State<_StaffMemberFormPage> createState() => _StaffMemberFormPageState();
@@ -2053,16 +2213,72 @@ class _StaffMemberFormPageState extends State<_StaffMemberFormPage> {
   final _formKey = GlobalKey<FormState>();
 
   final _nameController = TextEditingController();
+  final _dobController = TextEditingController();
   final _ageController = TextEditingController();
   final _relationController = TextEditingController();
   String? _gender;
+  DateTime? _dateOfBirth;
+
+  DateTime _kolkataNow() {
+    if (StaffHouseholdManagementPage.testCurrentTimeProvider != null) {
+      return StaffHouseholdManagementPage.testCurrentTimeProvider!();
+    }
+    return DateTime.now().toUtc().add(const Duration(hours: 5, minutes: 30));
+  }
+
+  String _formatDate(DateTime d) {
+    return '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year.toString().padLeft(4, '0')}';
+  }
+
+  String _toIsoDate(DateTime d) {
+    return '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+  }
+
+  int _calculateAge(DateTime dob, DateTime today) {
+    int age = today.year - dob.year;
+    if (today.month < dob.month ||
+        (today.month == dob.month && today.day < dob.day)) {
+      age--;
+    }
+    return age;
+  }
+
+  Future<void> _pickDateOfBirth() async {
+    final now = _kolkataNow();
+    final today = DateTime(now.year, now.month, now.day);
+    final initial = _dateOfBirth ?? DateTime(now.year - 20, now.month, now.day);
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial.isAfter(today) ? today : initial,
+      firstDate: DateTime(now.year - 130),
+      lastDate: today,
+      helpText: 'Select Date of Birth',
+      cancelText: 'Cancel',
+      confirmText: 'Select',
+    );
+    if (picked != null) {
+      setState(() {
+        _dateOfBirth = DateTime(picked.year, picked.month, picked.day);
+        _dobController.text = _formatDate(_dateOfBirth!);
+        final age = _calculateAge(_dateOfBirth!, today);
+        _ageController.text = age.toString();
+      });
+    }
+  }
+
+  void _clearDateOfBirth() {
+    setState(() {
+      _dateOfBirth = null;
+      _dobController.clear();
+      _ageController.clear();
+    });
+  }
 
   String? _maritalStatus;
   final _educationController = TextEditingController();
   final _occupationController = TextEditingController();
   final _madrasaController = TextEditingController();
   final _diseaseController = TextEditingController();
-  bool _handicapped = false;
   final _remarksController = TextEditingController();
 
   bool _submitting = false;
@@ -2078,8 +2294,22 @@ class _StaffMemberFormPageState extends State<_StaffMemberFormPage> {
     final m = widget.existingMember;
     if (m != null) {
       _nameController.text = m['full_name']?.toString() ?? '';
-      _ageController.text = m['age'] != null ? m['age'].toString() : '';
       _relationController.text = m['relation']?.toString() ?? '';
+
+      if (m['date_of_birth'] != null &&
+          m['date_of_birth'].toString().trim().isNotEmpty) {
+        final parsed = DateTime.tryParse(m['date_of_birth'].toString().trim());
+        if (parsed != null) {
+          _dateOfBirth = DateTime(parsed.year, parsed.month, parsed.day);
+          _dobController.text = _formatDate(_dateOfBirth!);
+          final calculatedAge = _calculateAge(_dateOfBirth!, _kolkataNow());
+          _ageController.text = calculatedAge.toString();
+        }
+      }
+
+      if (_dateOfBirth == null) {
+        _ageController.text = m['age'] != null ? m['age'].toString() : '';
+      }
 
       _gender = _valid(m['gender'], _genders);
       _maritalStatus = _valid(m['marital_status'], _maritalOptions);
@@ -2089,8 +2319,6 @@ class _StaffMemberFormPageState extends State<_StaffMemberFormPage> {
       _occupationController.text = m['occupation']?.toString() ?? '';
       _diseaseController.text = m['disease']?.toString() ?? '';
       _remarksController.text = m['remarks']?.toString() ?? '';
-
-      _handicapped = m['handicapped'] == true;
     }
   }
 
@@ -2103,6 +2331,7 @@ class _StaffMemberFormPageState extends State<_StaffMemberFormPage> {
   @override
   void dispose() {
     _nameController.dispose();
+    _dobController.dispose();
     _ageController.dispose();
     _relationController.dispose();
     _educationController.dispose();
@@ -2124,6 +2353,7 @@ class _StaffMemberFormPageState extends State<_StaffMemberFormPage> {
       'house_id': widget.houseId,
       'full_name': _nameController.text.trim(),
       'gender': _gender,
+      'date_of_birth': _dateOfBirth != null ? _toIsoDate(_dateOfBirth!) : null,
       'age': age,
       'relation': _relationController.text.trim().isNotEmpty
           ? _relationController.text.trim()
@@ -2141,7 +2371,6 @@ class _StaffMemberFormPageState extends State<_StaffMemberFormPage> {
       'disease': _diseaseController.text.trim().isNotEmpty
           ? _diseaseController.text.trim()
           : null,
-      'handicapped': _handicapped,
       'remarks': _remarksController.text.trim().isNotEmpty
           ? _remarksController.text.trim()
           : null,
@@ -2178,10 +2407,7 @@ class _StaffMemberFormPageState extends State<_StaffMemberFormPage> {
     }
   }
 
-  Widget _sectionCard({
-    required String title,
-    required List<Widget> children,
-  }) {
+  Widget _sectionCard({required String title, required List<Widget> children}) {
     return Container(
       margin: const EdgeInsets.only(bottom: 16),
       decoration: BoxDecoration(
@@ -2253,6 +2479,10 @@ class _StaffMemberFormPageState extends State<_StaffMemberFormPage> {
     bool required = false,
     String? hint,
     TextCapitalization? textCapitalization,
+    bool readOnly = false,
+    VoidCallback? onTap,
+    Widget? suffixIcon,
+    String? helperText,
     String? Function(String?)? validator,
   }) {
     return Padding(
@@ -2263,20 +2493,39 @@ class _StaffMemberFormPageState extends State<_StaffMemberFormPage> {
           _fieldLabel(label, required: required),
           TextFormField(
             controller: controller,
+            readOnly: readOnly,
+            onTap: onTap,
             keyboardType: keyboardType,
             inputFormatters: formatters,
             maxLines: maxLines,
-            textCapitalization: textCapitalization ??
+            textCapitalization:
+                textCapitalization ??
                 (keyboardType == TextInputType.text
                     ? TextCapitalization.words
                     : TextCapitalization.none),
-            style: const TextStyle(fontSize: 14, color: Color(0xFF111827)),
+            style: TextStyle(
+              fontSize: 14,
+              color: readOnly && onTap == null
+                  ? const Color(0xFF4B5563)
+                  : const Color(0xFF111827),
+            ),
             decoration: InputDecoration(
               hintText: hint,
-              hintStyle: const TextStyle(color: Color(0xFF9CA3AF), fontSize: 13),
+              hintStyle: const TextStyle(
+                color: Color(0xFF9CA3AF),
+                fontSize: 13,
+              ),
+              helperText: helperText,
+              helperStyle: const TextStyle(
+                color: Color(0xFF6B7280),
+                fontSize: 11,
+              ),
               prefixIcon: Icon(icon, color: _green, size: 18),
+              suffixIcon: suffixIcon,
               filled: true,
-              fillColor: const Color(0xFFF9FAFB),
+              fillColor: readOnly && onTap == null
+                  ? const Color(0xFFF3F4F6)
+                  : const Color(0xFFF9FAFB),
               contentPadding: const EdgeInsets.symmetric(
                 horizontal: 14,
                 vertical: 14,
@@ -2298,7 +2547,8 @@ class _StaffMemberFormPageState extends State<_StaffMemberFormPage> {
                 borderSide: const BorderSide(color: Color(0xFFEF4444)),
               ),
             ),
-            validator: validator ??
+            validator:
+                validator ??
                 (required
                     ? (v) => (v == null || v.trim().isEmpty) ? 'Required' : null
                     : null),
@@ -2408,12 +2658,35 @@ class _StaffMemberFormPageState extends State<_StaffMemberFormPage> {
                         required: true,
                       ),
                       _field(
+                        controller: _dobController,
+                        label: 'Date of Birth (Optional)',
+                        icon: Icons.calendar_today_rounded,
+                        hint: 'DD/MM/YYYY',
+                        readOnly: true,
+                        onTap: _pickDateOfBirth,
+                        suffixIcon: _dateOfBirth != null
+                            ? IconButton(
+                                icon: const Icon(
+                                  Icons.clear_rounded,
+                                  size: 18,
+                                  color: Color(0xFF6B7280),
+                                ),
+                                tooltip: 'Clear Date of Birth',
+                                onPressed: _clearDateOfBirth,
+                              )
+                            : null,
+                      ),
+                      _field(
                         controller: _ageController,
                         label: 'Age',
                         icon: Icons.cake_outlined,
                         keyboardType: TextInputType.number,
                         formatters: [FilteringTextInputFormatter.digitsOnly],
                         hint: 'Years',
+                        readOnly: _dateOfBirth != null,
+                        helperText: _dateOfBirth != null
+                            ? 'Calculated automatically from Date of Birth'
+                            : null,
                         validator: (v) {
                           if (v != null && v.trim().isNotEmpty) {
                             final parsed = int.tryParse(v.trim());
@@ -2471,35 +2744,6 @@ class _StaffMemberFormPageState extends State<_StaffMemberFormPage> {
                         label: 'Disease / Chronic Illness',
                         icon: Icons.medical_services_outlined,
                         hint: 'Leave blank if healthy',
-                      ),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 8,
-                        ),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFF9FAFB),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: const Color(0xFFE5E7EB)),
-                        ),
-                        child: CheckboxListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: const Text(
-                            'Has Physical Handicap',
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                              color: Color(0xFF374151),
-                            ),
-                          ),
-                          value: _handicapped,
-                          activeColor: _green,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          onChanged: (v) =>
-                              setState(() => _handicapped = v ?? false),
-                        ),
                       ),
                     ],
                   ),
