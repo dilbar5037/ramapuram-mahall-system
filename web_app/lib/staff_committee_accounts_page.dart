@@ -850,11 +850,6 @@ class _AccountCard extends StatelessWidget {
                   ),
                 ),
               ],
-              if (isSelf)
-                const Chip(
-                  avatar: Icon(Icons.info_outline, size: 18),
-                  label: Text('Self role/status changes unavailable'),
-                ),
             ],
           ),
         ],

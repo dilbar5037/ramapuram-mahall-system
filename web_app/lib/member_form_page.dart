@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'health_conditions_section.dart';
 
 /// A single page that handles both ADD and EDIT for a member.
 ///
@@ -51,7 +52,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
   final _madrasaController = TextEditingController();
 
   // ── Health ───────────────────────────────────────────────
-  final _diseaseController = TextEditingController();
+  late final HealthConditionsController _healthController;
 
   // ── Other ─────────────────────────────────────────────────
   final _remarksController = TextEditingController();
@@ -124,6 +125,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
   void initState() {
     super.initState();
     final m = widget.existingMember;
+    _healthController = HealthConditionsController(existingMember: m);
     if (m != null) {
       _nameController.text = m['full_name']?.toString() ?? '';
       _relationController.text = m['relation']?.toString() ?? '';
@@ -149,7 +151,6 @@ class _MemberFormPageState extends State<MemberFormPage> {
       _madrasaController.text = m['madrasa_education']?.toString() ?? '';
       _educationController.text = m['education']?.toString() ?? '';
       _occupationController.text = m['occupation']?.toString() ?? '';
-      _diseaseController.text = m['disease']?.toString() ?? '';
       _remarksController.text = m['remarks']?.toString() ?? '';
     }
   }
@@ -169,7 +170,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
     _educationController.dispose();
     _occupationController.dispose();
     _madrasaController.dispose();
-    _diseaseController.dispose();
+    _healthController.dispose();
     _remarksController.dispose();
     super.dispose();
   }
@@ -222,9 +223,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
       'madrasa_education': _madrasaController.text.trim().isNotEmpty
           ? _madrasaController.text.trim()
           : null,
-      'disease': _diseaseController.text.trim().isNotEmpty
-          ? _diseaseController.text.trim()
-          : null,
+      ..._healthController.toPayload(),
       'remarks': _remarksController.text.trim().isNotEmpty
           ? _remarksController.text.trim()
           : null,
@@ -490,7 +489,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
       ),
       body: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 480),
+          constraints: const BoxConstraints(maxWidth: 540),
           child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
             child: Form(
@@ -519,7 +518,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
                       ),
                       _field(
                         controller: _dobController,
-                        label: 'Date of Birth (Optional)',
+                        label: 'Date of Birth',
                         icon: Icons.calendar_today_rounded,
                         hint: 'DD/MM/YYYY',
                         readOnly: true,
@@ -599,18 +598,8 @@ class _MemberFormPageState extends State<MemberFormPage> {
                     ],
                   ),
 
-                  // ── Section 3: Health & Special Needs ──────────────
-                  _sectionCard(
-                    title: 'HEALTH & SPECIAL NEEDS',
-                    children: [
-                      _field(
-                        controller: _diseaseController,
-                        label: 'Disease / Chronic Illness',
-                        icon: Icons.medical_services_outlined,
-                        hint: 'Leave blank if healthy',
-                      ),
-                    ],
-                  ),
+                  // ── Section 3: Health Conditions & Special Needs ────
+                  HealthConditionsSection(controller: _healthController),
 
                   // ── Section 4: Remarks ────────────────────────────
                   _sectionCard(

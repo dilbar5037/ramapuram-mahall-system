@@ -138,6 +138,17 @@ interface PhoneSyncOperation {
 
 const PHONE_SYNC_TABLE = "committee_member_phone_sync_operations";
 
+const MEMBER_SELECT_COLUMNS =
+  "id, house_id, full_name, gender, age, relation, marital_status, education, occupation, madrasa_education, disease, is_bedridden, has_cancer, has_kidney_disease, has_serious_illness, has_other_health_condition, other_health_condition_details, remarks, date_of_birth";
+
+const HEALTH_BOOLEAN_FIELDS = [
+  "is_bedridden",
+  "has_cancer",
+  "has_kidney_disease",
+  "has_serious_illness",
+  "has_other_health_condition",
+] as const;
+
 // --- Main handler -----------------------------------------------------------
 Deno.serve(async (req: Request): Promise<Response> => {
   // Pre-flight CORS
@@ -792,7 +803,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
         adminClient
           .from("houses")
           .select("id", { count: "exact", head: true })
-          .in("status", ["pending", "approved"]),
+          .in("status", ["draft", "pending", "approved"]),
         adminClient
           .from("houses")
           .select("id", { count: "exact", head: true })
@@ -1371,9 +1382,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
             .maybeSingle(),
           adminClient
             .from("members")
-            .select(
-              "id, house_id, full_name, gender, age, relation, marital_status, education, occupation, madrasa_education, disease, remarks, date_of_birth",
-            )
+            .select(MEMBER_SELECT_COLUMNS)
             .eq("house_id", houseId)
             .order("created_at", { ascending: true }),
         ]);
@@ -1394,9 +1403,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
       if (!memberId) return jsonErr("'member_id' is required", 400);
       const { data: member, error: memberErr } = await adminClient
         .from("members")
-        .select(
-          "id, house_id, full_name, gender, age, relation, marital_status, education, occupation, madrasa_education, disease, remarks, date_of_birth",
-        )
+        .select(MEMBER_SELECT_COLUMNS)
         .eq("id", memberId)
         .maybeSingle();
       if (memberErr) {
@@ -1817,204 +1824,23 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
 
     case "save_house_details": {
-      const houseId =
-        typeof body.house_id === "string" ? body.house_id.trim() : "";
-      if (!houseId) return jsonErr("'house_id' is required", 400);
-      const { data: house, error: houseErr } = await adminClient
-        .from("houses")
-        .select("id, mahall_house_number, status")
-        .eq("id", houseId)
-        .maybeSingle();
-      if (houseErr) {
-        console.error("staff save house lookup:", houseErr.message);
-        return jsonErr("Failed to verify household", 500);
+      if (isAdmin || caller.role === "committee") {
+        return jsonErr(
+          "Forbidden: household details are read-only in Admin and Committee portals.",
+          403,
+        );
       }
-      if (!house) return jsonErr("Household not found", 404);
-
-      const details = body.details;
-      if (typeof details !== "object" || details === null || Array.isArray(details)) {
-        return jsonErr("'details' must be an object", 400);
-      }
-      const input = details as Record<string, unknown>;
-      const headName =
-        typeof input.head_name === "string" ? input.head_name.trim() : "";
-      const houseName =
-        typeof input.house_name === "string" ? input.house_name.trim() : "";
-      if (!headName || !houseName) {
-        return jsonErr("'head_name' and 'house_name' are required", 400);
-      }
-      const nullableText = (key: string): string | null => {
-        const value = input[key];
-        return typeof value === "string" && value.trim() ? value.trim() : null;
-      };
-      const fatherAlive =
-        typeof input.father_alive === "boolean" ? input.father_alive : null;
-      const payload = {
-        house_id: house.id,
-        mahall_house_number: house.mahall_house_number,
-        head_name: headName,
-        father_name: nullableText("father_name"),
-        father_alive: fatherAlive,
-        house_name: houseName,
-        mahall_ward_number: nullableText("mahall_ward_number"),
-        locality: nullableText("locality"),
-        phone_number: nullableText("phone_number"),
-        whatsapp_number: nullableText("whatsapp_number"),
-        ration_card_no: nullableText("ration_card_no"),
-        house_type: nullableText("house_type"),
-        ration_card_type: nullableText("ration_card_type"),
-      };
-
-      const { data: existing, error: existingErr } = await adminClient
-        .from("house_details")
-        .select("id")
-        .eq("house_id", house.id)
-        .limit(1)
-        .maybeSingle();
-      if (existingErr) {
-        console.error("staff house details lookup:", existingErr.message);
-        return jsonErr("Failed to retrieve existing household details", 500);
-      }
-      const saveQuery = existing
-        ? adminClient
-            .from("house_details")
-            .update(payload)
-            .eq("id", existing.id)
-        : adminClient.from("house_details").insert(payload);
-      const { data: saved, error: saveErr } = await saveQuery
-        .select(
-          "id, house_id, mahall_house_number, head_name, father_name, father_alive, house_name, mahall_ward_number, locality, phone_number, whatsapp_number, ration_card_no, house_type, ration_card_type",
-        )
-        .single();
-      if (saveErr || !saved) {
-        console.error("staff save house details:", saveErr?.message);
-        return jsonErr("Failed to save household details", 500);
-      }
-      return jsonOk({ details: saved });
+      return jsonErr("Forbidden", 403);
     }
 
     case "save_member": {
-      const memberId =
-        typeof body.member_id === "string" ? body.member_id.trim() : "";
-      const houseId =
-        typeof body.house_id === "string" ? body.house_id.trim() : "";
-      if (!houseId) return jsonErr("'house_id' is required", 400);
-      const { data: house, error: houseErr } = await adminClient
-        .from("houses")
-        .select("id, status")
-        .eq("id", houseId)
-        .maybeSingle();
-      if (houseErr) {
-        console.error("staff save member household lookup:", houseErr.message);
-        return jsonErr("Failed to verify household", 500);
-      }
-      if (!house) return jsonErr("Household not found", 404);
-
-      const fullName =
-        typeof body.full_name === "string" ? body.full_name.trim() : "";
-      if (!fullName) return jsonErr("'full_name' is required", 400);
-      const age = body.age;
-      if (
-        age !== null &&
-        age !== undefined &&
-        (typeof age !== "number" || !Number.isInteger(age) || age < 0 || age > 130)
-      ) {
-        return jsonErr("'age' must be a whole number from 0 to 130", 400);
-      }
-      const gender =
-        typeof body.gender === "string" ? body.gender.trim() : "";
-      if (gender && !["Male", "Female", "Other"].includes(gender)) {
-        return jsonErr("'gender' is invalid", 400);
-      }
-      const nullableText = (key: string): string | null => {
-        const value = body[key];
-        return typeof value === "string" && value.trim() ? value.trim() : null;
-      };
-      const payload: Record<string, unknown> = {
-        house_id: house.id,
-        full_name: fullName,
-        gender: gender || null,
-        age: age ?? null,
-        relation: nullableText("relation"),
-        marital_status: nullableText("marital_status"),
-        education: nullableText("education"),
-        occupation: nullableText("occupation"),
-        madrasa_education: nullableText("madrasa_education"),
-        disease: nullableText("disease"),
-        remarks: nullableText("remarks"),
-      };
-
-      if (Object.prototype.hasOwnProperty.call(body, "date_of_birth")) {
-        const rawDob = body.date_of_birth;
-        if (
-          rawDob === null ||
-          rawDob === undefined ||
-          (typeof rawDob === "string" && !rawDob.trim())
-        ) {
-          payload.date_of_birth = null;
-        } else if (typeof rawDob === "string") {
-          const dobStr = rawDob.trim();
-          const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dobStr);
-          if (!match) {
-            return jsonErr(
-              "'date_of_birth' must be a valid date in YYYY-MM-DD format",
-              400,
-            );
-          }
-          const y = parseInt(match[1], 10);
-          const m = parseInt(match[2], 10);
-          const d = parseInt(match[3], 10);
-          if (m < 1 || m > 12) {
-            return jsonErr(
-              "'date_of_birth' month must be between 01 and 12",
-              400,
-            );
-          }
-          // Verify real calendar day for the month (rejects e.g. 2026-02-31, 2025-04-31)
-          const dateObj = new Date(Date.UTC(y, m - 1, d));
-          if (
-            dateObj.getUTCFullYear() !== y ||
-            dateObj.getUTCMonth() !== m - 1 ||
-            dateObj.getUTCDate() !== d
-          ) {
-            return jsonErr(
-              "'date_of_birth' is not a valid calendar date",
-              400,
-            );
-          }
-
-          // Reject future dates using Asia/Kolkata current date (UTC + 05:30)
-          const kolkataNow = new Date(Date.now() + (5 * 60 + 30) * 60 * 1000);
-          const todayKolkata = kolkataNow.toISOString().slice(0, 10);
-          if (dobStr > todayKolkata) {
-            return jsonErr("'date_of_birth' cannot be in the future", 400);
-          }
-          payload.date_of_birth = dobStr;
-        } else {
-          return jsonErr("'date_of_birth' must be a string or null", 400);
-        }
-      }
-
-      let saveQuery = memberId
-        ? adminClient
-            .from("members")
-            .update(payload)
-            .eq("id", memberId)
-            .eq("house_id", house.id)
-        : adminClient.from("members").insert(payload);
-      const { data: saved, error: saveErr } = await saveQuery
-        .select(
-          "id, house_id, full_name, gender, age, relation, marital_status, education, occupation, madrasa_education, disease, remarks, date_of_birth",
-        )
-        .single();
-      if (saveErr || !saved) {
-        console.error("staff save member:", saveErr?.message);
+      if (isAdmin || caller.role === "committee") {
         return jsonErr(
-          memberId ? "Failed to update member" : "Failed to add member",
-          saveErr?.code === "PGRST116" ? 404 : 500,
+          "Forbidden: household members are read-only in Admin and Committee portals.",
+          403,
         );
       }
-      return jsonOk({ member: saved }, memberId ? 200 : 201);
+      return jsonErr("Forbidden", 403);
     }
 
     // LIST (active admin or committee member)

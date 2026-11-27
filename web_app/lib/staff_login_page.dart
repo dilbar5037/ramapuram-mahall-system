@@ -224,6 +224,10 @@ class StaffDashboardPage extends StatefulWidget {
     this.onSwitchModule,
   });
 
+  /// Visible for testing: overrides `dashboard_summary` Edge Function call.
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function()? testSummaryHandler;
+
   final StaffProfile profile;
   final Future<void> Function()? onSwitchModule;
 
@@ -243,10 +247,47 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
 
   bool get _isAdmin => widget.profile.role == 'admin';
 
+  bool get _canSetUpOwnHousehold {
+    final modules = app_session.Session.instance.authorizedModules;
+    final hasStaffAccess =
+        (widget.profile.role == 'admin' || widget.profile.role == 'committee') &&
+        (modules.isEmpty ||
+            modules.contains('admin') ||
+            modules.contains('committee'));
+    return hasStaffAccess && !modules.contains('household');
+  }
+
   Future<void> _handleSwitchModule() async {
     if (widget.onSwitchModule != null) {
       await widget.onSwitchModule!();
     }
+  }
+
+  Future<void> _openSetUpOwnHousehold() async {
+    final linked = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(builder: (_) => const SetUpOwnHouseholdPage()),
+    );
+    if (linked != true || !mounted) return;
+    setState(() {});
+    _loadSummary();
+    final canSwitch =
+        widget.onSwitchModule != null &&
+        app_session.Session.instance.authorizedModules.length > 1;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: const Text(
+          'Your household is linked to this account. Use Switch Module to open My Household Portal.',
+        ),
+        backgroundColor: _staffGreen,
+        action: canSwitch
+            ? SnackBarAction(
+                label: 'Switch Module',
+                textColor: Colors.white,
+                onPressed: _handleSwitchModule,
+              )
+            : null,
+      ),
+    );
   }
 
   @override
@@ -262,20 +303,28 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
       _summaryError = null;
     });
     try {
-      final response = await Supabase.instance.client.functions.invoke(
-        'manage-committee-members',
-        body: const {'action': 'dashboard_summary'},
-      );
-      if (response.status < 200 || response.status >= 300) {
-        final payload = response.data;
-        throw Exception(
-          payload is Map && payload['error'] is String
-              ? payload['error'] as String
-              : 'Unable to load dashboard summary.',
+      final Map<String, dynamic> payload;
+      if (StaffDashboardPage.testSummaryHandler != null) {
+        payload = await StaffDashboardPage.testSummaryHandler!();
+      } else {
+        final response = await Supabase.instance.client.functions.invoke(
+          'manage-committee-members',
+          body: const {'action': 'dashboard_summary'},
         );
+        if (response.status < 200 || response.status >= 300) {
+          final errPayload = response.data;
+          throw Exception(
+            errPayload is Map && errPayload['error'] is String
+                ? errPayload['error'] as String
+                : 'Unable to load dashboard summary.',
+          );
+        }
+        if (response.data is! Map) {
+          throw Exception('The server returned an invalid dashboard summary.');
+        }
+        payload = Map<String, dynamic>.from(response.data as Map);
       }
-      final payload = response.data;
-      if (payload is! Map || payload['summary'] is! Map) {
+      if (payload['summary'] is! Map) {
         throw Exception('The server returned an invalid dashboard summary.');
       }
       if (requestSequence != _summaryRequestSequence) return;
@@ -439,9 +488,14 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
                         },
                       ),
                     ),
-                  if (widget.onSwitchModule != null &&
-                      app_session.Session.instance.authorizedModules.length >
-                          1) ...[
+                  if (_canSetUpOwnHousehold ||
+                      (widget.onSwitchModule != null &&
+                          app_session
+                                  .Session
+                                  .instance
+                                  .authorizedModules
+                                  .length >
+                              1))
                     const Padding(
                       padding: EdgeInsets.symmetric(
                         horizontal: 16,
@@ -449,6 +503,31 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
                       ),
                       child: Divider(),
                     ),
+                  if (_canSetUpOwnHousehold)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 2,
+                      ),
+                      child: ListTile(
+                        key: const ValueKey('nav_setup_my_household'),
+                        leading: const Icon(Icons.home_outlined),
+                        title: const Text('Set Up My Household'),
+                        subtitle: extended
+                            ? const Text('Link your own household')
+                            : null,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        onTap: () async {
+                          if (inDrawer) Navigator.of(context).pop();
+                          await _openSetUpOwnHousehold();
+                        },
+                      ),
+                    ),
+                  if (widget.onSwitchModule != null &&
+                      app_session.Session.instance.authorizedModules.length >
+                          1)
                     Padding(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 10,
@@ -469,7 +548,6 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
                         },
                       ),
                     ),
-                  ],
                 ],
               ),
             ),
@@ -491,15 +569,6 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
 
   Widget _buildOverview(BuildContext context) {
     final theme = Theme.of(context);
-    final actions = _navigationItems
-        .where((item) => item.section != _StaffSection.overview)
-        .toList();
-    final width = MediaQuery.sizeOf(context).width;
-    final columns = width >= 1100
-        ? 3
-        : width >= 650
-        ? 2
-        : 1;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -558,27 +627,6 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
         ),
         const SizedBox(height: 24),
         _buildSummary(context),
-        const SizedBox(height: 24),
-        Text('Workspace sections', style: theme.textTheme.titleLarge),
-        const SizedBox(height: 12),
-        GridView.builder(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          itemCount: actions.length,
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: columns,
-            mainAxisExtent: 220,
-            crossAxisSpacing: 14,
-            mainAxisSpacing: 14,
-          ),
-          itemBuilder: (context, index) {
-            final item = actions[index];
-            return _DashboardActionCard(
-              item: item,
-              onTap: () => _selectSection(item.section),
-            );
-          },
-        ),
         const SizedBox(height: 24),
         Card(
           child: Padding(
@@ -645,12 +693,16 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
     int count(String key) => summary[key] is int ? summary[key] as int : 0;
     final totalHouseholds = count('total_households');
     final pendingHouseholds = count('pending_households');
-    final columns = MediaQuery.sizeOf(context).width >= 1100
-        ? 3
-        : MediaQuery.sizeOf(context).width >= 650
-        ? 2
-        : 1;
-    final cards = <Widget>[
+    final totalMembers = count('total_members');
+
+    final clickableCards = <Widget>[
+      _SummaryCard(
+        label: 'Pending households',
+        value: pendingHouseholds,
+        icon: Icons.pending_actions_outlined,
+        highlighted: true,
+        onTap: () => _openHouseholds(statusFilter: 'pending'),
+      ),
       _SummaryCard(
         label: 'Total households',
         value: totalHouseholds,
@@ -662,11 +714,6 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
         value: count('approved_households'),
         icon: Icons.verified_outlined,
         onTap: () => _openHouseholds(statusFilter: 'approved'),
-      ),
-      _SummaryCard(
-        label: 'Total members',
-        value: count('total_members'),
-        icon: Icons.groups_outlined,
       ),
       _SummaryCard(
         label: 'Committee accounts',
@@ -698,54 +745,6 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
             child: _StaffDashboardError(message: _summaryError!),
           ),
         const SizedBox(height: 10),
-        Card(
-          clipBehavior: Clip.antiAlias,
-          color: theme.colorScheme.primaryContainer,
-          child: InkWell(
-            onTap: () => _openHouseholds(statusFilter: 'pending'),
-            child: Padding(
-              padding: const EdgeInsets.all(20),
-              child: Row(
-                children: [
-                  CircleAvatar(
-                    backgroundColor: theme.colorScheme.primary,
-                    foregroundColor: theme.colorScheme.onPrimary,
-                    child: const Icon(Icons.pending_actions_outlined),
-                  ),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Pending households',
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          pendingHouseholds == 0
-                              ? 'No households are waiting for review.'
-                              : 'Review and process households awaiting review.',
-                        ),
-                      ],
-                    ),
-                  ),
-                  Text(
-                    '$pendingHouseholds',
-                    style: theme.textTheme.headlineMedium?.copyWith(
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  const Icon(Icons.arrow_forward),
-                ],
-              ),
-            ),
-          ),
-        ),
-        const SizedBox(height: 12),
         if (totalHouseholds == 0 && !_summaryLoading)
           Padding(
             padding: const EdgeInsets.only(bottom: 12),
@@ -754,17 +753,67 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
               style: theme.textTheme.bodyMedium,
             ),
           ),
-        GridView.builder(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          itemCount: cards.length,
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: columns,
-            mainAxisExtent: 118,
-            crossAxisSpacing: 12,
-            mainAxisSpacing: 12,
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final columns = constraints.maxWidth >= 820
+                ? 4
+                : constraints.maxWidth >= 520
+                ? 2
+                : 1;
+            return GridView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: clickableCards.length,
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: columns,
+                mainAxisExtent: 118,
+                crossAxisSpacing: 12,
+                mainAxisSpacing: 12,
+              ),
+              itemBuilder: (_, index) => clickableCards[index],
+            );
+          },
+        ),
+        const SizedBox(height: 20),
+        Text(
+          'Additional Statistics',
+          style: theme.textTheme.titleMedium?.copyWith(
+            fontWeight: FontWeight.w700,
           ),
-          itemBuilder: (_, index) => cards[index],
+        ),
+        const SizedBox(height: 10),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.groups_outlined,
+                  color: Color(0xFF2E7D32),
+                  size: 28,
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '$totalMembers',
+                        style: theme.textTheme.titleLarge?.copyWith(
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      Text(
+                        'Total members',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ],
     );
@@ -914,12 +963,19 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
   }
 }
 
-class _DashboardActionCard extends StatelessWidget {
-  const _DashboardActionCard({required this.item, required this.onTap});
+class _SummaryCard extends StatelessWidget {
+  const _SummaryCard({
+    required this.label,
+    required this.value,
+    required this.icon,
+    this.highlighted = false,
+    required this.onTap,
+  });
 
-  static const _staffGreen = Color(0xFF2E7D32);
-
-  final _StaffNavigationItem item;
+  final String label;
+  final int value;
+  final IconData icon;
+  final bool highlighted;
   final VoidCallback onTap;
 
   @override
@@ -927,63 +983,7 @@ class _DashboardActionCard extends StatelessWidget {
     final theme = Theme.of(context);
     return Card(
       clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(18),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(item.icon, color: _staffGreen, size: 28),
-              const Spacer(),
-              Text(
-                item.label,
-                style: theme.textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              const SizedBox(height: 5),
-              Text(item.description, style: theme.textTheme.bodySmall),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Text(
-                    'Open section',
-                    style: theme.textTheme.labelMedium?.copyWith(
-                      color: _staffGreen,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                  Icon(Icons.arrow_forward, size: 16, color: _staffGreen),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _SummaryCard extends StatelessWidget {
-  const _SummaryCard({
-    required this.label,
-    required this.value,
-    required this.icon,
-    this.onTap,
-  });
-
-  final String label;
-  final int value;
-  final IconData icon;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Card(
-      clipBehavior: Clip.antiAlias,
+      color: highlighted ? theme.colorScheme.primaryContainer : null,
       child: InkWell(
         onTap: onTap,
         child: Padding(
@@ -1003,12 +1003,16 @@ class _SummaryCard extends StatelessWidget {
                         fontWeight: FontWeight.w800,
                       ),
                     ),
-                    Text(label, style: theme.textTheme.bodySmall),
+                    Text(
+                      label,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall,
+                    ),
                   ],
                 ),
               ),
-              if (onTap != null)
-                const Icon(Icons.chevron_right, color: Colors.grey),
+              const Icon(Icons.chevron_right, color: Colors.grey),
             ],
           ),
         ),
@@ -1034,6 +1038,431 @@ class _StaffDashboardError extends StatelessWidget {
       child: Text(
         message,
         style: TextStyle(color: Theme.of(context).colorScheme.onErrorContainer),
+      ),
+    );
+  }
+}
+
+class SetUpOwnHouseholdPage extends StatefulWidget {
+  const SetUpOwnHouseholdPage({super.key});
+
+  /// Visible for testing: intercepts `claim_household_for_authenticated_user`.
+  @visibleForTesting
+  static Future<void> Function(Map<String, dynamic> params)? testClaimHandler;
+
+  /// Visible for testing: intercepts `Session.instance.fetchAuthorizedModules()`.
+  @visibleForTesting
+  static Future<List<String>> Function()? testRefreshModulesHandler;
+
+  @override
+  State<SetUpOwnHouseholdPage> createState() => _SetUpOwnHouseholdPageState();
+}
+
+class _SetUpOwnHouseholdPageState extends State<SetUpOwnHouseholdPage> {
+  static const _staffGreen = Color(0xFF2E7D32);
+
+  static const _wards = ['1', '2', '3', '4'];
+  static const _localitiesByWard = <String, List<String>>{
+    '1': [
+      'Naranath',
+      'Melechola',
+      'Blockpadi',
+      'Pallipadi',
+      'Konimukk',
+      'Schoolpadi',
+      'Kallaramkunnu',
+      'Avathkattil Kulambu',
+      'Mele Kalavu',
+    ],
+    '2': [
+      'Konganpara',
+      'Manakkalthodi',
+      'Avathkattil',
+      'Valiyakulam',
+      'Pee paadam',
+      'Nellisheri Mukk',
+      'Kalakkapara Mukk',
+      'Erikkinkode',
+      'Mollakka School',
+      'Veluthedath Mukk',
+    ],
+    '3': [
+      'Thayyil Mukk',
+      'Thekkepuram',
+      'Poolenkunnan Kulambu',
+      'Rahath Nagar',
+      'Schoolpadi',
+      'Mambatta kunnu',
+      'Kallayi mukk',
+    ],
+    '4': [
+      'Punarppa',
+      'Naranath',
+      'porunnunparambu',
+      'Blockpadi',
+      'palliayal',
+      'Thottathodi Kadavu',
+      'Kallayi mukk',
+      'pallipadi',
+      'Kodumbally',
+    ],
+  };
+
+  final _formKey = GlobalKey<FormState>();
+  final _number = TextEditingController();
+  final _houseName = TextEditingController();
+  final _headName = TextEditingController();
+  final _contactPhone = TextEditingController();
+  final _whatsAppPhone = TextEditingController();
+
+  String? _ward;
+  String? _locality;
+  bool _loading = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _number.dispose();
+    _houseName.dispose();
+    _headName.dispose();
+    _contactPhone.dispose();
+    _whatsAppPhone.dispose();
+    super.dispose();
+  }
+
+  String? _normalizePhone(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    if (RegExp(r'[^\d\s+\-()]').hasMatch(trimmed)) return null;
+    final digits = trimmed.replaceAll(RegExp(r'\D'), '');
+    String? candidate;
+    if (digits.length == 10) {
+      candidate = digits;
+    } else if (digits.length == 11 && digits.startsWith('0')) {
+      candidate = digits.substring(1);
+    } else if (digits.length == 12 && digits.startsWith('91')) {
+      candidate = digits.substring(2);
+    } else if (digits.length == 13 && digits.startsWith('091')) {
+      candidate = digits.substring(3);
+    } else {
+      return null;
+    }
+    return RegExp(r'^[6-9]\d{9}$').hasMatch(candidate) ? candidate : null;
+  }
+
+  String _friendlyClaimError(Object error) {
+    final raw = (error is PostgrestException
+            ? error.message
+            : error.toString().replaceFirst('Exception: ', ''))
+        .trim();
+    final lower = raw.toLowerCase();
+
+    if (lower.contains('already linked to a household')) {
+      return 'Your account is already linked to a household. Use Switch Module to open My Household Portal.';
+    }
+    if (lower.contains('archived')) {
+      return 'This Mahall house number is archived and cannot be claimed.';
+    }
+    if (lower.contains('committee-managed')) {
+      return 'This house is committee-managed and cannot be linked as your personal household.';
+    }
+    if (lower.contains('not in unclaimed state') ||
+        lower.contains('already mapped to a user') ||
+        lower.contains('already has an associated phone number') ||
+        lower.contains('already contains')) {
+      return 'This Mahall house number is already registered or occupied.';
+    }
+    if (lower.contains('mahall house number')) {
+      return raw;
+    }
+    if (lower.contains('unique_phone_number')) {
+      return 'This contact phone number is already registered with another household. Please check the number and try again.';
+    }
+    if (lower.contains('phone') || lower.contains('identity')) {
+      return raw;
+    }
+    if (lower.contains('ward') || lower.contains('locality')) {
+      return raw;
+    }
+    if (lower.contains('deactivated') ||
+        lower.contains('not a registered staff member') ||
+        lower.contains('unauthorized')) {
+      return 'Only an active Committee or Admin account can link its own household.';
+    }
+    return raw.isEmpty
+        ? 'Unable to link your household right now. Please check your details and try again.'
+        : raw;
+  }
+
+  Future<void> _submit() async {
+    setState(() => _error = null);
+    if (!_formKey.currentState!.validate()) return;
+
+    final mahallNumber = _number.text.trim().toUpperCase();
+    final houseName = _houseName.text.trim();
+    final headName = _headName.text.trim();
+    final contactPhone = _normalizePhone(_contactPhone.text);
+    final rawWhatsApp = _whatsAppPhone.text.trim();
+    final whatsAppPhone =
+        rawWhatsApp.isEmpty ? null : _normalizePhone(rawWhatsApp);
+
+    if (contactPhone == null) {
+      setState(
+        () => _error =
+            'Please enter a valid 10-digit Indian household contact number',
+      );
+      return;
+    }
+    if (rawWhatsApp.isNotEmpty && whatsAppPhone == null) {
+      setState(() => _error = 'Please enter a valid 10-digit WhatsApp number');
+      return;
+    }
+
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+
+    try {
+      final params = <String, dynamic>{
+        'p_mahall_house_number': mahallNumber,
+        'p_house_name': houseName,
+        'p_head_name': headName,
+        'p_contact_phone': contactPhone,
+        'p_whatsapp_number': whatsAppPhone,
+        'p_mahall_ward_number': _ward,
+        'p_locality': _locality,
+      };
+
+      if (SetUpOwnHouseholdPage.testClaimHandler != null) {
+        await SetUpOwnHouseholdPage.testClaimHandler!(params);
+      } else {
+        await Supabase.instance.client.rpc(
+          'claim_household_for_authenticated_user',
+          params: params,
+        );
+      }
+
+      if (SetUpOwnHouseholdPage.testRefreshModulesHandler != null) {
+        await SetUpOwnHouseholdPage.testRefreshModulesHandler!();
+      } else {
+        await app_session.Session.instance.fetchAuthorizedModules();
+      }
+
+      if (!mounted) return;
+      Navigator.of(context).pop(true);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _error = _friendlyClaimError(error));
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final localities = _ward != null
+        ? (_localitiesByWard[_ward] ?? const <String>[])
+        : const <String>[];
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Set Up My Household'),
+        backgroundColor: _staffGreen,
+        foregroundColor: Colors.white,
+      ),
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 540),
+          child: Form(
+            key: _formKey,
+            child: ListView(
+              padding: const EdgeInsets.all(20),
+              children: [
+                Card(
+                  color: const Color(0xFFE8F5E9),
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Icon(Icons.home_outlined, color: _staffGreen),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Link Your Own Household',
+                                style: theme.textTheme.titleMedium?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              const Text(
+                                'Links your personal household using your existing staff account and phone identity. Your sign-in phone, password, and committee access will not change.',
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 18),
+                TextFormField(
+                  controller: _number,
+                  textCapitalization: TextCapitalization.characters,
+                  decoration: const InputDecoration(
+                    labelText: 'Official Mahall house number *',
+                    hintText: 'e.g. M-104',
+                    border: OutlineInputBorder(),
+                  ),
+                  validator: (value) {
+                    final trimmed = value?.trim() ?? '';
+                    if (trimmed.isEmpty) return 'House number is required';
+                    if (trimmed.length > 20) {
+                      return 'House number must be 20 characters or fewer';
+                    }
+                    return null;
+                  },
+                ),
+                const SizedBox(height: 14),
+                TextFormField(
+                  controller: _houseName,
+                  decoration: const InputDecoration(
+                    labelText: 'House name *',
+                    hintText: 'e.g. Baitul Noor',
+                    border: OutlineInputBorder(),
+                  ),
+                  validator: (value) => value == null || value.trim().isEmpty
+                      ? 'House name is required'
+                      : null,
+                ),
+                const SizedBox(height: 14),
+                TextFormField(
+                  controller: _headName,
+                  decoration: const InputDecoration(
+                    labelText: 'Head of family name *',
+                    hintText: 'e.g. Abdul Rahman',
+                    border: OutlineInputBorder(),
+                  ),
+                  validator: (value) => value == null || value.trim().isEmpty
+                      ? 'Head of family name is required'
+                      : null,
+                ),
+                const SizedBox(height: 14),
+                DropdownButtonFormField<String>(
+                  value: _ward,
+                  decoration: const InputDecoration(
+                    labelText: 'Mahall Ward *',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: _wards
+                      .map(
+                        (w) => DropdownMenuItem<String>(
+                          value: w,
+                          child: Text('Ward $w'),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: _loading
+                      ? null
+                      : (val) => setState(() {
+                            _ward = val;
+                            _locality = null;
+                          }),
+                  validator: (value) =>
+                      value == null ? 'Please select Mahall Ward' : null,
+                ),
+                const SizedBox(height: 14),
+                DropdownButtonFormField<String>(
+                  value: _locality,
+                  decoration: const InputDecoration(
+                    labelText: 'Locality *',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: localities
+                      .map(
+                        (loc) => DropdownMenuItem<String>(
+                          value: loc,
+                          child: Text(loc),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: _loading
+                      ? null
+                      : (val) => setState(() => _locality = val),
+                  validator: (value) =>
+                      value == null ? 'Please select Locality' : null,
+                ),
+                const SizedBox(height: 14),
+                TextFormField(
+                  controller: _contactPhone,
+                  keyboardType: TextInputType.phone,
+                  decoration: const InputDecoration(
+                    labelText: 'Household contact phone *',
+                    hintText: '10-digit mobile number',
+                    border: OutlineInputBorder(),
+                  ),
+                  validator: (value) {
+                    if (value == null || value.trim().isEmpty) {
+                      return 'Contact phone is required';
+                    }
+                    if (_normalizePhone(value) == null) {
+                      return 'Enter a valid 10-digit Indian mobile number';
+                    }
+                    return null;
+                  },
+                ),
+                const SizedBox(height: 14),
+                TextFormField(
+                  controller: _whatsAppPhone,
+                  keyboardType: TextInputType.phone,
+                  decoration: const InputDecoration(
+                    labelText: 'WhatsApp number',
+                    hintText: 'Optional 10-digit WhatsApp number',
+                    border: OutlineInputBorder(),
+                  ),
+                  validator: (value) {
+                    if (value == null || value.trim().isEmpty) return null;
+                    if (_normalizePhone(value) == null) {
+                      return 'Enter a valid 10-digit Indian WhatsApp number';
+                    }
+                    return null;
+                  },
+                ),
+                if (_error != null) ...[
+                  const SizedBox(height: 14),
+                  _StaffDashboardError(message: _error!),
+                ],
+                const SizedBox(height: 18),
+                FilledButton.icon(
+                  key: const ValueKey('setup_own_household_submit'),
+                  onPressed: _loading ? null : _submit,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: _staffGreen,
+                    minimumSize: const Size.fromHeight(48),
+                  ),
+                  icon: _loading
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Icon(Icons.link_rounded),
+                  label: Text(
+                    _loading ? 'Linking Household...' : 'Set Up My Household',
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

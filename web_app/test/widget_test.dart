@@ -365,46 +365,78 @@ void main() {
   );
 
   testWidgets(
-    'Staff household registration uses standard registration password workflow',
+    'Staff household management hides Add household button in normal and empty household-list states',
     (tester) async {
-      tester.view.physicalSize = const Size(800, 1400);
+      tester.view.physicalSize = const Size(1200, 900);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() => StaffHouseholdManagementPage.testApiHandler = null);
 
-      await tester.pumpWidget(const MaterialApp(home: CreateHouseholdPage()));
+      // 1. Populated (normal) household-list state
+      StaffHouseholdManagementPage.testApiHandler = (action, values) async {
+        if (action == 'list_households') {
+          return {
+            'households': [
+              {
+                'id': 'house-1',
+                'mahall_house_number': 'M-101',
+                'status': 'approved',
+                'is_approved': true,
+                'member_count': 4,
+                'details': {'head_name': 'Abdul Rahman'},
+              },
+            ],
+            'total': 1,
+          };
+        }
+        return {};
+      };
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StaffHouseholdManagementPage(
+            key: const ValueKey('populated_households'),
+            isAdmin: true,
+            initialStatusFilter: 'all',
+            onStatusChanged: () async {},
+            onBack: () {},
+          ),
+        ),
+      );
       await tester.pumpAndSettle();
 
-      expect(find.text('Register Household'), findsWidgets);
-      expect(
-        find.text('Register Household (Committee-Assisted)'),
-        findsOneWidget,
-      );
-      expect(find.text('Official Mahall house number *'), findsOneWidget);
-      expect(find.text('House name *'), findsOneWidget);
-      expect(find.text('Head of family name *'), findsOneWidget);
-      expect(find.text('Household contact phone *'), findsOneWidget);
-      expect(find.text('Login mobile number *'), findsOneWidget);
-      expect(find.text('Confirm login mobile number *'), findsOneWidget);
-      expect(find.text('Password *'), findsOneWidget);
-      expect(find.text('Confirm password *'), findsOneWidget);
-      expect(find.text('Register Household & Continue'), findsOneWidget);
+      expect(find.text('Household M-101'), findsOneWidget);
+      expect(find.text('Add household'), findsNothing);
+      expect(find.byIcon(Icons.add_home_outlined), findsNothing);
+      expect(find.text('Register Household'), findsNothing);
 
-      // Attempt submit without filling fields triggers validation
-      await tester.tap(find.text('Register Household & Continue'));
+      // 2. Empty household-list state
+      StaffHouseholdManagementPage.testApiHandler = (action, values) async {
+        if (action == 'list_households') {
+          return {'households': [], 'total': 0};
+        }
+        return {};
+      };
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StaffHouseholdManagementPage(
+            key: const ValueKey('empty_households'),
+            isAdmin: false,
+            initialStatusFilter: 'all',
+            onStatusChanged: () async {},
+            onBack: () {},
+          ),
+        ),
+      );
       await tester.pumpAndSettle();
 
-      expect(find.text('House number is required'), findsOneWidget);
-      expect(find.text('House name is required'), findsOneWidget);
-      expect(find.text('Head of family name is required'), findsOneWidget);
-      expect(find.text('Contact phone is required'), findsOneWidget);
-      expect(find.text('Login mobile number is required'), findsOneWidget);
-      expect(find.text('Please confirm login mobile number'), findsOneWidget);
-      expect(
-        find.text('Password must be at least 6 characters'),
-        findsOneWidget,
-      );
-      expect(find.text('Please confirm password'), findsOneWidget);
+      expect(find.text('No households found'), findsOneWidget);
+      expect(find.text('There are no household records yet.'), findsOneWidget);
+      expect(find.text('Add household'), findsNothing);
+      expect(find.byIcon(Icons.add_home_outlined), findsNothing);
+      expect(find.byType(OutlinedButton), findsNothing);
     },
   );
 
@@ -1167,10 +1199,19 @@ void main() {
       await tester.pump();
 
       // Staff filter chips show Incomplete instead of Draft
+      expect(find.widgetWithText(FilterChip, 'All Active'), findsOneWidget);
       expect(find.widgetWithText(FilterChip, 'Incomplete'), findsOneWidget);
       expect(find.widgetWithText(FilterChip, 'Draft'), findsNothing);
       expect(find.widgetWithText(FilterChip, 'Pending'), findsOneWidget);
       expect(find.widgetWithText(FilterChip, 'Approved'), findsOneWidget);
+      expect(
+        find.widgetWithText(FilterChip, 'Unclaimed Official'),
+        findsOneWidget,
+      );
+      expect(
+        find.widgetWithText(FilterChip, 'Committee Managed'),
+        findsNothing,
+      );
     },
   );
 
@@ -1200,10 +1241,19 @@ void main() {
       await tester.pump();
 
       // Staff filter chips show Incomplete instead of Draft
+      expect(find.widgetWithText(FilterChip, 'All Active'), findsOneWidget);
       expect(find.widgetWithText(FilterChip, 'Incomplete'), findsOneWidget);
       expect(find.widgetWithText(FilterChip, 'Draft'), findsNothing);
       expect(find.widgetWithText(FilterChip, 'Pending'), findsOneWidget);
       expect(find.widgetWithText(FilterChip, 'Approved'), findsOneWidget);
+      expect(
+        find.widgetWithText(FilterChip, 'Unclaimed Official'),
+        findsOneWidget,
+      );
+      expect(
+        find.widgetWithText(FilterChip, 'Committee Managed'),
+        findsNothing,
+      );
     },
   );
 
@@ -1224,8 +1274,16 @@ void main() {
       expect(find.text('Has Physical Handicap'), findsNothing);
       expect(find.textContaining('Handicap'), findsNothing);
 
-      // Other health, personal, and remarks fields remain
-      expect(find.text('Disease / Chronic Illness'), findsOneWidget);
+      // Free-text Disease / Chronic Illness is replaced by structured health assessment
+      expect(find.text('Disease / Chronic Illness'), findsNothing);
+      expect(find.text('Health Conditions & Special Needs'), findsOneWidget);
+      expect(find.text('Health Details'), findsOneWidget);
+      expect(find.text('Bedridden person'), findsOneWidget);
+      expect(find.text('Cancer'), findsOneWidget);
+      expect(find.text('Kidney disease'), findsOneWidget);
+      expect(find.text('Serious illness (Maraka disease)'), findsOneWidget);
+      expect(find.text('Other health condition'), findsOneWidget);
+      expect(find.text('None of these'), findsOneWidget);
       expect(find.text('Remarks'), findsOneWidget);
       expect(find.text('Education'), findsOneWidget);
       expect(find.text('Occupation'), findsOneWidget);
@@ -1234,32 +1292,77 @@ void main() {
   );
 
   testWidgets(
-    'Staff Member form does not contain "Has Physical Handicap" and preserves health and remarks fields',
+    'Staff member detail view is read-only, omits "Has Physical Handicap", and preserves health and remarks display',
     (tester) async {
       tester.view.physicalSize = const Size(800, 1400);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() => StaffHouseholdManagementPage.testApiHandler = null);
+
+      StaffHouseholdManagementPage.testApiHandler = (action, values) async {
+        if (action == 'get_household') {
+          return {
+            'household': {
+              'id': 'house-123',
+              'mahall_house_number': 'M-123',
+              'status': 'pending',
+              'is_approved': false,
+            },
+            'details': {
+              'head_name': 'Sulaiman',
+              'house_name': 'Green Villa',
+              'phone_number': '9876543210',
+            },
+            'members': [
+              {
+                'id': 'm-ro-1',
+                'full_name': 'Sulaiman',
+                'gender': 'Male',
+                'age': 45,
+                'relation': 'Head',
+                'education': 'Degree',
+                'occupation': 'Teacher',
+                'madrasa_education': '10th class',
+                'is_bedridden': false,
+                'has_cancer': false,
+                'has_kidney_disease': false,
+                'has_serious_illness': false,
+                'has_other_health_condition': false,
+                'remarks': 'Needs follow-up',
+              },
+            ],
+          };
+        }
+        return {};
+      };
 
       await tester.pumpWidget(
         MaterialApp(
-          home: StaffHouseholdManagementPage.buildStaffMemberFormPage(
-            houseId: 'house-123',
+          home: StaffHouseholdManagementPage.buildStaffHouseholdDetailPage(
+            household: {'id': 'house-123', 'mahall_house_number': 'M-123'},
           ),
         ),
       );
       await tester.pumpAndSettle();
 
-      // "Has Physical Handicap" is completely removed
+      await tester.tap(find.text('Sulaiman').last);
+      await tester.pumpAndSettle();
+
       expect(find.text('Has Physical Handicap'), findsNothing);
       expect(find.textContaining('Handicap'), findsNothing);
-
-      // Other health and remarks fields remain
-      expect(find.text('Disease / Chronic Illness'), findsOneWidget);
-      expect(find.text('Remarks'), findsOneWidget);
+      expect(find.text('Disease / Chronic Illness'), findsNothing);
+      expect(find.text('Health Conditions & Special Needs'), findsOneWidget);
+      expect(find.text('Bedridden person'), findsOneWidget);
+      expect(find.text('Other health condition'), findsOneWidget);
+      expect(find.text('None of these (All marked No)'), findsOneWidget);
+      expect(find.text('Remarks'), findsWidgets);
       expect(find.text('Education'), findsOneWidget);
       expect(find.text('Occupation'), findsOneWidget);
-      expect(find.text('Madrasa Education'), findsOneWidget);
+      expect(find.text('Madrasa education'), findsOneWidget);
+      expect(find.text('Save Member'), findsNothing);
+      expect(find.text('Update Member'), findsNothing);
+      expect(find.byType(TextFormField), findsNothing);
     },
   );
 
@@ -1331,7 +1434,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // 1. DOB field appears with label
-      expect(find.text('Date of Birth (Optional)'), findsOneWidget);
+      expect(find.text('Date of Birth'), findsOneWidget);
       expect(find.text('Age'), findsOneWidget);
 
       // Initially clear button not present
@@ -1484,72 +1587,99 @@ void main() {
   );
 
   testWidgets(
-    'Staff member form supports DOB selection, automatic age calculation, clearing, and save_member payload',
+    'Staff household detail view is read-only for details and members while preserving approval and removal workflows',
     (tester) async {
       tester.view.physicalSize = const Size(800, 1400);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
-      Map<String, dynamic>? capturedValues;
+      final List<String> calledActions = [];
       StaffHouseholdManagementPage.testApiHandler = (action, values) async {
-        if (action == 'save_member') {
-          capturedValues = values;
+        calledActions.add(action);
+        if (action == 'get_household') {
           return {
-            'member': {
-              'id': 'm-1',
-              'house_id': values['house_id'],
-              'full_name': values['full_name'],
-              'date_of_birth': values['date_of_birth'],
-              'age': values['age'],
+            'household': {
+              'id': 'house-staff-1',
+              'mahall_house_number': 'M-500',
+              'status': 'pending',
+              'is_approved': false,
             },
+            'details': {
+              'head_name': 'Abdul Karim',
+              'father_name': 'Moideen',
+              'father_alive': false,
+              'house_name': 'Shanti Nivas',
+              'mahall_ward_number': '2',
+              'locality': 'Konganpara',
+              'phone_number': '9876543210',
+              'whatsapp_number': '9876501234',
+              'house_type': 'Terrace',
+              'ration_card_no': 'RC9988',
+              'ration_card_type': 'Blue (APL)',
+            },
+            'members': [
+              {
+                'id': 'm-1',
+                'full_name': 'Abdul Karim',
+                'gender': 'Male',
+                'date_of_birth': '1980-01-15',
+                'relation': 'Head',
+                'has_kidney_disease': true,
+                'has_other_health_condition': true,
+                'other_health_condition_details': 'Dialysis care',
+                'disease': 'Legacy asthma note',
+              },
+            ],
           };
         }
-        return {};
+        return {'household': {'id': 'house-staff-1', 'status': 'approved'}};
       };
       addTearDown(() => StaffHouseholdManagementPage.testApiHandler = null);
 
       await tester.pumpWidget(
         MaterialApp(
-          home: StaffHouseholdManagementPage.buildStaffMemberFormPage(
-            houseId: 'house-staff-1',
+          home: StaffHouseholdManagementPage.buildStaffHouseholdDetailPage(
+            household: {'id': 'house-staff-1', 'mahall_house_number': 'M-500'},
           ),
         ),
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Date of Birth (Optional)'), findsOneWidget);
-      expect(find.text('Age'), findsOneWidget);
+      // 1. No Add/Edit/Delete controls for household details or members
+      expect(find.text('Add member'), findsNothing);
+      expect(find.byIcon(Icons.person_add_alt_1), findsNothing);
+      expect(find.text('Add details'), findsNothing);
+      expect(find.text('Edit'), findsNothing);
+      expect(find.text('Add'), findsNothing);
 
-      // Open DatePicker in staff form
-      await tester.tap(find.widgetWithText(TextFormField, 'DD/MM/YYYY'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Select'));
-      await tester.pumpAndSettle();
+      // 2. Household details and approval/removal controls remain visible
+      expect(find.text('Shanti Nivas'), findsOneWidget);
+      expect(find.text('Ward 2 • Konganpara'), findsOneWidget);
+      expect(find.text('RC9988'), findsOneWidget);
+      expect(find.text('Approve'), findsOneWidget);
+      expect(find.text('Remove'), findsOneWidget);
+      expect(find.byTooltip('Remove household permanently'), findsOneWidget);
 
-      expect(
-        find.text('Calculated automatically from Date of Birth'),
-        findsOneWidget,
-      );
-
-      // Fill in details
-      await tester.enterText(
-        find.widgetWithText(TextFormField, 'Member full name'),
-        'Staff Added Member',
-      );
-      await tester.tap(find.byType(DropdownButtonFormField<String>).first);
+      // Approve workflow still invokes approve_household cleanly
+      await tester.tap(find.text('Approve'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Other').last);
+      expect(find.text('Approve household?'), findsOneWidget);
+      await tester.tap(find.widgetWithText(FilledButton, 'Approve'));
       await tester.pumpAndSettle();
+      expect(calledActions, contains('approve_household'));
 
-      // Submit
-      await tester.ensureVisible(find.text('Save Member'));
-      await tester.tap(find.text('Save Member'));
+      // 3. Tapping a member opens read-only details with health & legacy notes
+      await tester.tap(find.text('Abdul Karim').last);
       await tester.pumpAndSettle();
 
-      expect(capturedValues, isNotNull);
-      expect(capturedValues!['full_name'], 'Staff Added Member');
-      expect(capturedValues!['date_of_birth'], matches(r'^\d{4}-\d{2}-\d{2}$'));
+      expect(find.text('Dialysis care'), findsOneWidget);
+      expect(find.text('Legacy asthma note'), findsOneWidget);
+      expect(find.text('Save Member'), findsNothing);
+      expect(find.text('Update Member'), findsNothing);
+      expect(find.byType(TextFormField), findsNothing);
+      expect(calledActions.contains('save_member'), isFalse);
+      expect(calledActions.contains('save_house_details'), isFalse);
     },
   );
 
@@ -2318,7 +2448,7 @@ void main() {
   );
 
   testWidgets(
-    'Self-account shows Self role/status changes unavailable chip, and Remove/Reset buttons are hidden',
+    'Self-account hides Self role/status changes unavailable chip and Remove/Reset buttons while keeping Edit details',
     (tester) async {
       tester.view.physicalSize = const Size(1200, 900);
       tester.view.devicePixelRatio = 1;
@@ -2358,7 +2488,7 @@ void main() {
       await tester.tap(find.text('Self Member'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Self role/status changes unavailable'), findsOneWidget);
+      expect(find.text('Self role/status changes unavailable'), findsNothing);
       expect(find.text('Remove'), findsNothing);
       expect(find.text('Reset password'), findsNothing);
       expect(find.text('Edit details'), findsOneWidget);
@@ -2880,6 +3010,1166 @@ void main() {
       expect(find.text('Pending Authentication Cleanups (1)'), findsOneWidget);
       expect(find.textContaining('Job #1 • Status: failed • Attempts: 1'), findsOneWidget);
       expect(find.text('Retry Cleanup'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Structured health assessment starts completely unanswered, keeps unanswered values null, and allows saving without health answers',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      Map<String, dynamic>? savedPayload;
+      MemberFormPage.testSaveHandler = (payload, {required isEdit}) async {
+        savedPayload = payload;
+      };
+      addTearDown(() => MemberFormPage.testSaveHandler = null);
+
+      Future<void> openPushedForm(WidgetTester tester, Widget page) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            key: ValueKey(page.hashCode),
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => ElevatedButton(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => page),
+                  ),
+                  child: const Text('Open Form'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('Open Form'));
+        await tester.pumpAndSettle();
+      }
+
+      await openPushedForm(tester, const MemberFormPage(houseId: 'house-123'));
+
+      // All 5 conditions start unselected (no semantics selected) and Please specify hidden
+      for (final label in const [
+        'Bedridden person',
+        'Cancer',
+        'Kidney disease',
+        'Serious illness (Maraka disease)',
+        'Other health condition',
+      ]) {
+        expect(
+          tester.getSemantics(find.bySemanticsLabel('$label: Yes')),
+          containsSemantics(isSelected: false),
+        );
+        expect(
+          tester.getSemantics(find.bySemanticsLabel('$label: No')),
+          containsSemantics(isSelected: false),
+        );
+      }
+      expect(
+        tester.getSemantics(find.bySemanticsLabel('None of these')),
+        containsSemantics(isSelected: false),
+      );
+      expect(find.text('Please specify'), findsNothing);
+
+      // Select Yes for multiple conditions, No for one, leave two unanswered
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('health_has_cancer_yes')),
+      );
+      await tester.tap(find.byKey(const ValueKey('health_has_cancer_yes')));
+      await tester.tap(
+        find.byKey(const ValueKey('health_has_serious_illness_yes')),
+      );
+      await tester.tap(find.byKey(const ValueKey('health_is_bedridden_no')));
+      await tester.pumpAndSettle();
+
+      // Partial No answers must NOT select "None of these"
+      expect(
+        tester.getSemantics(find.bySemanticsLabel('None of these')),
+        containsSemantics(isSelected: false),
+      );
+
+      // Fill required Name & Gender, leave kidney & other unanswered
+      await tester.ensureVisible(
+        find.widgetWithText(TextFormField, 'Member full name'),
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Member full name'),
+        'Yusuf',
+      );
+      await tester.ensureVisible(
+        find.byType(DropdownButtonFormField<String>).first,
+      );
+      await tester.tap(find.byType(DropdownButtonFormField<String>).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Male').last);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('Save Member'));
+      await tester.tap(find.text('Save Member'));
+      await tester.pumpAndSettle();
+
+      expect(savedPayload, isNotNull);
+      expect(savedPayload!['is_bedridden'], isFalse);
+      expect(savedPayload!['has_cancer'], isTrue);
+      expect(savedPayload!['has_kidney_disease'], isNull);
+      expect(savedPayload!['has_serious_illness'], isTrue);
+      expect(savedPayload!['has_other_health_condition'], isNull);
+      expect(savedPayload!['other_health_condition_details'], isNull);
+      expect(savedPayload!.containsKey('disease'), isFalse);
+    },
+  );
+
+  testWidgets(
+    'Member form saves cleanly when overall health assessment is completely unanswered',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      Map<String, dynamic>? savedPayload;
+      MemberFormPage.testSaveHandler = (payload, {required isEdit}) async {
+        savedPayload = payload;
+      };
+      addTearDown(() => MemberFormPage.testSaveHandler = null);
+
+      await tester.pumpWidget(
+        const MaterialApp(home: MemberFormPage(houseId: 'house-123')),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Member full name'),
+        'Salma',
+      );
+      await tester.tap(find.byType(DropdownButtonFormField<String>).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Female').last);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('Save Member'));
+      await tester.tap(find.text('Save Member'));
+      await tester.pumpAndSettle();
+
+      expect(savedPayload, isNotNull);
+      expect(savedPayload!['is_bedridden'], isNull);
+      expect(savedPayload!['has_cancer'], isNull);
+      expect(savedPayload!['has_kidney_disease'], isNull);
+      expect(savedPayload!['has_serious_illness'], isNull);
+      expect(savedPayload!['has_other_health_condition'], isNull);
+      expect(savedPayload!['other_health_condition_details'], isNull);
+    },
+  );
+
+  testWidgets(
+    'Selecting None of these sets all conditions to false, and selecting Yes afterwards clears None without altering other rows',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      Map<String, dynamic>? savedPayload;
+      MemberFormPage.testSaveHandler = (payload, {required isEdit}) async {
+        savedPayload = payload;
+      };
+      addTearDown(() => MemberFormPage.testSaveHandler = null);
+
+      await tester.pumpWidget(
+        const MaterialApp(home: MemberFormPage(houseId: 'house-123')),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.byKey(const ValueKey('health_none_of_these')));
+      await tester.tap(find.byKey(const ValueKey('health_none_of_these')));
+      await tester.pumpAndSettle();
+
+      expect(
+        tester.getSemantics(find.bySemanticsLabel('None of these')),
+        containsSemantics(isSelected: true),
+      );
+      for (final label in const [
+        'Bedridden person',
+        'Cancer',
+        'Kidney disease',
+        'Serious illness (Maraka disease)',
+        'Other health condition',
+      ]) {
+        expect(
+          tester.getSemantics(find.bySemanticsLabel('$label: No')),
+          containsSemantics(isSelected: true),
+        );
+      }
+
+      // Now select Yes for Kidney disease: None clears, others stay false
+      await tester.tap(
+        find.byKey(const ValueKey('health_has_kidney_disease_yes')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        tester.getSemantics(find.bySemanticsLabel('None of these')),
+        containsSemantics(isSelected: false),
+      );
+      expect(
+        tester.getSemantics(find.bySemanticsLabel('Kidney disease: Yes')),
+        containsSemantics(isSelected: true),
+      );
+      expect(
+        tester.getSemantics(find.bySemanticsLabel('Cancer: No')),
+        containsSemantics(isSelected: true),
+      );
+
+      // Re-select None of these, verify all five persist as false
+      await tester.tap(find.byKey(const ValueKey('health_none_of_these')));
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(
+        find.widgetWithText(TextFormField, 'Member full name'),
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Member full name'),
+        'Hassan',
+      );
+      await tester.ensureVisible(
+        find.byType(DropdownButtonFormField<String>).first,
+      );
+      await tester.tap(find.byType(DropdownButtonFormField<String>).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Male').last);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('Save Member'));
+      await tester.tap(find.text('Save Member'));
+      await tester.pumpAndSettle();
+
+      expect(savedPayload, isNotNull);
+      expect(savedPayload!['is_bedridden'], isFalse);
+      expect(savedPayload!['has_cancer'], isFalse);
+      expect(savedPayload!['has_kidney_disease'], isFalse);
+      expect(savedPayload!['has_serious_illness'], isFalse);
+      expect(savedPayload!['has_other_health_condition'], isFalse);
+      expect(savedPayload!['other_health_condition_details'], isNull);
+    },
+  );
+
+  testWidgets(
+    'Other health condition = Yes requires Please specify, and switching to No clears and hides description',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      Map<String, dynamic>? savedPayload;
+      MemberFormPage.testSaveHandler = (payload, {required isEdit}) async {
+        savedPayload = payload;
+      };
+      addTearDown(() => MemberFormPage.testSaveHandler = null);
+
+      await tester.pumpWidget(
+        const MaterialApp(home: MemberFormPage(houseId: 'house-123')),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Member full name'),
+        'Mariyam',
+      );
+      await tester.tap(find.byType(DropdownButtonFormField<String>).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Female').last);
+      await tester.pumpAndSettle();
+
+      // Select Other = Yes -> Please specify appears
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('health_has_other_health_condition_yes')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('health_has_other_health_condition_yes')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Please specify'), findsOneWidget);
+
+      // Submit without description -> rejected
+      await tester.ensureVisible(find.text('Save Member'));
+      await tester.tap(find.text('Save Member'));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Please specify the other health condition'),
+        findsOneWidget,
+      );
+      expect(savedPayload, isNull);
+
+      // Enter description, then toggle Other = No -> field hides and clears
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('health_other_details_field')),
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('health_other_details_field')),
+        'Chronic migraine',
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('health_has_other_health_condition_no')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Please specify'), findsNothing);
+      expect(find.text('Chronic migraine'), findsNothing);
+
+      // Toggle Other back to Yes -> cleared text must not come back; fill new details and save
+      await tester.tap(
+        find.byKey(const ValueKey('health_has_other_health_condition_yes')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Chronic migraine'), findsNothing);
+
+      await tester.enterText(
+        find.byKey(const ValueKey('health_other_details_field')),
+        'Type 2 Diabetes',
+      );
+
+      await tester.ensureVisible(find.text('Save Member'));
+      await tester.tap(find.text('Save Member'));
+      await tester.pumpAndSettle();
+
+      expect(savedPayload, isNotNull);
+      expect(savedPayload!['has_other_health_condition'], isTrue);
+      expect(
+        savedPayload!['other_health_condition_details'],
+        'Type 2 Diabetes',
+      );
+    },
+  );
+
+  testWidgets(
+    'Saving and reopening a member in Household and Staff edit workflows restores every health answer and preserves legacy disease note',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      Future<void> openPushedForm(Widget page, Key appKey) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            key: appKey,
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => ElevatedButton(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => page),
+                  ),
+                  child: const Text('Open Form'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('Open Form'));
+        await tester.pumpAndSettle();
+      }
+
+      // 1. Household workflow: edit existing member with structured answers + legacy disease note
+      final memberRecord = <String, dynamic>{
+        'id': 'member-edit-1',
+        'house_id': 'house-123',
+        'full_name': 'Kareem',
+        'gender': 'Male',
+        'age': 64,
+        'disease': 'Old Asthma Record',
+        'is_bedridden': false,
+        'has_cancer': true,
+        'has_kidney_disease': null,
+        'has_serious_illness': false,
+        'has_other_health_condition': true,
+        'other_health_condition_details': 'Hypertension medication',
+      };
+
+      Map<String, dynamic>? householdUpdatePayload;
+      MemberFormPage.testSaveHandler = (payload, {required isEdit}) async {
+        expect(isEdit, isTrue);
+        householdUpdatePayload = payload;
+      };
+      addTearDown(() => MemberFormPage.testSaveHandler = null);
+
+      await openPushedForm(
+        MemberFormPage(
+          houseId: 'house-123',
+          existingMember: memberRecord,
+        ),
+        const ValueKey('household-edit-flow'),
+      );
+
+      // Legacy note is readable without an editable Disease / Chronic Illness input
+      expect(find.text('Legacy Health Note (Preserved)'), findsOneWidget);
+      expect(find.text('Old Asthma Record'), findsOneWidget);
+      expect(find.text('Disease / Chronic Illness'), findsNothing);
+
+      // Structured states restored faithfully
+      expect(
+        tester.getSemantics(find.bySemanticsLabel('Bedridden person: No')),
+        containsSemantics(isSelected: true),
+      );
+      expect(
+        tester.getSemantics(find.bySemanticsLabel('Cancer: Yes')),
+        containsSemantics(isSelected: true),
+      );
+      expect(
+        tester.getSemantics(find.bySemanticsLabel('Kidney disease: Yes')),
+        containsSemantics(isSelected: false),
+      );
+      expect(
+        tester.getSemantics(find.bySemanticsLabel('Kidney disease: No')),
+        containsSemantics(isSelected: false),
+      );
+      expect(
+        tester.getSemantics(find.bySemanticsLabel('Other health condition: Yes')),
+        containsSemantics(isSelected: true),
+      );
+      expect(find.text('Hypertension medication'), findsOneWidget);
+
+      await tester.ensureVisible(find.text('Update Member'));
+      await tester.tap(find.text('Update Member'));
+      await tester.pumpAndSettle();
+
+      expect(householdUpdatePayload, isNotNull);
+      expect(householdUpdatePayload!['is_bedridden'], isFalse);
+      expect(householdUpdatePayload!['has_cancer'], isTrue);
+      expect(householdUpdatePayload!['has_kidney_disease'], isNull);
+      expect(householdUpdatePayload!['has_serious_illness'], isFalse);
+      expect(householdUpdatePayload!['has_other_health_condition'], isTrue);
+      expect(
+        householdUpdatePayload!['other_health_condition_details'],
+        'Hypertension medication',
+      );
+      // Legacy disease column is omitted so DB value stays untouched
+      expect(householdUpdatePayload!.containsKey('disease'), isFalse);
+
+      // Reopen the saved household payload and verify every restored state matches
+      await openPushedForm(
+        MemberFormPage(
+          houseId: 'house-123',
+          existingMember: {'id': 'member-edit-1', ...householdUpdatePayload!},
+        ),
+        const ValueKey('household-reopen-flow'),
+      );
+      expect(
+        tester.getSemantics(find.bySemanticsLabel('Bedridden person: No')),
+        containsSemantics(isSelected: true),
+      );
+      expect(
+        tester.getSemantics(find.bySemanticsLabel('Cancer: Yes')),
+        containsSemantics(isSelected: true),
+      );
+      expect(
+        tester.getSemantics(find.bySemanticsLabel('Kidney disease: Yes')),
+        containsSemantics(isSelected: false),
+      );
+      expect(
+        tester.getSemantics(find.bySemanticsLabel('Kidney disease: No')),
+        containsSemantics(isSelected: false),
+      );
+      expect(
+        tester.getSemantics(find.bySemanticsLabel('Other health condition: Yes')),
+        containsSemantics(isSelected: true),
+      );
+      expect(find.text('Hypertension medication'), findsOneWidget);
+
+      // 2. Staff / Committee view displays saved structured health data read-only
+      StaffHouseholdManagementPage.testApiHandler = (action, values) async {
+        if (action == 'get_household') {
+          return {
+            'household': {
+              'id': 'house-staff-1',
+              'mahall_house_number': 'M-9',
+              'status': 'approved',
+              'is_approved': true,
+            },
+            'details': {'head_name': 'Amina'},
+            'members': [
+              {
+                'id': 'm-staff-9',
+                'full_name': 'Amina',
+                'gender': 'Female',
+                'age': 50,
+                'is_bedridden': false,
+                'has_cancer': false,
+                'has_kidney_disease': true,
+                'has_serious_illness': false,
+                'has_other_health_condition': true,
+                'other_health_condition_details': 'Post-surgery care',
+                'disease': 'Old record note',
+              },
+            ],
+          };
+        }
+        return {};
+      };
+      addTearDown(() => StaffHouseholdManagementPage.testApiHandler = null);
+
+      await openPushedForm(
+        StaffHouseholdManagementPage.buildStaffHouseholdDetailPage(
+          household: {'id': 'house-staff-1', 'mahall_house_number': 'M-9'},
+        ),
+        const ValueKey('staff-readonly-health-view'),
+      );
+
+      await tester.tap(find.text('Amina').last);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Old record note'), findsOneWidget);
+      expect(find.text('Post-surgery care'), findsOneWidget);
+      expect(find.text('Kidney disease'), findsOneWidget);
+      expect(find.text('Yes'), findsWidgets);
+      expect(find.text('No'), findsWidgets);
+      expect(find.text('Update Member'), findsNothing);
+      expect(find.text('Save Member'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Health Conditions section switches cleanly to mobile cards on narrow screens without overflow',
+    (tester) async {
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        const MaterialApp(home: MemberFormPage(houseId: 'house-123')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Health Conditions & Special Needs'), findsOneWidget);
+      // Desktop 3-column table header is replaced by responsive mobile cards
+      expect(find.text('Health Details'), findsNothing);
+      expect(find.text('Bedridden person'), findsOneWidget);
+      expect(find.text('Serious illness (Maraka disease)'), findsOneWidget);
+
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('health_has_other_health_condition_yes')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('health_has_other_health_condition_yes')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Please specify'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Set Up My Household navigation item appears only for staff-only accounts and is hidden for dual-role accounts',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        app_session.Session.instance.authorizedModules = [];
+        app_session.Session.instance.activeModule = null;
+      });
+
+      // 1. Committee-only account sees exactly one navigation item (no overview duplicate card)
+      app_session.Session.instance.authorizedModules = ['committee'];
+      app_session.Session.instance.activeModule = 'committee';
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: StaffDashboardPage(
+            profile: StaffProfile(name: 'Committee Staff', role: 'committee'),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(
+        find.byKey(const ValueKey('nav_setup_my_household')),
+        findsOneWidget,
+      );
+      expect(find.text('Set Up My Household'), findsOneWidget);
+      expect(find.text('Register Household'), findsNothing);
+
+      // 2. Admin-only account sees the navigation item
+      app_session.Session.instance.authorizedModules = ['admin'];
+      app_session.Session.instance.activeModule = 'admin';
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: StaffDashboardPage(
+            key: ValueKey('admin_only'),
+            profile: StaffProfile(name: 'Admin Staff', role: 'admin'),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(
+        find.byKey(const ValueKey('nav_setup_my_household')),
+        findsOneWidget,
+      );
+
+      // 3. Dual-role Committee + Household account never sees Set Up My Household
+      app_session.Session.instance.authorizedModules = [
+        'committee',
+        'household',
+      ];
+      app_session.Session.instance.activeModule = 'committee';
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StaffDashboardPage(
+            key: const ValueKey('dual_committee'),
+            profile: const StaffProfile(
+              name: 'Dual Committee',
+              role: 'committee',
+            ),
+            onSwitchModule: () async {},
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(
+        find.byKey(const ValueKey('nav_setup_my_household')),
+        findsNothing,
+      );
+      expect(find.text('Set Up My Household'), findsNothing);
+      expect(find.text('Switch Module'), findsOneWidget);
+
+      // 4. Dual-role Admin + Household account never sees Set Up My Household
+      app_session.Session.instance.authorizedModules = ['admin', 'household'];
+      app_session.Session.instance.activeModule = 'admin';
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StaffDashboardPage(
+            key: const ValueKey('dual_admin'),
+            profile: const StaffProfile(name: 'Dual Admin', role: 'admin'),
+            onSwitchModule: () async {},
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(
+        find.byKey(const ValueKey('nav_setup_my_household')),
+        findsNothing,
+      );
+      expect(find.text('Set Up My Household'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'SetUpOwnHouseholdPage validates fields, handles dependent ward/locality selection, and sends exact RPC parameters',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        SetUpOwnHouseholdPage.testClaimHandler = null;
+        SetUpOwnHouseholdPage.testRefreshModulesHandler = null;
+      });
+
+      Map<String, dynamic>? capturedParams;
+      bool refreshedModules = false;
+      SetUpOwnHouseholdPage.testClaimHandler = (params) async {
+        capturedParams = params;
+      };
+      SetUpOwnHouseholdPage.testRefreshModulesHandler = () async {
+        refreshedModules = true;
+        return ['committee', 'household'];
+      };
+
+      await tester.pumpWidget(
+        const MaterialApp(home: SetUpOwnHouseholdPage()),
+      );
+      await tester.pumpAndSettle();
+
+      // Identity rules: no password or login mobile inputs exist
+      expect(find.text('Password *'), findsNothing);
+      expect(find.text('Login mobile number *'), findsNothing);
+      expect(find.text('Resident login'), findsNothing);
+      expect(find.text('Committee managed'), findsNothing);
+
+      // Empty submit triggers required field validations
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('setup_own_household_submit')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('setup_own_household_submit')),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.text('House number is required'), findsOneWidget);
+      expect(find.text('House name is required'), findsOneWidget);
+      expect(find.text('Head of family name is required'), findsOneWidget);
+      expect(find.text('Please select Mahall Ward'), findsOneWidget);
+      expect(find.text('Please select Locality'), findsOneWidget);
+      expect(find.text('Contact phone is required'), findsOneWidget);
+      expect(capturedParams, isNull);
+
+      // Enter house and head details
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Official Mahall house number *'),
+        ' m-205 ',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'House name *'),
+        'Baitul Salam',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Head of family name *'),
+        'Hameed Ali',
+      );
+
+      // Select Ward 1 -> Locality Naranath, then switch to Ward 2 -> Konganpara
+      await tester.tap(find.text('Mahall Ward *'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Ward 1').last);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Locality *'));
+      await tester.pumpAndSettle();
+      expect(find.text('Naranath'), findsWidgets);
+      await tester.tap(find.text('Naranath').last);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Ward 1').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Ward 2').last);
+      await tester.pumpAndSettle();
+
+      // Dependent locality reset: previous Naranath selection cleared; Ward 2 locality available
+      await tester.tap(find.text('Locality *'));
+      await tester.pumpAndSettle();
+      expect(find.text('Konganpara'), findsWidgets);
+      await tester.tap(find.text('Konganpara').last);
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Household contact phone *'),
+        '+91 9876543210',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'WhatsApp number'),
+        '9876501234',
+      );
+
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('setup_own_household_submit')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('setup_own_household_submit')),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(refreshedModules, isTrue);
+      expect(capturedParams, {
+        'p_mahall_house_number': 'M-205',
+        'p_house_name': 'Baitul Salam',
+        'p_head_name': 'Hameed Ali',
+        'p_contact_phone': '9876543210',
+        'p_whatsapp_number': '9876501234',
+        'p_mahall_ward_number': '2',
+        'p_locality': 'Konganpara',
+      });
+    },
+  );
+
+  testWidgets(
+    'Failed household claim shows clear error, never retries automatically, and does not unlock Household',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 1200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        SetUpOwnHouseholdPage.testClaimHandler = null;
+        SetUpOwnHouseholdPage.testRefreshModulesHandler = null;
+        app_session.Session.instance.authorizedModules = [];
+        app_session.Session.instance.activeModule = null;
+      });
+
+      int callCount = 0;
+      bool refreshedModules = false;
+      SetUpOwnHouseholdPage.testClaimHandler = (params) async {
+        callCount++;
+        if (callCount == 1) {
+          throw const PostgrestException(
+            message: 'House is not in unclaimed state (current status: approved)',
+          );
+        }
+        if (callCount == 2) {
+          throw const PostgrestException(
+            message:
+                'duplicate key value violates unique constraint "unique_phone_number"',
+          );
+        }
+        throw const PostgrestException(
+          message: 'Conflict: authenticated user is already linked to a household',
+        );
+      };
+      SetUpOwnHouseholdPage.testRefreshModulesHandler = () async {
+        refreshedModules = true;
+        return ['committee', 'household'];
+      };
+
+      app_session.Session.instance.authorizedModules = ['committee'];
+      app_session.Session.instance.activeModule = 'committee';
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StaffDashboardPage(
+            profile: const StaffProfile(
+              name: 'Committee Staff',
+              role: 'committee',
+            ),
+            onSwitchModule: () async {},
+          ),
+        ),
+      );
+      await tester.pump();
+
+      await tester.tap(find.byKey(const ValueKey('nav_setup_my_household')));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Official Mahall house number *'),
+        'M-104',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'House name *'),
+        'House One',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Head of family name *'),
+        'Yusuf',
+      );
+      await tester.tap(find.text('Mahall Ward *'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Ward 1').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Locality *'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Naranath').last);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Household contact phone *'),
+        '9876543210',
+      );
+
+      // 1. Occupied house failure
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('setup_own_household_submit')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('setup_own_household_submit')),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(callCount, 1);
+      expect(refreshedModules, isFalse);
+      expect(
+        app_session.Session.instance.authorizedModules,
+        ['committee'],
+      );
+      expect(
+        find.text('This Mahall house number is already registered or occupied.'),
+        findsOneWidget,
+      );
+
+      // 2. Duplicate contact phone constraint failure
+      await tester.tap(
+        find.byKey(const ValueKey('setup_own_household_submit')),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(callCount, 2);
+      expect(refreshedModules, isFalse);
+      expect(
+        find.text(
+          'This contact phone number is already registered with another household. Please check the number and try again.',
+        ),
+        findsOneWidget,
+      );
+
+      // 3. Existing user mapping conflict failure
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('setup_own_household_submit')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('setup_own_household_submit')),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(callCount, 3);
+      expect(refreshedModules, isFalse);
+      expect(
+        find.text(
+          'Your account is already linked to a household. Use Switch Module to open My Household Portal.',
+        ),
+        findsOneWidget,
+      );
+
+      // Navigate back -> Setup remains visible and Switch Module remains unavailable
+      await tester.pageBack();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(
+        find.byKey(const ValueKey('nav_setup_my_household')),
+        findsOneWidget,
+      );
+      expect(find.text('Switch Module'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Successful household claim refreshes modules, preserves staff activeModule, hides setup action, and enables Switch Module',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        SetUpOwnHouseholdPage.testClaimHandler = null;
+        SetUpOwnHouseholdPage.testRefreshModulesHandler = null;
+        app_session.Session.instance.authorizedModules = [];
+        app_session.Session.instance.activeModule = null;
+      });
+
+      SetUpOwnHouseholdPage.testClaimHandler = (params) async {};
+      SetUpOwnHouseholdPage.testRefreshModulesHandler = () async {
+        app_session.Session.instance.authorizedModules = [
+          'committee',
+          'household',
+        ];
+        return app_session.Session.instance.authorizedModules;
+      };
+
+      app_session.Session.instance.authorizedModules = ['committee'];
+      app_session.Session.instance.activeModule = 'committee';
+      bool switched = false;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StaffDashboardPage(
+            profile: const StaffProfile(
+              name: 'Committee Staff',
+              role: 'committee',
+            ),
+            onSwitchModule: () async {
+              switched = true;
+              await app_session.Session.instance.clearActiveModule();
+            },
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(
+        find.byKey(const ValueKey('nav_setup_my_household')),
+        findsOneWidget,
+      );
+      expect(find.byTooltip('Switch Module'), findsNothing);
+
+      // Open Set Up My Household from the navigation sidebar
+      await tester.tap(find.byKey(const ValueKey('nav_setup_my_household')));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Official Mahall house number *'),
+        'M-310',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'House name *'),
+        'Darul Aman',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Head of family name *'),
+        'Salim',
+      );
+      await tester.tap(find.text('Mahall Ward *'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Ward 4').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Locality *'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Kodumbally').last);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Household contact phone *'),
+        '9876543210',
+      );
+
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('setup_own_household_submit')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('setup_own_household_submit')),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      // Returned to StaffDashboardPage with active staff module preserved
+      expect(app_session.Session.instance.activeModule, 'committee');
+      expect(
+        app_session.Session.instance.authorizedModules,
+        ['committee', 'household'],
+      );
+      expect(
+        find.byKey(const ValueKey('nav_setup_my_household')),
+        findsNothing,
+      );
+      expect(find.text('Set Up My Household'), findsNothing);
+      expect(
+        find.text(
+          'Your household is linked to this account. Use Switch Module to open My Household Portal.',
+        ),
+        findsOneWidget,
+      );
+
+      // Switch Module is now available without signing out
+      expect(find.byTooltip('Switch Module'), findsOneWidget);
+      await tester.tap(find.byTooltip('Switch Module'));
+      await tester.pump();
+      expect(switched, isTrue);
+      expect(app_session.Session.instance.activeModule, isNull);
+    },
+  );
+
+  testWidgets(
+    'Dashboard Total households count includes draft/incomplete households matching All Active list',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        StaffDashboardPage.testSummaryHandler = null;
+        StaffHouseholdManagementPage.testApiHandler = null;
+        app_session.Session.instance.authorizedModules = [];
+        app_session.Session.instance.activeModule = null;
+      });
+
+      final draftHouseholds = [
+        for (int i = 1; i <= 4; i++)
+          {
+            'id': 'house-$i',
+            'mahall_house_number': 'M-10$i',
+            'status': 'draft',
+            'is_approved': false,
+            'is_committee_managed': false,
+            'member_count': 0,
+            'details': {'head_name': 'Head $i'},
+          },
+      ];
+
+      StaffDashboardPage.testSummaryHandler = () async => {
+        'summary': {
+          'total_households': draftHouseholds.length,
+          'pending_households': 0,
+          'approved_households': 0,
+          'total_members': 0,
+          'committee_accounts': 1,
+        },
+      };
+      StaffHouseholdManagementPage.testApiHandler = (action, values) async {
+        if (action == 'list_households') {
+          return {
+            'households': draftHouseholds,
+            'total': draftHouseholds.length,
+          };
+        }
+        return {};
+      };
+
+      app_session.Session.instance.authorizedModules = ['committee'];
+      app_session.Session.instance.activeModule = 'committee';
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: StaffDashboardPage(
+            profile: StaffProfile(name: 'Committee Staff', role: 'committee'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Dashboard shows Total households = 4 while Pending and Approved remain 0
+      final totalCard = find.ancestor(
+        of: find.text('Total households'),
+        matching: find.byType(Card),
+      );
+      expect(
+        find.descendant(of: totalCard, matching: find.text('4')),
+        findsOneWidget,
+      );
+      final pendingCard = find.ancestor(
+        of: find.text('Pending households'),
+        matching: find.byType(Card),
+      );
+      expect(
+        find.descendant(of: pendingCard, matching: find.text('0')),
+        findsOneWidget,
+      );
+      final approvedCard = find.ancestor(
+        of: find.text('Approved'),
+        matching: find.byType(Card),
+      );
+      final committeeCard = find.ancestor(
+        of: find.text('Committee accounts'),
+        matching: find.byType(Card),
+      );
+
+      // All 4 clickable summary cards appear above Additional Statistics / Total members
+      final membersCard = find.ancestor(
+        of: find.text('Total members'),
+        matching: find.byType(Card),
+      );
+      expect(find.text('Additional Statistics'), findsOneWidget);
+      expect(
+        find.descendant(of: membersCard, matching: find.byType(InkWell)),
+        findsNothing,
+      );
+      expect(
+        tester.getTopLeft(pendingCard).dy < tester.getTopLeft(membersCard).dy,
+        isTrue,
+      );
+      expect(
+        tester.getTopLeft(totalCard).dy < tester.getTopLeft(membersCard).dy,
+        isTrue,
+      );
+      expect(
+        tester.getTopLeft(approvedCard).dy < tester.getTopLeft(membersCard).dy,
+        isTrue,
+      );
+      expect(
+        tester.getTopLeft(committeeCard).dy <
+            tester.getTopLeft(membersCard).dy,
+        isTrue,
+      );
+
+      // Workspace sections and duplicate cards are removed, while sidebar & Dashboard data stay
+      expect(find.text('Workspace sections'), findsNothing);
+      expect(find.text('Open section'), findsNothing);
+      expect(find.text('Dashboard data'), findsOneWidget);
+      expect(find.text('Households & members'), findsOneWidget);
+      expect(find.text('My password'), findsOneWidget);
+
+      // Opening Total households navigates to All Active list showing 4 of 4
+      await tester.tap(totalCard);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Showing 4 of 4 households'), findsOneWidget);
+      expect(find.text('Household M-101'), findsOneWidget);
+      expect(find.text('Household M-104'), findsOneWidget);
     },
   );
 }
