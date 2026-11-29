@@ -577,16 +577,51 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
           width: double.infinity,
           padding: const EdgeInsets.all(24),
           decoration: BoxDecoration(
-            gradient: LinearGradient(
-              colors: [_staffGreen, _staffGreen.withValues(alpha: 0.82)],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-            ),
+            color: _staffGreen,
             borderRadius: BorderRadius.circular(24),
+            boxShadow: [
+              BoxShadow(
+                color: _staffGreen.withValues(alpha: 0.2),
+                blurRadius: 18,
+                offset: const Offset(0, 6),
+              ),
+            ],
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 6,
+                ),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.18),
+                  borderRadius: BorderRadius.circular(30),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      _isAdmin
+                          ? Icons.admin_panel_settings_rounded
+                          : Icons.verified_user_rounded,
+                      size: 14,
+                      color: Colors.white,
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      _isAdmin ? 'ADMIN' : 'COMMITTEE MEMBER',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: Colors.white,
+                        letterSpacing: 1.0,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 14),
               Text(
                 'Welcome${widget.profile.name.isEmpty ? '' : ', ${widget.profile.name}'}',
                 style: theme.textTheme.headlineSmall?.copyWith(
@@ -594,32 +629,13 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
                   fontWeight: FontWeight.w700,
                 ),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 6),
               Text(
                 _isAdmin
                     ? 'Your Admin workspace is ready.'
                     : 'Your Committee Member workspace is ready.',
-                style: theme.textTheme.bodyLarge?.copyWith(
+                style: theme.textTheme.bodyMedium?.copyWith(
                   color: Colors.white.withValues(alpha: 0.9),
-                ),
-              ),
-              const SizedBox(height: 18),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 8,
-                ),
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.16),
-                  borderRadius: BorderRadius.circular(30),
-                ),
-                child: Text(
-                  _isAdmin ? 'ADMIN' : 'COMMITTEE MEMBER',
-                  style: theme.textTheme.labelMedium?.copyWith(
-                    color: Colors.white,
-                    letterSpacing: 1,
-                    fontWeight: FontWeight.w700,
-                  ),
                 ),
               ),
             ],
@@ -627,37 +643,6 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
         ),
         const SizedBox(height: 24),
         _buildSummary(context),
-        const SizedBox(height: 24),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Icon(Icons.info_outline, color: _staffGreen),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Dashboard data',
-                        style: theme.textTheme.titleMedium,
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        'Counts are retrieved from the secure staff service. '
-                        'Household approval and account actions remain available '
-                        'only to their authorized roles.',
-                        style: theme.textTheme.bodyMedium,
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
       ],
     );
   }
@@ -671,7 +656,19 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
       );
     }
     if (_summaryError != null && _summary == null) {
-      return Card(
+      return Container(
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: const Color(0xFFFECACA)),
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x0A000000),
+              blurRadius: 16,
+              offset: Offset(0, 4),
+            ),
+          ],
+        ),
         child: Padding(
           padding: const EdgeInsets.all(20),
           child: Row(
@@ -729,12 +726,29 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
         Row(
           children: [
             Expanded(
-              child: Text('Overview', style: theme.textTheme.titleLarge),
+              child: Text(
+                'Overview',
+                style: theme.textTheme.titleLarge?.copyWith(
+                  fontWeight: FontWeight.w700,
+                  color: const Color(0xFF111827),
+                ),
+              ),
             ),
-            IconButton(
-              tooltip: 'Refresh summary',
-              onPressed: _summaryLoading ? null : _loadSummary,
-              icon: const Icon(Icons.refresh),
+            Container(
+              decoration: BoxDecoration(
+                color: Colors.white,
+                shape: BoxShape.circle,
+                border: Border.all(color: const Color(0xFFE5E7EB)),
+              ),
+              child: IconButton(
+                tooltip: 'Refresh summary',
+                onPressed: _summaryLoading ? null : _loadSummary,
+                icon: const Icon(
+                  Icons.refresh_rounded,
+                  color: _staffGreen,
+                  size: 20,
+                ),
+              ),
             ),
           ],
         ),
@@ -774,23 +788,44 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
             );
           },
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: 22),
         Text(
           'Additional Statistics',
           style: theme.textTheme.titleMedium?.copyWith(
             fontWeight: FontWeight.w700,
+            color: const Color(0xFF111827),
           ),
         ),
-        const SizedBox(height: 10),
-        Card(
+        const SizedBox(height: 12),
+        Container(
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: const Color(0xFFE5E7EB)),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x0A000000),
+                blurRadius: 16,
+                offset: Offset(0, 4),
+              ),
+            ],
+          ),
           child: Padding(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.all(18),
             child: Row(
               children: [
-                const Icon(
-                  Icons.groups_outlined,
-                  color: Color(0xFF2E7D32),
-                  size: 28,
+                Container(
+                  width: 46,
+                  height: 46,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFE8F5E9),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: const Icon(
+                    Icons.groups_rounded,
+                    color: Color(0xFF2E7D32),
+                    size: 24,
+                  ),
                 ),
                 const SizedBox(width: 14),
                 Expanded(
@@ -802,11 +837,16 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
                         '$totalMembers',
                         style: theme.textTheme.titleLarge?.copyWith(
                           fontWeight: FontWeight.w800,
+                          color: const Color(0xFF111827),
                         ),
                       ),
+                      const SizedBox(height: 2),
                       Text(
                         'Total members',
-                        style: theme.textTheme.bodySmall,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: const Color(0xFF6B7280),
+                          fontWeight: FontWeight.w500,
+                        ),
                       ),
                     ],
                   ),
@@ -887,15 +927,35 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
     final wideLayout = MediaQuery.sizeOf(context).width >= 900;
 
     return Scaffold(
+      backgroundColor: const Color(0xFFF9FAFB),
       drawer: wideLayout
           ? null
-          : Drawer(child: _buildNavigation(extended: true, inDrawer: true)),
-      appBar: selectedItem.section == _StaffSection.households
+          : Drawer(
+              backgroundColor: Colors.white,
+              child: _buildNavigation(extended: true, inDrawer: true),
+            ),
+      appBar: selectedItem.section != _StaffSection.overview
           ? null
           : AppBar(
-              title: Text(selectedItem.label),
+              toolbarHeight: 68,
+              title: Text(
+                selectedItem.label,
+                style: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
               backgroundColor: _staffGreen,
               foregroundColor: Colors.white,
+              elevation: 0,
+              shape: wideLayout
+                  ? null
+                  : const RoundedRectangleBorder(
+                      borderRadius: BorderRadius.only(
+                        bottomLeft: Radius.circular(18),
+                        bottomRight: Radius.circular(18),
+                      ),
+                    ),
               actions: [
                 if (widget.onSwitchModule != null &&
                     app_session.Session.instance.authorizedModules.length > 1)
@@ -981,39 +1041,90 @@ class _SummaryCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Card(
-      clipBehavior: Clip.antiAlias,
-      color: highlighted ? theme.colorScheme.primaryContainer : null,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Row(
-            children: [
-              Icon(icon, color: const Color(0xFF2E7D32), size: 28),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Text(
-                      '$value',
-                      style: theme.textTheme.titleLarge?.copyWith(
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    Text(
-                      label,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodySmall,
-                    ),
-                  ],
+    const green = Color(0xFF2E7D32);
+    final accent = highlighted ? const Color(0xFFD97706) : green;
+    final iconBg = highlighted
+        ? const Color(0xFFFEF3C7)
+        : const Color(0xFFE8F5E9);
+
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: highlighted
+              ? const Color(0xFFFDE68A)
+              : const Color(0xFFE5E7EB),
+          width: highlighted ? 1.4 : 1,
+        ),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x0A000000),
+            blurRadius: 16,
+            offset: Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(20),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+            child: Row(
+              children: [
+                Container(
+                  width: 48,
+                  height: 48,
+                  decoration: BoxDecoration(
+                    color: iconBg,
+                    borderRadius: BorderRadius.circular(15),
+                  ),
+                  child: Icon(icon, color: accent, size: 24),
                 ),
-              ),
-              const Icon(Icons.chevron_right, color: Colors.grey),
-            ],
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text(
+                        '$value',
+                        style: theme.textTheme.headlineSmall?.copyWith(
+                          fontWeight: FontWeight.w800,
+                          color: const Color(0xFF111827),
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        label,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: const Color(0xFF6B7280),
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Container(
+                  width: 30,
+                  height: 30,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF3F4F6),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(
+                    Icons.chevron_right_rounded,
+                    color: Color(0xFF6B7280),
+                    size: 18,
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -1268,6 +1379,7 @@ class _SetUpOwnHouseholdPageState extends State<SetUpOwnHouseholdPage> {
 
     return Scaffold(
       appBar: AppBar(
+        toolbarHeight: 68,
         title: const Text('Set Up My Household'),
         backgroundColor: _staffGreen,
         foregroundColor: Colors.white,

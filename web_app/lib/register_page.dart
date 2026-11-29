@@ -171,6 +171,7 @@ class _RegisterPageState extends State<RegisterPage> {
     return Scaffold(
       backgroundColor: const Color(0xFFF0F4F8),
       appBar: AppBar(
+        toolbarHeight: 68,
         title: const Text('Register Household'),
         backgroundColor: const Color(0xFF2E7D32),
         foregroundColor: Colors.white,

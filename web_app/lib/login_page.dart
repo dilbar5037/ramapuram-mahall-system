@@ -165,9 +165,11 @@ class _LoginPageState extends State<LoginPage>
   Widget build(BuildContext context) {
     final size = MediaQuery.of(context).size;
     final isWide = size.width > 700;
+    const green = Color(0xFF2E7D32);
+    const darkGreen = Color(0xFF1B5E20);
 
     return Scaffold(
-      backgroundColor: const Color(0xFFF0F4F8),
+      backgroundColor: const Color(0xFFF9FAFB),
       body: Stack(
         children: [
           // ── Gradient header background ──
@@ -175,17 +177,17 @@ class _LoginPageState extends State<LoginPage>
             top: 0,
             left: 0,
             right: 0,
-            height: size.height * 0.42,
+            height: size.height * 0.40,
             child: Container(
               decoration: const BoxDecoration(
                 gradient: LinearGradient(
-                  colors: [Color(0xFF1B5E20), Color(0xFF388E3C)],
+                  colors: [darkGreen, green, Color(0xFF388E3C)],
                   begin: Alignment.topLeft,
                   end: Alignment.bottomRight,
                 ),
                 borderRadius: BorderRadius.only(
-                  bottomLeft: Radius.circular(48),
-                  bottomRight: Radius.circular(48),
+                  bottomLeft: Radius.circular(40),
+                  bottomRight: Radius.circular(40),
                 ),
               ),
             ),
@@ -208,18 +210,18 @@ class _LoginPageState extends State<LoginPage>
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const SizedBox(height: 16),
+                          const SizedBox(height: 12),
 
                           // ── Logo / Icon ──
                           Container(
-                            width: 84,
-                            height: 84,
+                            width: 78,
+                            height: 78,
                             decoration: BoxDecoration(
-                              shape: BoxShape.circle,
+                              borderRadius: BorderRadius.circular(24),
                               color: Colors.white,
                               boxShadow: [
                                 BoxShadow(
-                                  color: Colors.black.withValues(alpha: 0.15),
+                                  color: Colors.black.withValues(alpha: 0.14),
                                   blurRadius: 20,
                                   offset: const Offset(0, 8),
                                 ),
@@ -227,8 +229,8 @@ class _LoginPageState extends State<LoginPage>
                             ),
                             child: const Icon(
                               Icons.mosque_rounded,
-                              size: 44,
-                              color: Color(0xFF2E7D32),
+                              size: 40,
+                              color: green,
                             ),
                           ),
 
@@ -239,33 +241,53 @@ class _LoginPageState extends State<LoginPage>
                             'Ramapuram Mahall',
                             style: TextStyle(
                               fontSize: 24,
-                              fontWeight: FontWeight.bold,
+                              fontWeight: FontWeight.w800,
                               color: Colors.white,
-                              letterSpacing: 0.5,
+                              letterSpacing: 0.3,
                             ),
                           ),
                           const SizedBox(height: 6),
-                          Text(
-                            'Household & Staff Portal',
-                            style: TextStyle(
-                              fontSize: 14,
-                              color: Colors.white.withValues(alpha: 0.85),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.16),
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            child: Text(
+                              'Household & Staff Portal',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: Colors.white.withValues(alpha: 0.95),
+                              ),
                             ),
                           ),
 
-                          const SizedBox(height: 28),
+                          const SizedBox(height: 26),
 
                           // ── Login Card ──
-                          Card(
-                            elevation: 8,
-                            shadowColor: Colors.black.withValues(alpha: 0.12),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(20),
+                          Container(
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(24),
+                              border: Border.all(
+                                color: const Color(0xFFE5E7EB),
+                              ),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.08),
+                                  blurRadius: 24,
+                                  offset: const Offset(0, 10),
+                                ),
+                              ],
                             ),
                             child: Padding(
                               padding: const EdgeInsets.symmetric(
-                                horizontal: 28,
-                                vertical: 32,
+                                horizontal: 26,
+                                vertical: 30,
                               ),
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -273,33 +295,68 @@ class _LoginPageState extends State<LoginPage>
                                   const Text(
                                     'Sign In',
                                     style: TextStyle(
-                                      fontSize: 20,
-                                      fontWeight: FontWeight.bold,
-                                      color: Color(0xFF1B5E20),
+                                      fontSize: 21,
+                                      fontWeight: FontWeight.w800,
+                                      color: Color(0xFF111827),
                                     ),
                                     textAlign: TextAlign.center,
                                   ),
                                   const SizedBox(height: 24),
 
-                                  // Mobile input
+                                  // Mobile label + input
+                                  const Padding(
+                                    padding: EdgeInsets.only(bottom: 6),
+                                    child: Text(
+                                      'Mobile Number',
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w600,
+                                        color: Color(0xFF374151),
+                                      ),
+                                    ),
+                                  ),
                                   TextFormField(
                                     controller: _phoneController,
                                     keyboardType: TextInputType.phone,
+                                    style: const TextStyle(
+                                      fontSize: 14,
+                                      color: Color(0xFF111827),
+                                    ),
                                     decoration: InputDecoration(
-                                      labelText: 'Mobile Number',
                                       hintText: '10-digit mobile number',
+                                      hintStyle: const TextStyle(
+                                        color: Color(0xFFBBBBBB),
+                                        fontSize: 13,
+                                      ),
                                       prefixIcon: const Icon(
                                         Icons.phone_rounded,
-                                        color: Color(0xFF2E7D32),
+                                        color: green,
+                                        size: 19,
+                                      ),
+                                      filled: true,
+                                      fillColor: const Color(0xFFF9FAFB),
+                                      contentPadding:
+                                          const EdgeInsets.symmetric(
+                                        horizontal: 16,
+                                        vertical: 16,
                                       ),
                                       border: OutlineInputBorder(
-                                        borderRadius: BorderRadius.circular(12),
+                                        borderRadius: BorderRadius.circular(14),
+                                        borderSide: const BorderSide(
+                                          color: Color(0xFFE5E7EB),
+                                        ),
+                                      ),
+                                      enabledBorder: OutlineInputBorder(
+                                        borderRadius: BorderRadius.circular(14),
+                                        borderSide: const BorderSide(
+                                          color: Color(0xFFE5E7EB),
+                                        ),
                                       ),
                                       focusedBorder: OutlineInputBorder(
-                                        borderRadius: BorderRadius.circular(12),
+                                        borderRadius: BorderRadius.circular(14),
                                         borderSide: const BorderSide(
-                                          color: Color(0xFF2E7D32),
-                                          width: 2,
+                                          color: green,
+                                          width: 1.8,
                                         ),
                                       ),
                                     ),
@@ -307,22 +364,43 @@ class _LoginPageState extends State<LoginPage>
 
                                   const SizedBox(height: 18),
 
-                                  // Password input
+                                  // Password label + input
+                                  const Padding(
+                                    padding: EdgeInsets.only(bottom: 6),
+                                    child: Text(
+                                      'Password',
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w600,
+                                        color: Color(0xFF374151),
+                                      ),
+                                    ),
+                                  ),
                                   TextFormField(
                                     controller: _passwordController,
                                     obscureText: _obscurePassword,
+                                    style: const TextStyle(
+                                      fontSize: 14,
+                                      color: Color(0xFF111827),
+                                    ),
                                     decoration: InputDecoration(
-                                      labelText: 'Password',
+                                      hintText: 'Enter your password',
+                                      hintStyle: const TextStyle(
+                                        color: Color(0xFFBBBBBB),
+                                        fontSize: 13,
+                                      ),
                                       prefixIcon: const Icon(
                                         Icons.lock_rounded,
-                                        color: Color(0xFF2E7D32),
+                                        color: green,
+                                        size: 19,
                                       ),
                                       suffixIcon: IconButton(
                                         icon: Icon(
                                           _obscurePassword
                                               ? Icons.visibility_off_rounded
                                               : Icons.visibility_rounded,
-                                          color: Colors.grey,
+                                          color: const Color(0xFF9CA3AF),
+                                          size: 20,
                                         ),
                                         onPressed: () {
                                           setState(() {
@@ -331,14 +409,30 @@ class _LoginPageState extends State<LoginPage>
                                           });
                                         },
                                       ),
+                                      filled: true,
+                                      fillColor: const Color(0xFFF9FAFB),
+                                      contentPadding:
+                                          const EdgeInsets.symmetric(
+                                        horizontal: 16,
+                                        vertical: 16,
+                                      ),
                                       border: OutlineInputBorder(
-                                        borderRadius: BorderRadius.circular(12),
+                                        borderRadius: BorderRadius.circular(14),
+                                        borderSide: const BorderSide(
+                                          color: Color(0xFFE5E7EB),
+                                        ),
+                                      ),
+                                      enabledBorder: OutlineInputBorder(
+                                        borderRadius: BorderRadius.circular(14),
+                                        borderSide: const BorderSide(
+                                          color: Color(0xFFE5E7EB),
+                                        ),
                                       ),
                                       focusedBorder: OutlineInputBorder(
-                                        borderRadius: BorderRadius.circular(12),
+                                        borderRadius: BorderRadius.circular(14),
                                         borderSide: const BorderSide(
-                                          color: Color(0xFF2E7D32),
-                                          width: 2,
+                                          color: green,
+                                          width: 1.8,
                                         ),
                                       ),
                                     ),
@@ -348,73 +442,96 @@ class _LoginPageState extends State<LoginPage>
                                   const SizedBox(height: 26),
 
                                   // Submit button
-                                  ElevatedButton(
-                                    onPressed: _loading ? null : _handleLogin,
-                                    style: ElevatedButton.styleFrom(
-                                      backgroundColor: const Color(0xFF2E7D32),
-                                      foregroundColor: Colors.white,
-                                      padding: const EdgeInsets.symmetric(
-                                        vertical: 14,
+                                  SizedBox(
+                                    height: 52,
+                                    child: ElevatedButton(
+                                      onPressed: _loading ? null : _handleLogin,
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor: green,
+                                        foregroundColor: Colors.white,
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius:
+                                              BorderRadius.circular(30),
+                                        ),
+                                        elevation: 0,
                                       ),
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(12),
-                                      ),
-                                      elevation: 2,
+                                      child: _loading
+                                          ? const SizedBox(
+                                              height: 20,
+                                              width: 20,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                                color: Colors.white,
+                                              ),
+                                            )
+                                          : const Text(
+                                              'Sign In',
+                                              style: TextStyle(
+                                                fontSize: 15,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
                                     ),
-                                    child: _loading
-                                        ? const SizedBox(
-                                            height: 20,
-                                            width: 20,
-                                            child: CircularProgressIndicator(
-                                              strokeWidth: 2,
-                                              color: Colors.white,
-                                            ),
-                                          )
-                                        : const Text(
-                                            'Sign In',
-                                            style: TextStyle(
-                                              fontSize: 16,
-                                              fontWeight: FontWeight.w600,
-                                            ),
-                                          ),
                                   ),
                                 ],
                               ),
                             ),
                           ),
 
-                          const SizedBox(height: 20),
+                          const SizedBox(height: 22),
 
                           // ── Register Household Link ──
-                          Wrap(
-                            alignment: WrapAlignment.center,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              Text(
-                                "New household resident? ",
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  color: Colors.grey.shade700,
-                                ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(30),
+                              border: Border.all(
+                                color: const Color(0xFFE5E7EB),
                               ),
-                              TextButton(
-                                onPressed: () {
-                                  Navigator.of(context).push(
-                                    MaterialPageRoute(
-                                      builder: (_) => const RegisterPage(),
-                                    ),
-                                  );
-                                },
-                                child: const Text(
-                                  'Register Household',
+                            ),
+                            child: Wrap(
+                              alignment: WrapAlignment.center,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                Text(
+                                  "New household resident? ",
                                   style: TextStyle(
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.bold,
-                                    color: Color(0xFF2E7D32),
+                                    fontSize: 13.5,
+                                    color: Colors.grey.shade700,
                                   ),
                                 ),
-                              ),
-                            ],
+                                TextButton(
+                                  style: TextButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 4,
+                                    ),
+                                    minimumSize: Size.zero,
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                  onPressed: () {
+                                    Navigator.of(context).push(
+                                      MaterialPageRoute(
+                                        builder: (_) => const RegisterPage(),
+                                      ),
+                                    );
+                                  },
+                                  child: const Text(
+                                    'Register Household',
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: green,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ],
                       ),

@@ -121,66 +121,211 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _showModuleSelectorDialog() async {
     final modules = app_session.Session.instance.authorizedModules;
+    final activeModule = app_session.Session.instance.activeModule;
     await showDialog<void>(
       context: context,
       builder: (ctx) {
-        return AlertDialog(
+        return Dialog(
+          backgroundColor: Colors.white,
+          surfaceTintColor: Colors.transparent,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.circular(24),
           ),
-          title: const Row(
-            children: [
-              Icon(Icons.dashboard_customize_rounded, color: _green),
-              SizedBox(width: 8),
-              Text('Switch Portal'),
-            ],
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text('Select which portal to open:'),
-              const SizedBox(height: 16),
-              ...modules.map((mod) {
-                String label;
-                IconData icon;
-                switch (mod) {
-                  case 'admin':
-                    label = 'Admin Management Portal';
-                    icon = Icons.admin_panel_settings_rounded;
-                    break;
-                  case 'committee':
-                    label = 'Committee Member Portal';
-                    icon = Icons.groups_rounded;
-                    break;
-                  case 'household':
-                  default:
-                    label = 'My Household Portal';
-                    icon = Icons.home_rounded;
-                    break;
-                }
-                return ListTile(
-                  leading: Icon(icon, color: _green),
-                  title: Text(
-                    label,
-                    style: const TextStyle(fontWeight: FontWeight.w600),
+          insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 380),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 20, 20, 18),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFE8F5E9),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: const Icon(
+                          Icons.dashboard_customize_rounded,
+                          color: _green,
+                          size: 20,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      const Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Switch Portal',
+                              style: TextStyle(
+                                fontSize: 17,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFF111827),
+                              ),
+                            ),
+                            SizedBox(height: 2),
+                            Text(
+                              'Select which portal to open',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: Color(0xFF6B7280),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: () => Navigator.of(ctx).pop(),
+                        icon: const Icon(
+                          Icons.close_rounded,
+                          size: 20,
+                          color: Color(0xFF9CA3AF),
+                        ),
+                        splashRadius: 20,
+                        tooltip: 'Close',
+                      ),
+                    ],
                   ),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  onTap: () async {
-                    await app_session.Session.instance.setActiveModule(mod);
-                    if (ctx.mounted) Navigator.of(ctx).pop();
-                    if (!mounted) return;
-                    // ignore: use_build_context_synchronously
-                    Navigator.of(context).pushAndRemoveUntil(
-                      MaterialPageRoute(builder: (_) => const AppSessionGate()),
-                      (_) => false,
+                  const SizedBox(height: 16),
+                  ...modules.map((mod) {
+                    String label;
+                    String subtitle;
+                    IconData icon;
+                    Color accent;
+                    switch (mod) {
+                      case 'admin':
+                        label = 'Admin Management Portal';
+                        subtitle = 'Administration & oversight';
+                        icon = Icons.admin_panel_settings_rounded;
+                        accent = const Color(0xFF1B5E20);
+                        break;
+                      case 'committee':
+                        label = 'Committee Member Portal';
+                        subtitle = 'Review & verify records';
+                        icon = Icons.groups_rounded;
+                        accent = _green;
+                        break;
+                      case 'household':
+                      default:
+                        label = 'My Household Portal';
+                        subtitle = 'Family & house details';
+                        icon = Icons.home_rounded;
+                        accent = const Color(0xFF0F766E);
+                        break;
+                    }
+                    final isCurrent = activeModule == mod;
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: Material(
+                        color: isCurrent
+                            ? accent.withValues(alpha: 0.06)
+                            : const Color(0xFFF9FAFB),
+                        borderRadius: BorderRadius.circular(16),
+                        clipBehavior: Clip.antiAlias,
+                        child: InkWell(
+                          onTap: () async {
+                            await app_session.Session.instance
+                                .setActiveModule(mod);
+                            if (ctx.mounted) Navigator.of(ctx).pop();
+                            if (!mounted) return;
+                            // ignore: use_build_context_synchronously
+                            Navigator.of(context).pushAndRemoveUntil(
+                              MaterialPageRoute(
+                                builder: (_) => const AppSessionGate(),
+                              ),
+                              (_) => false,
+                            );
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 12,
+                            ),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(
+                                color: isCurrent
+                                    ? accent.withValues(alpha: 0.45)
+                                    : const Color(0xFFE5E7EB),
+                                width: isCurrent ? 1.4 : 1,
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                Container(
+                                  width: 40,
+                                  height: 40,
+                                  decoration: BoxDecoration(
+                                    color: accent.withValues(alpha: 0.12),
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Icon(icon, color: accent, size: 20),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        label,
+                                        style: const TextStyle(
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w600,
+                                          color: Color(0xFF111827),
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        subtitle,
+                                        style: const TextStyle(
+                                          fontSize: 12,
+                                          color: Color(0xFF6B7280),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                if (isCurrent)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 3,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: accent.withValues(alpha: 0.14),
+                                      borderRadius: BorderRadius.circular(20),
+                                    ),
+                                    child: Text(
+                                      'Active',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                        color: accent,
+                                      ),
+                                    ),
+                                  )
+                                else
+                                  Icon(
+                                    Icons.arrow_forward_ios_rounded,
+                                    size: 14,
+                                    color: Colors.grey[400],
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
                     );
-                  },
-                );
-              }),
-            ],
+                  }),
+                ],
+              ),
+            ),
           ),
         );
       },
@@ -218,25 +363,32 @@ class _HomePageState extends State<HomePage> {
     }
 
     return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.all(14),
+      margin: const EdgeInsets.only(bottom: 16),
+      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: const Color(0xFFF0FDF4),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0xFFBBF7D0), width: 1.2),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: const Color(0xFFBBF7D0), width: 1),
       ),
-      child: const Row(
+      child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(Icons.info_outline_rounded, color: _green, size: 20),
-          SizedBox(width: 10),
-          Expanded(
+          Container(
+            padding: const EdgeInsets.all(6),
+            decoration: const BoxDecoration(
+              shape: BoxShape.circle,
+              color: Color(0xFFDCFCE7),
+            ),
+            child: const Icon(Icons.lightbulb_outline_rounded, color: _green, size: 16),
+          ),
+          const SizedBox(width: 12),
+          const Expanded(
             child: Text(
               'Complete your household and family details whenever you are ready.',
               style: TextStyle(
                 fontSize: 13,
                 color: Color(0xFF1B5E20),
-                height: 1.35,
+                height: 1.4,
               ),
             ),
           ),
@@ -250,21 +402,25 @@ class _HomePageState extends State<HomePage> {
   Widget _infoRow(String label, String? value) {
     if (value == null || value.isEmpty) return const SizedBox.shrink();
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 10),
+      padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 2),
       child: Row(
         children: [
           SizedBox(
             width: 140,
             child: Text(
               label,
-              style: const TextStyle(fontSize: 13, color: Color(0xFF6B7280)),
+              style: const TextStyle(
+                fontSize: 13,
+                color: Color(0xFF9CA3AF),
+                fontWeight: FontWeight.w500,
+              ),
             ),
           ),
           Expanded(
             child: Text(
               value,
               style: const TextStyle(
-                fontSize: 13,
+                fontSize: 14,
                 fontWeight: FontWeight.w600,
                 color: Color(0xFF111827),
               ),
@@ -294,15 +450,15 @@ class _HomePageState extends State<HomePage> {
     }
 
     return Container(
-      margin: const EdgeInsets.only(bottom: 12),
+      margin: const EdgeInsets.only(bottom: 16),
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(20),
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.04),
-            blurRadius: 8,
-            offset: const Offset(0, 2),
+            blurRadius: 16,
+            offset: const Offset(0, 4),
           ),
         ],
       ),
@@ -310,25 +466,47 @@ class _HomePageState extends State<HomePage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
-            child: Text(
-              title,
-              style: const TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
-                color: Color(0xFF9CA3AF),
-                letterSpacing: 1.0,
-              ),
+            padding: const EdgeInsets.fromLTRB(18, 16, 18, 4),
+            child: Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(5),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFE8F5E9),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Icon(
+                    title == 'BASIC INFORMATION'
+                        ? Icons.info_outline_rounded
+                        : Icons.home_outlined,
+                    color: _green,
+                    size: 14,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: _green,
+                    letterSpacing: 1.0,
+                  ),
+                ),
+              ],
             ),
           ),
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 18),
+            child: Divider(height: 16, color: Color(0xFFF3F4F6)),
+          ),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
+            padding: const EdgeInsets.fromLTRB(18, 0, 18, 6),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: rowsWithDividers,
             ),
           ),
-          const SizedBox(height: 4),
         ],
       ),
     );
@@ -342,16 +520,16 @@ class _HomePageState extends State<HomePage> {
     final totalMembers = _memberCount?.toString();
 
     return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.all(18),
+      margin: const EdgeInsets.only(bottom: 16),
+      padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(22),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.05),
-            blurRadius: 10,
-            offset: const Offset(0, 3),
+            color: Colors.black.withValues(alpha: 0.06),
+            blurRadius: 20,
+            offset: const Offset(0, 6),
           ),
         ],
       ),
@@ -359,15 +537,15 @@ class _HomePageState extends State<HomePage> {
         children: [
           // Avatar circle
           Container(
-            width: 48,
-            height: 48,
+            width: 52,
+            height: 52,
             decoration: BoxDecoration(
-              shape: BoxShape.circle,
+              borderRadius: BorderRadius.circular(16),
               color: const Color(0xFFE8F5E9),
             ),
-            child: const Icon(Icons.person_rounded, color: _green, size: 26),
+            child: const Icon(Icons.person_rounded, color: _green, size: 28),
           ),
-          const SizedBox(width: 14),
+          const SizedBox(width: 16),
           // Name & house
           Expanded(
             child: Column(
@@ -376,41 +554,50 @@ class _HomePageState extends State<HomePage> {
                 Text(
                   headName,
                   style: const TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w700,
                     color: Color(0xFF111827),
                   ),
                 ),
-                const SizedBox(height: 2),
+                const SizedBox(height: 3),
                 Text(
                   'House #${widget.houseNumber}',
                   style: const TextStyle(
                     fontSize: 12,
                     color: Color(0xFF9CA3AF),
+                    fontWeight: FontWeight.w500,
                   ),
                 ),
               ],
             ),
           ),
-          // Members count (Status chip removed)
+          // Members count
           if (totalMembers != null && totalMembers.isNotEmpty)
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(
-                  Icons.group_rounded,
-                  size: 14,
-                  color: Color(0xFF9CA3AF),
-                ),
-                const SizedBox(width: 4),
-                Text(
-                  '$totalMembers members',
-                  style: const TextStyle(
-                    fontSize: 12,
-                    color: Color(0xFF9CA3AF),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF0FDF4),
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.group_rounded,
+                    size: 14,
+                    color: _green,
                   ),
-                ),
-              ],
+                  const SizedBox(width: 5),
+                  Text(
+                    '$totalMembers members',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: _green,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
             ),
         ],
       ),
@@ -422,8 +609,15 @@ class _HomePageState extends State<HomePage> {
     return Scaffold(
       backgroundColor: const Color(0xFFF9FAFB),
       appBar: AppBar(
+        toolbarHeight: 68,
         backgroundColor: _green,
         elevation: 0,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.only(
+            bottomLeft: Radius.circular(18),
+            bottomRight: Radius.circular(18),
+          ),
+        ),
         title: const Row(
           children: [
             Icon(Icons.mosque_rounded, color: Colors.white, size: 20),
@@ -510,20 +704,20 @@ class _HomePageState extends State<HomePage> {
         _guidanceBanner(),
         const SizedBox(height: 30),
         Container(
-          width: 88,
-          height: 88,
+          width: 96,
+          height: 96,
           decoration: BoxDecoration(
-            shape: BoxShape.circle,
+            borderRadius: BorderRadius.circular(28),
             color: const Color(0xFFE8F5E9),
           ),
-          child: const Icon(Icons.home_work_outlined, size: 42, color: _green),
+          child: const Icon(Icons.home_work_outlined, size: 44, color: _green),
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: 24),
         const Text(
           'No House Details Yet',
           style: TextStyle(
-            fontSize: 17,
-            fontWeight: FontWeight.bold,
+            fontSize: 18,
+            fontWeight: FontWeight.w700,
             color: Color(0xFF111827),
           ),
         ),
@@ -536,14 +730,14 @@ class _HomePageState extends State<HomePage> {
         const SizedBox(height: 32),
         SizedBox(
           width: double.infinity,
-          height: 50,
+          height: 54,
           child: ElevatedButton(
             style: ElevatedButton.styleFrom(
               backgroundColor: _green,
               foregroundColor: Colors.white,
               elevation: 0,
               shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(30),
               ),
             ),
             onPressed: () async {
@@ -678,7 +872,7 @@ class _HomePageState extends State<HomePage> {
   }) {
     return SizedBox(
       width: double.infinity,
-      height: 50,
+      height: 54,
       child: OutlinedButton(
         onPressed: onPressed,
         style: OutlinedButton.styleFrom(
@@ -686,7 +880,7 @@ class _HomePageState extends State<HomePage> {
           foregroundColor: fg,
           side: BorderSide(color: border, width: 1.5),
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(30),
           ),
           elevation: 0,
         ),

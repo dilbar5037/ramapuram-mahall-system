@@ -178,37 +178,76 @@ class _MembersListPageState extends State<MembersListPage> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Row(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        titlePadding: const EdgeInsets.fromLTRB(22, 22, 22, 8),
+        contentPadding: const EdgeInsets.fromLTRB(22, 6, 22, 18),
+        actionsPadding: const EdgeInsets.fromLTRB(22, 0, 22, 18),
+        title: Row(
           children: [
-            Icon(Icons.check_circle_outline_rounded, color: _green, size: 24),
-            SizedBox(width: 8),
-            Text('Submit Household Details?'),
+            Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                color: const Color(0xFFE8F5E9),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: const Icon(
+                Icons.check_circle_outline_rounded,
+                color: _green,
+                size: 21,
+              ),
+            ),
+            const SizedBox(width: 12),
+            const Expanded(
+              child: Text(
+                'Submit Household Details?',
+                style: TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFF111827),
+                ),
+              ),
+            ),
           ],
         ),
         content: const Text(
           'Have you added all the members of your household? Once submitted, your information will be sent to the Mahall Committee.\n\n'
           'Are you ready to submit?',
+          style: TextStyle(
+            fontSize: 13.5,
+            color: Color(0xFF4B5563),
+            height: 1.45,
+          ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text(
-              'Cancel',
-              style: TextStyle(color: Color(0xFF6B7280)),
+            style: TextButton.styleFrom(
+              foregroundColor: const Color(0xFF6B7280),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(30),
+              ),
             ),
+            child: const Text('Cancel'),
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
               backgroundColor: _green,
               foregroundColor: Colors.white,
               elevation: 0,
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 11),
               shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(30),
               ),
             ),
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Submit Now'),
+            child: const Text(
+              'Submit Now',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
           ),
         ],
       ),
@@ -315,18 +354,34 @@ class _MembersListPageState extends State<MembersListPage> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Row(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        title: Row(
           children: [
-            Icon(
-              Icons.warning_amber_rounded,
-              color: Color(0xFFD32F2F),
-              size: 22,
+            Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                color: const Color(0xFFFEF2F2),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: const Icon(
+                Icons.warning_amber_rounded,
+                color: Color(0xFFD32F2F),
+                size: 20,
+              ),
             ),
-            SizedBox(width: 8),
-            Text(
-              'Delete Member',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            const SizedBox(width: 12),
+            const Expanded(
+              child: Text(
+                'Delete Member',
+                style: TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFF111827),
+                ),
+              ),
             ),
           ],
         ),
@@ -337,10 +392,13 @@ class _MembersListPageState extends State<MembersListPage> {
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text(
-              'Cancel',
-              style: TextStyle(color: Color(0xFF6B7280)),
+            style: TextButton.styleFrom(
+              foregroundColor: const Color(0xFF6B7280),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(30),
+              ),
             ),
+            child: const Text('Cancel'),
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
@@ -348,7 +406,7 @@ class _MembersListPageState extends State<MembersListPage> {
               foregroundColor: Colors.white,
               elevation: 0,
               shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.circular(30),
               ),
             ),
             onPressed: () => Navigator.of(ctx).pop(true),
@@ -431,8 +489,15 @@ class _MembersListPageState extends State<MembersListPage> {
     return Scaffold(
       backgroundColor: const Color(0xFFF9FAFB),
       appBar: AppBar(
+        toolbarHeight: 68,
         backgroundColor: _green,
         elevation: 0,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.only(
+            bottomLeft: Radius.circular(18),
+            bottomRight: Radius.circular(18),
+          ),
+        ),
         leading: IconButton(
           icon: const Icon(Icons.arrow_back_rounded, color: Colors.white),
           onPressed: () => Navigator.of(context).pop(),
@@ -497,7 +562,7 @@ class _MembersListPageState extends State<MembersListPage> {
             if (_canSubmit) ...[
               SizedBox(
                 width: double.infinity,
-                height: 48,
+                height: 52,
                 child: Tooltip(
                   message: 'Finish & Submit',
                   child: ElevatedButton.icon(
@@ -506,7 +571,7 @@ class _MembersListPageState extends State<MembersListPage> {
                       foregroundColor: Colors.white,
                       elevation: 0,
                       shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
+                        borderRadius: BorderRadius.circular(30),
                       ),
                     ),
                     onPressed: _submitting ? null : _submitHousehold,
@@ -538,12 +603,12 @@ class _MembersListPageState extends State<MembersListPage> {
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.symmetric(
-                  vertical: 10,
+                  vertical: 12,
                   horizontal: 14,
                 ),
                 decoration: BoxDecoration(
                   color: const Color(0xFFFFFBEB),
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: BorderRadius.circular(16),
                   border: Border.all(
                     color: const Color(0xFFFDE68A),
                     width: 1.2,
@@ -579,10 +644,10 @@ class _MembersListPageState extends State<MembersListPage> {
                   horizontal: 14,
                 ),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFE8F5E9),
-                  borderRadius: BorderRadius.circular(10),
+                  color: const Color(0xFFF0FDF4),
+                  borderRadius: BorderRadius.circular(16),
                   border: Border.all(
-                    color: const Color(0xFFA5D6A7),
+                    color: const Color(0xFFBBF7D0),
                     width: 1.2,
                   ),
                 ),
@@ -611,40 +676,38 @@ class _MembersListPageState extends State<MembersListPage> {
               ),
               const SizedBox(height: 10),
             ],
-            Align(
-              alignment: Alignment.centerRight,
-              child: SizedBox(
-                height: 46,
-                child: Tooltip(
-                  message: 'Add Member',
-                  child: OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: _green,
-                      side: const BorderSide(color: _green, width: 1.5),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 18,
-                        vertical: 10,
-                      ),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
+            SizedBox(
+              width: double.infinity,
+              height: 50,
+              child: Tooltip(
+                message: 'Add Member',
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: _green,
+                    backgroundColor: const Color(0xFFF0FDF4),
+                    side: const BorderSide(color: _green, width: 1.5),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 20,
+                      vertical: 12,
                     ),
-                    onPressed: () async {
-                      final added = await Navigator.of(context).push<bool>(
-                        MaterialPageRoute(
-                          builder: (_) =>
-                              MemberFormPage(houseId: widget.houseId),
-                        ),
-                      );
-                      if (added == true) _loadAll();
-                    },
-                    icon: const Icon(Icons.person_add_rounded, size: 18),
-                    label: const Text(
-                      'Add Member',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(30),
+                    ),
+                  ),
+                  onPressed: () async {
+                    final added = await Navigator.of(context).push<bool>(
+                      MaterialPageRoute(
+                        builder: (_) => MemberFormPage(houseId: widget.houseId),
                       ),
+                    );
+                    if (added == true) _loadAll();
+                  },
+                  icon: const Icon(Icons.person_add_rounded, size: 18),
+                  label: const Text(
+                    'Add Member',
+                    style: TextStyle(
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
                 ),
@@ -666,15 +729,15 @@ class _MembersListPageState extends State<MembersListPage> {
         mainAxisSize: MainAxisSize.min,
         children: [
           Container(
-            width: 88,
-            height: 88,
-            decoration: const BoxDecoration(
-              shape: BoxShape.circle,
-              color: Color(0xFFE8F5E9),
+            width: 96,
+            height: 96,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(28),
+              color: const Color(0xFFE8F5E9),
             ),
             child: const Icon(Icons.group_outlined, size: 44, color: _green),
           ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 22),
           const Text(
             'No Members Added',
             style: TextStyle(
@@ -691,14 +754,15 @@ class _MembersListPageState extends State<MembersListPage> {
           ),
           const SizedBox(height: 28),
           SizedBox(
-            height: 48,
+            height: 52,
             child: ElevatedButton.icon(
               style: ElevatedButton.styleFrom(
                 backgroundColor: _green,
                 foregroundColor: Colors.white,
                 elevation: 0,
+                padding: const EdgeInsets.symmetric(horizontal: 24),
                 shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(30),
                 ),
               ),
               onPressed: () async {
@@ -762,29 +826,31 @@ class _MembersListPageState extends State<MembersListPage> {
           return Container(
             decoration: BoxDecoration(
               color: Colors.white,
-              borderRadius: BorderRadius.circular(14),
-              border: isComplete
-                  ? null
-                  : Border.all(color: const Color(0xFFFDE68A)),
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(
+                color: isComplete
+                    ? const Color(0xFFE5E7EB)
+                    : const Color(0xFFFDE68A),
+              ),
               boxShadow: const [
                 BoxShadow(
                   color: Color(0x0A000000),
-                  blurRadius: 8,
-                  offset: Offset(0, 2),
+                  blurRadius: 14,
+                  offset: Offset(0, 3),
                 ),
               ],
             ),
             child: Padding(
-              padding: const EdgeInsets.all(14),
+              padding: const EdgeInsets.all(16),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
                   // Avatar
                   Container(
-                    width: 44,
-                    height: 44,
+                    width: 46,
+                    height: 46,
                     decoration: BoxDecoration(
-                      shape: BoxShape.circle,
+                      borderRadius: BorderRadius.circular(14),
                       color: !isComplete
                           ? const Color(0xFFFEF3C7)
                           : (isFemale
@@ -815,7 +881,7 @@ class _MembersListPageState extends State<MembersListPage> {
                               displayName,
                               style: const TextStyle(
                                 fontSize: 15,
-                                fontWeight: FontWeight.bold,
+                                fontWeight: FontWeight.w700,
                                 color: Color(0xFF111827),
                               ),
                             ),
@@ -827,7 +893,7 @@ class _MembersListPageState extends State<MembersListPage> {
                                 ),
                                 decoration: BoxDecoration(
                                   color: const Color(0xFFFEF3C7),
-                                  borderRadius: BorderRadius.circular(6),
+                                  borderRadius: BorderRadius.circular(20),
                                   border: Border.all(
                                     color: const Color(0xFFF59E0B),
                                   ),
@@ -862,17 +928,17 @@ class _MembersListPageState extends State<MembersListPage> {
                             children: tags.map((t) {
                               return Container(
                                 padding: const EdgeInsets.symmetric(
-                                  horizontal: 7,
-                                  vertical: 2,
+                                  horizontal: 9,
+                                  vertical: 3,
                                 ),
                                 decoration: BoxDecoration(
                                   color: const Color(0xFFF3F4F6),
-                                  borderRadius: BorderRadius.circular(6),
+                                  borderRadius: BorderRadius.circular(20),
                                 ),
                                 child: Text(
                                   t,
                                   style: const TextStyle(
-                                    fontSize: 11,
+                                    fontSize: 11.5,
                                     fontWeight: FontWeight.w500,
                                     color: Color(0xFF4B5563),
                                   ),
@@ -886,29 +952,42 @@ class _MembersListPageState extends State<MembersListPage> {
                   ),
 
                   // Action Buttons
-                  IconButton(
-                    icon: const Icon(Icons.edit_outlined, size: 20),
-                    color: _green,
-                    tooltip: 'Edit Member',
-                    splashRadius: 20,
-                    onPressed: () async {
-                      final updated = await Navigator.of(context).push<bool>(
-                        MaterialPageRoute(
-                          builder: (_) => MemberFormPage(
-                            houseId: widget.houseId,
-                            existingMember: m,
+                  Container(
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF0FDF4),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: IconButton(
+                      icon: const Icon(Icons.edit_outlined, size: 19),
+                      color: _green,
+                      tooltip: 'Edit Member',
+                      splashRadius: 20,
+                      onPressed: () async {
+                        final updated = await Navigator.of(context).push<bool>(
+                          MaterialPageRoute(
+                            builder: (_) => MemberFormPage(
+                              houseId: widget.houseId,
+                              existingMember: m,
+                            ),
                           ),
-                        ),
-                      );
-                      if (updated == true) _fetchMembers();
-                    },
+                        );
+                        if (updated == true) _fetchMembers();
+                      },
+                    ),
                   ),
-                  IconButton(
-                    icon: const Icon(Icons.delete_outline_rounded, size: 20),
-                    color: const Color(0xFFEF4444),
-                    tooltip: 'Delete Member',
-                    splashRadius: 20,
-                    onPressed: () => _deleteMember(m),
+                  const SizedBox(width: 6),
+                  Container(
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFEF2F2),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: IconButton(
+                      icon: const Icon(Icons.delete_outline_rounded, size: 19),
+                      color: const Color(0xFFEF4444),
+                      tooltip: 'Delete Member',
+                      splashRadius: 20,
+                      onPressed: () => _deleteMember(m),
+                    ),
                   ),
                 ],
               ),

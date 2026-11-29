@@ -1010,7 +1010,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
           context: context,
           builder: (ctx) => AlertDialog(
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.circular(20),
             ),
             title: Text(dialogTitle),
             content: Text(dialogBody),
@@ -1100,11 +1100,11 @@ class _MemberFormPageState extends State<MemberFormPage> {
 
     return Container(
       key: const ValueKey('member_form_autosave_status'),
-      margin: const EdgeInsets.only(bottom: 16),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      margin: const EdgeInsets.only(bottom: 20),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       decoration: BoxDecoration(
         color: bgColor,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(16),
         border: Border.all(color: borderColor),
       ),
       child: Row(
@@ -1181,34 +1181,62 @@ class _MemberFormPageState extends State<MemberFormPage> {
   }
 
   Widget _sectionCard({required String title, required List<Widget> children}) {
+    IconData sectionIcon;
+    switch (title) {
+      case 'BASIC DETAILS':
+        sectionIcon = Icons.person_outline_rounded;
+        break;
+      case 'PERSONAL & EDUCATION':
+        sectionIcon = Icons.school_outlined;
+        break;
+      case 'REMARKS':
+        sectionIcon = Icons.notes_rounded;
+        break;
+      default:
+        sectionIcon = Icons.info_outline_rounded;
+    }
+
     return Container(
-      margin: const EdgeInsets.only(bottom: 16),
+      margin: const EdgeInsets.only(bottom: 20),
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(20),
         boxShadow: const [
           BoxShadow(
             color: Color(0x0A000000),
-            blurRadius: 8,
-            offset: Offset(0, 2),
+            blurRadius: 16,
+            offset: Offset(0, 4),
           ),
         ],
       ),
       child: Padding(
-        padding: const EdgeInsets.all(18),
+        padding: const EdgeInsets.all(20),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              title,
-              style: const TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
-                color: Color(0xFF9CA3AF),
-                letterSpacing: 1.0,
-              ),
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(5),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFE8F5E9),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Icon(sectionIcon, color: _green, size: 14),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: _green,
+                    letterSpacing: 1.0,
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(height: 16),
+            const Divider(height: 24, color: Color(0xFFF3F4F6)),
             ...children,
           ],
         ),
@@ -1259,7 +1287,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
     String? Function(String?)? validator,
   }) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 16),
+      padding: const EdgeInsets.only(bottom: 18),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1285,7 +1313,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
             decoration: InputDecoration(
               hintText: hint,
               hintStyle: const TextStyle(
-                color: Color(0xFF9CA3AF),
+                color: Color(0xFFBBBBBB),
                 fontSize: 13,
               ),
               helperText: helperText,
@@ -1300,24 +1328,28 @@ class _MemberFormPageState extends State<MemberFormPage> {
                   ? const Color(0xFFF3F4F6)
                   : const Color(0xFFF9FAFB),
               contentPadding: const EdgeInsets.symmetric(
-                horizontal: 14,
-                vertical: 14,
+                horizontal: 16,
+                vertical: 16,
               ),
               border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(14),
                 borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
               ),
               enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(14),
                 borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
               ),
               focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(14),
                 borderSide: const BorderSide(color: _green, width: 1.8),
               ),
               errorBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(14),
                 borderSide: const BorderSide(color: Color(0xFFEF4444)),
+              ),
+              focusedErrorBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+                borderSide: const BorderSide(color: Color(0xFFEF4444), width: 1.8),
               ),
             ),
             validator:
@@ -1343,7 +1375,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
     bool required = false,
   }) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 16),
+      padding: const EdgeInsets.only(bottom: 18),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1353,12 +1385,19 @@ class _MemberFormPageState extends State<MemberFormPage> {
             value: value,
             isExpanded: true,
             style: const TextStyle(fontSize: 14, color: Color(0xFF111827)),
+            dropdownColor: Colors.white,
+            borderRadius: BorderRadius.circular(16),
+            menuMaxHeight: 320,
+            icon: const Icon(
+              Icons.keyboard_arrow_down_rounded,
+              color: Color(0xFF9CA3AF),
+            ),
             hint: hint != null
                 ? Text(
                     hint,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                      color: Color(0xFF9CA3AF),
+                      color: Color(0xFFBBBBBB),
                       fontSize: 13,
                     ),
                   )
@@ -1369,24 +1408,32 @@ class _MemberFormPageState extends State<MemberFormPage> {
               filled: true,
               fillColor: const Color(0xFFF9FAFB),
               contentPadding: const EdgeInsets.symmetric(
-                horizontal: 14,
-                vertical: 14,
+                horizontal: 16,
+                vertical: 16,
               ),
               border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(14),
                 borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
               ),
               enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(14),
                 borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
               ),
               focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(14),
                 borderSide: const BorderSide(color: _green, width: 1.8),
               ),
             ),
             items: items
-                .map((e) => DropdownMenuItem(value: e, child: Text(e)))
+                .map(
+                  (e) => DropdownMenuItem(
+                    value: e,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Text(e),
+                    ),
+                  ),
+                )
                 .toList(),
             onChanged: onChanged,
             validator: required
@@ -1400,40 +1447,52 @@ class _MemberFormPageState extends State<MemberFormPage> {
 
   Widget _buildAdditionalInformationCard() {
     return Container(
-      margin: const EdgeInsets.only(bottom: 16),
+      margin: const EdgeInsets.only(bottom: 20),
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(20),
         boxShadow: const [
           BoxShadow(
             color: Color(0x0A000000),
-            blurRadius: 8,
-            offset: Offset(0, 2),
+            blurRadius: 16,
+            offset: Offset(0, 4),
           ),
         ],
       ),
       child: Padding(
-        padding: const EdgeInsets.all(18),
+        padding: const EdgeInsets.all(20),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Row(
+            Row(
               children: [
-                Icon(Icons.info_outline_rounded, size: 18, color: _green),
-                SizedBox(width: 8),
-                Expanded(
+                Container(
+                  padding: const EdgeInsets.all(5),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFE8F5E9),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: const Icon(
+                    Icons.info_outline_rounded,
+                    size: 14,
+                    color: _green,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                const Expanded(
                   child: Text(
-                    'Additional Information',
+                    'ADDITIONAL INFORMATION',
                     style: TextStyle(
-                      fontSize: 15,
+                      fontSize: 11,
                       fontWeight: FontWeight.w700,
-                      color: Color(0xFF1F2937),
+                      color: _green,
+                      letterSpacing: 1.0,
                     ),
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 14),
+            const Divider(height: 24, color: Color(0xFFF3F4F6)),
             TriStateBooleanField(
               fieldKey: 'additional_is_orphan_under_18',
               label: 'Orphan (under 18 years old)',
@@ -1503,8 +1562,15 @@ class _MemberFormPageState extends State<MemberFormPage> {
       child: Scaffold(
         backgroundColor: const Color(0xFFF9FAFB),
         appBar: AppBar(
+          toolbarHeight: 68,
           backgroundColor: _green,
           elevation: 0,
+          shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.only(
+              bottomLeft: Radius.circular(18),
+              bottomRight: Radius.circular(18),
+            ),
+          ),
           leading: IconButton(
             icon: const Icon(Icons.arrow_back_rounded, color: Colors.white),
             onPressed: _handleBackNavigation,

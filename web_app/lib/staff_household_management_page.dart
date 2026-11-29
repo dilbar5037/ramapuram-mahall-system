@@ -563,19 +563,29 @@ class _HouseholdListPageState extends State<_HouseholdListPage> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     final showExportLabel = MediaQuery.sizeOf(context).width >= 520;
 
     return Scaffold(
-      backgroundColor: const Color(0xFFF5F7F6),
+      backgroundColor: const Color(0xFFF9FAFB),
       appBar: AppBar(
-        title: const Text('Households & members'),
+        toolbarHeight: 68,
+        title: const Text(
+          'Households & members',
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+        ),
         backgroundColor: _green,
         foregroundColor: Colors.white,
+        elevation: 0,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.only(
+            bottomLeft: Radius.circular(18),
+            bottomRight: Radius.circular(18),
+          ),
+        ),
         leading: IconButton(
           tooltip: 'Back to dashboard',
           onPressed: widget.onBack,
-          icon: const Icon(Icons.arrow_back),
+          icon: const Icon(Icons.arrow_back_rounded),
         ),
         actions: [
           if (showExportLabel)
@@ -615,7 +625,7 @@ class _HouseholdListPageState extends State<_HouseholdListPage> {
           IconButton(
             tooltip: 'Refresh households',
             onPressed: _loading ? null : () => _loadHouseholds(reset: true),
-            icon: const Icon(Icons.refresh),
+            icon: const Icon(Icons.refresh_rounded),
           ),
           const SizedBox(width: 8),
         ],
@@ -626,54 +636,113 @@ class _HouseholdListPageState extends State<_HouseholdListPage> {
           child: Column(
             children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-                child: TextField(
-                  controller: _searchController,
-                  textInputAction: TextInputAction.search,
-                  onChanged: (_) {
-                    _searchDebounce?.cancel();
-                    _searchDebounce = Timer(
-                      const Duration(milliseconds: 350),
-                      () => _loadHouseholds(reset: true),
-                    );
-                  },
-                  onSubmitted: (_) {
-                    _searchDebounce?.cancel();
-                    _loadHouseholds(reset: true);
-                  },
-                  decoration: InputDecoration(
-                    hintText: 'Search by household number',
-                    prefixIcon: const Icon(Icons.search),
-                    suffixIcon: _searchController.text.isEmpty
-                        ? null
-                        : IconButton(
-                            tooltip: 'Clear search',
-                            onPressed: () {
-                              _searchController.clear();
-                              _loadHouseholds(reset: true);
-                            },
-                            icon: const Icon(Icons.clear),
-                          ),
-                    filled: true,
-                    fillColor: theme.colorScheme.surface,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      borderSide: BorderSide.none,
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 10),
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(16),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Color(0x0A000000),
+                        blurRadius: 12,
+                        offset: Offset(0, 3),
+                      ),
+                    ],
+                  ),
+                  child: TextField(
+                    controller: _searchController,
+                    textInputAction: TextInputAction.search,
+                    style: const TextStyle(fontSize: 14, color: Color(0xFF111827)),
+                    onChanged: (_) {
+                      _searchDebounce?.cancel();
+                      _searchDebounce = Timer(
+                        const Duration(milliseconds: 350),
+                        () => _loadHouseholds(reset: true),
+                      );
+                    },
+                    onSubmitted: (_) {
+                      _searchDebounce?.cancel();
+                      _loadHouseholds(reset: true);
+                    },
+                    decoration: InputDecoration(
+                      hintText: 'Search by household number',
+                      hintStyle: const TextStyle(
+                        color: Color(0xFF9CA3AF),
+                        fontSize: 13.5,
+                      ),
+                      prefixIcon: const Icon(
+                        Icons.search_rounded,
+                        color: _green,
+                        size: 20,
+                      ),
+                      suffixIcon: _searchController.text.isEmpty
+                          ? null
+                          : IconButton(
+                              tooltip: 'Clear search',
+                              onPressed: () {
+                                _searchController.clear();
+                                _loadHouseholds(reset: true);
+                              },
+                              icon: const Icon(
+                                Icons.clear_rounded,
+                                size: 18,
+                                color: Color(0xFF6B7280),
+                              ),
+                            ),
+                      filled: true,
+                      fillColor: Colors.white,
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 14,
+                      ),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(16),
+                        borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(16),
+                        borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(16),
+                        borderSide: const BorderSide(color: _green, width: 1.6),
+                      ),
                     ),
                   ),
                 ),
               ),
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 12),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
                 child: Row(
                   children: [
                     for (final (value, label) in _statusFilters)
                       Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 4),
                         child: FilterChip(
-                          label: Text(label),
+                          label: Text(
+                            label,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: _statusFilter == value
+                                  ? Colors.white
+                                  : const Color(0xFF4B5563),
+                            ),
+                          ),
                           selected: _statusFilter == value,
+                          selectedColor: _green,
+                          backgroundColor: Colors.white,
+                          checkmarkColor: Colors.white,
+                          showCheckmark: true,
+                          elevation: 0,
+                          pressElevation: 0,
+                          shape: const StadiumBorder(),
+                          side: BorderSide(
+                            color: _statusFilter == value
+                                ? _green
+                                : const Color(0xFFE5E7EB),
+                          ),
                           onSelected: (selected) {
                             if (!selected || _statusFilter == value) return;
                             setState(() => _statusFilter = value);
@@ -685,18 +754,22 @@ class _HouseholdListPageState extends State<_HouseholdListPage> {
                 ),
               ),
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                padding: const EdgeInsets.fromLTRB(18, 8, 18, 8),
                 child: Align(
                   alignment: Alignment.centerLeft,
                   child: Text(
                     'Showing ${_households.length} of $_total '
                     '${_statusFilter == 'all' ? 'households' : '$_statusFilter households'}',
-                    style: Theme.of(context).textTheme.bodySmall,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      color: Color(0xFF6B7280),
+                      fontWeight: FontWeight.w500,
+                    ),
                   ),
                 ),
               ),
               if (_loading && _households.isNotEmpty)
-                const LinearProgressIndicator(),
+                const LinearProgressIndicator(color: _green),
               if (_error != null && _households.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -781,32 +854,126 @@ class _HouseholdListPageState extends State<_HouseholdListPage> {
 
           final household = _households[index];
           final details = _map(household['details']);
+          final statusLabel = _householdStatusLabel(household);
+          final Color statusBg;
+          final Color statusFg;
+          if (statusLabel == 'Approved') {
+            statusBg = const Color(0xFFE8F5E9);
+            statusFg = _green;
+          } else if (statusLabel == 'Pending') {
+            statusBg = const Color(0xFFFEF3C7);
+            statusFg = const Color(0xFFB45309);
+          } else {
+            statusBg = const Color(0xFFF3F4F6);
+            statusFg = const Color(0xFF4B5563);
+          }
 
-          return Card(
-            clipBehavior: Clip.antiAlias,
-            child: ListTile(
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 18,
-                vertical: 8,
-              ),
-              leading: CircleAvatar(
-                backgroundColor: const Color(0xFFE8F5E9),
-                child: const Icon(Icons.home_outlined, color: _green),
-              ),
-              title: Text(
-                'Household ${_display(household['mahall_house_number'])}',
-                style: const TextStyle(fontWeight: FontWeight.w700),
-              ),
-              subtitle: Padding(
-                padding: const EdgeInsets.only(top: 5),
-                child: Text(
-                  '${_display(details['head_name'], fallback: 'House details not added')}'
-                  '  •  ${household['member_count'] ?? 0} members'
-                  '  •  ${_householdStatusLabel(household)}',
+          return Container(
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: const Color(0xFFE5E7EB)),
+              boxShadow: const [
+                BoxShadow(
+                  color: Color(0x0A000000),
+                  blurRadius: 14,
+                  offset: Offset(0, 3),
+                ),
+              ],
+            ),
+            child: Material(
+              color: Colors.transparent,
+              borderRadius: BorderRadius.circular(20),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                onTap: () => _openHousehold(household),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 14,
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 46,
+                        height: 46,
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFE8F5E9),
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: const Icon(
+                          Icons.home_rounded,
+                          color: _green,
+                          size: 22,
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    'Household ${_display(household['mahall_house_number'])}',
+                                    style: const TextStyle(
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w700,
+                                      color: Color(0xFF111827),
+                                    ),
+                                  ),
+                                ),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 9,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: statusBg,
+                                    borderRadius: BorderRadius.circular(20),
+                                  ),
+                                  child: Text(
+                                    statusLabel,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                      color: statusFg,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 5),
+                            Text(
+                              '${_display(details['head_name'], fallback: 'House details not added')}'
+                              '  •  ${household['member_count'] ?? 0} members',
+                              style: const TextStyle(
+                                fontSize: 13,
+                                color: Color(0xFF6B7280),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Container(
+                        width: 28,
+                        height: 28,
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF3F4F6),
+                          borderRadius: BorderRadius.circular(9),
+                        ),
+                        child: const Icon(
+                          Icons.chevron_right_rounded,
+                          color: Color(0xFF6B7280),
+                          size: 18,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => _openHousehold(household),
             ),
           );
         },
@@ -932,6 +1099,9 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         title: const Text('Approve household?'),
         content: Text(
           'Approve household ${_display(widget.household['mahall_house_number'])}? Its status will change to approved.',
@@ -942,6 +1112,13 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
             child: const Text('Cancel'),
           ),
           FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFF2E7D32),
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(30),
+              ),
+            ),
             onPressed: () => Navigator.pop(context, true),
             child: const Text('Approve'),
           ),
@@ -1022,6 +1199,9 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         title: const Text('Release household claim & remove data?'),
         content: Text(
           'Household ${_display(widget.household['mahall_house_number'])}, its household details, members, and approval records will be permanently removed. The official Mahall house record will be released back to unclaimed status.',
@@ -1035,6 +1215,9 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
             style: FilledButton.styleFrom(
               backgroundColor: Theme.of(context).colorScheme.error,
               foregroundColor: Theme.of(context).colorScheme.onError,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(30),
+              ),
             ),
             onPressed: () => Navigator.pop(context, true),
             child: const Text('Remove permanently'),
@@ -1106,12 +1289,26 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: const Color(0xFFF9FAFB),
       appBar: AppBar(
+        toolbarHeight: 68,
         title: Text(
           'Household ${_display(widget.household['mahall_house_number'])}',
+          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
         ),
         backgroundColor: const Color(0xFF2E7D32),
         foregroundColor: Colors.white,
+        elevation: 0,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.only(
+            bottomLeft: Radius.circular(18),
+            bottomRight: Radius.circular(18),
+          ),
+        ),
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back_rounded),
+          onPressed: () => Navigator.of(context).pop(),
+        ),
         actions: [
           IconButton(
             tooltip: 'Remove household permanently',
@@ -1120,14 +1317,17 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
                 ? const SizedBox(
                     width: 20,
                     height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2),
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
                   )
-                : const Icon(Icons.delete_outline),
+                : const Icon(Icons.delete_outline_rounded),
           ),
           IconButton(
             tooltip: 'Refresh details',
             onPressed: _removing || _approving || _loading ? null : _refresh,
-            icon: const Icon(Icons.refresh),
+            icon: const Icon(Icons.refresh_rounded),
           ),
           const SizedBox(width: 8),
         ],
@@ -1182,92 +1382,184 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
               padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
               children: [
                 if (isDraft || isPending)
-                  Card(
-                    color: isDraft
-                        ? const Color(0xFFE8F5E9)
-                        : Theme.of(context).colorScheme.primaryContainer,
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            isDraft
-                                ? 'This household is currently incomplete. It must be submitted for approval before it can be approved.'
-                                : 'This household is pending review.',
-                            style: const TextStyle(fontWeight: FontWeight.w500),
-                          ),
-                          const SizedBox(height: 12),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: [
-                              if (isDraft)
-                                FilledButton.icon(
-                                  onPressed:
-                                      _submitting || _approving || _removing
-                                      ? null
-                                      : _submitHousehold,
-                                  icon: _submitting
-                                      ? const SizedBox(
-                                          width: 18,
-                                          height: 18,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                          ),
-                                        )
-                                      : const Icon(Icons.send_outlined),
-                                  label: Text(
-                                    _submitting
-                                        ? 'Submitting'
-                                        : 'Submit for Approval',
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 16),
+                    padding: const EdgeInsets.all(18),
+                    decoration: BoxDecoration(
+                      color: isDraft
+                          ? const Color(0xFFF0FDF4)
+                          : const Color(0xFFFFFBEB),
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(
+                        color: isDraft
+                            ? const Color(0xFFBBF7D0)
+                            : const Color(0xFFFDE68A),
+                        width: 1.2,
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.all(7),
+                              decoration: BoxDecoration(
+                                color: isDraft
+                                    ? const Color(0xFFDCFCE7)
+                                    : const Color(0xFFFEF3C7),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Icon(
+                                isDraft
+                                    ? Icons.edit_note_rounded
+                                    : Icons.hourglass_top_rounded,
+                                size: 18,
+                                color: isDraft
+                                    ? const Color(0xFF2E7D32)
+                                    : const Color(0xFFB45309),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Padding(
+                                padding: const EdgeInsets.only(top: 4),
+                                child: Text(
+                                  isDraft
+                                      ? 'This household is currently incomplete. It must be submitted for approval before it can be approved.'
+                                      : 'This household is pending review.',
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: 13.5,
+                                    color: isDraft
+                                        ? const Color(0xFF1B5E20)
+                                        : const Color(0xFF92400E),
                                   ),
                                 ),
-                              if (isPending)
-                                FilledButton.icon(
-                                  onPressed: _approving || _removing
-                                      ? null
-                                      : _approveHousehold,
-                                  icon: _approving
-                                      ? const SizedBox(
-                                          width: 18,
-                                          height: 18,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                          ),
-                                        )
-                                      : const Icon(Icons.check_circle_outline),
-                                  label: Text(
-                                    _approving ? 'Approving' : 'Approve',
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 14),
+                        Wrap(
+                          spacing: 10,
+                          runSpacing: 10,
+                          children: [
+                            if (isDraft)
+                              FilledButton.icon(
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: const Color(0xFF2E7D32),
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 18,
+                                    vertical: 11,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(30),
                                   ),
                                 ),
-                              OutlinedButton.icon(
-                                style: OutlinedButton.styleFrom(
-                                  foregroundColor: Theme.of(
-                                    context,
-                                  ).colorScheme.error,
-                                  side: BorderSide(
-                                    color: Theme.of(context).colorScheme.error,
-                                  ),
-                                ),
-                                onPressed: _approving || _removing
+                                onPressed:
+                                    _submitting || _approving || _removing
                                     ? null
-                                    : _removeHousehold,
-                                icon: _removing
+                                    : _submitHousehold,
+                                icon: _submitting
                                     ? const SizedBox(
                                         width: 18,
                                         height: 18,
                                         child: CircularProgressIndicator(
                                           strokeWidth: 2,
+                                          color: Colors.white,
                                         ),
                                       )
-                                    : const Icon(Icons.delete_outline),
-                                label: Text(_removing ? 'Removing' : 'Remove'),
+                                    : const Icon(Icons.send_rounded, size: 17),
+                                label: Text(
+                                  _submitting
+                                      ? 'Submitting'
+                                      : 'Submit for Approval',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
                               ),
-                            ],
-                          ),
-                        ],
-                      ),
+                            if (isPending)
+                              FilledButton.icon(
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: const Color(0xFF2E7D32),
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 18,
+                                    vertical: 11,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(30),
+                                  ),
+                                ),
+                                onPressed: _approving || _removing
+                                    ? null
+                                    : _approveHousehold,
+                                icon: _approving
+                                    ? const SizedBox(
+                                        width: 18,
+                                        height: 18,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: Colors.white,
+                                        ),
+                                      )
+                                    : const Icon(
+                                        Icons.check_circle_outline_rounded,
+                                        size: 18,
+                                      ),
+                                label: Text(
+                                  _approving ? 'Approving' : 'Approve',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: const Color(0xFFDC2626),
+                                backgroundColor: Colors.white,
+                                side: const BorderSide(
+                                  color: Color(0xFFFCA5A5),
+                                  width: 1.3,
+                                ),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 18,
+                                  vertical: 11,
+                                ),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(30),
+                                ),
+                              ),
+                              onPressed: _approving || _removing
+                                  ? null
+                                  : _removeHousehold,
+                              icon: _removing
+                                  ? const SizedBox(
+                                      width: 18,
+                                      height: 18,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: Color(0xFFDC2626),
+                                      ),
+                                    )
+                                  : const Icon(
+                                      Icons.delete_outline_rounded,
+                                      size: 18,
+                                    ),
+                              label: Text(
+                                _removing ? 'Removing' : 'Remove',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                     ),
                   ),
                 _InfoCard(
@@ -1334,11 +1626,29 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 18),
-                Text(
-                  'Members (${members.length})',
-                  style: Theme.of(context).textTheme.titleLarge,
+                const SizedBox(height: 20),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 2),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.groups_rounded,
+                        size: 20,
+                        color: Color(0xFF2E7D32),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Members (${members.length})',
+                        style: const TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFF111827),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
+                const SizedBox(height: 12),
                 if (members.isEmpty)
                   const _InlineEmptyState(
                     icon: Icons.groups_outlined,
@@ -1347,22 +1657,103 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
                 else
                   ...members.map((member) {
                     final age = _resolveMemberAge(member);
-                    return Card(
-                      clipBehavior: Clip.antiAlias,
-                      child: ListTile(
-                        leading: const CircleAvatar(
-                          child: Icon(Icons.person_outline),
+                    final isFemale = member['gender'] == 'Female';
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(color: const Color(0xFFE5E7EB)),
+                        boxShadow: const [
+                          BoxShadow(
+                            color: Color(0x0A000000),
+                            blurRadius: 12,
+                            offset: Offset(0, 3),
+                          ),
+                        ],
+                      ),
+                      child: Material(
+                        color: Colors.transparent,
+                        borderRadius: BorderRadius.circular(18),
+                        clipBehavior: Clip.antiAlias,
+                        child: InkWell(
+                          onTap: () => _openMember(member),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 14,
+                            ),
+                            child: Row(
+                              children: [
+                                Container(
+                                  width: 44,
+                                  height: 44,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: isFemale
+                                        ? const Color(0xFFFCE7F3)
+                                        : const Color(0xFFE8F5E9),
+                                  ),
+                                  child: Icon(
+                                    isFemale
+                                        ? Icons.female_rounded
+                                        : member['gender'] == 'Male'
+                                        ? Icons.male_rounded
+                                        : Icons.person_outline_rounded,
+                                    color: isFemale
+                                        ? const Color(0xFFDB2777)
+                                        : const Color(0xFF2E7D32),
+                                    size: 22,
+                                  ),
+                                ),
+                                const SizedBox(width: 14),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        _display(member['full_name']),
+                                        style: const TextStyle(
+                                          fontSize: 15,
+                                          fontWeight: FontWeight.w700,
+                                          color: Color(0xFF111827),
+                                        ),
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        [
+                                          if (member['gender'] != null)
+                                            member['gender'],
+                                          if (age != null) '$age years',
+                                          if (member['relation'] != null)
+                                            member['relation'],
+                                        ].join(' • ').ifEmpty('Member details'),
+                                        style: const TextStyle(
+                                          fontSize: 12.5,
+                                          color: Color(0xFF6B7280),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                Container(
+                                  width: 28,
+                                  height: 28,
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFF3F4F6),
+                                    borderRadius: BorderRadius.circular(9),
+                                  ),
+                                  child: const Icon(
+                                    Icons.chevron_right_rounded,
+                                    color: Color(0xFF6B7280),
+                                    size: 18,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
                         ),
-                        title: Text(_display(member['full_name'])),
-                        subtitle: Text(
-                          [
-                            if (member['gender'] != null) member['gender'],
-                            if (age != null) '$age years',
-                            if (member['relation'] != null) member['relation'],
-                          ].join(' • ').ifEmpty('Member details'),
-                        ),
-                        trailing: const Icon(Icons.chevron_right),
-                        onTap: () => _openMember(member),
                       ),
                     );
                   }),
@@ -1478,11 +1869,26 @@ class _StaffMemberDetailPageState extends State<_StaffMemberDetailPage> {
         : (widget.resolvedAge ?? _resolveMemberAge(_member));
 
     return Scaffold(
-      backgroundColor: const Color(0xFFF5F7F6),
+      backgroundColor: const Color(0xFFF9FAFB),
       appBar: AppBar(
-        title: Text(_display(_member['full_name'], fallback: 'Member Details')),
+        toolbarHeight: 68,
+        title: Text(
+          _display(_member['full_name'], fallback: 'Member Details'),
+          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+        ),
         backgroundColor: _green,
         foregroundColor: Colors.white,
+        elevation: 0,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.only(
+            bottomLeft: Radius.circular(18),
+            bottomRight: Radius.circular(18),
+          ),
+        ),
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back_rounded),
+          onPressed: () => Navigator.of(context).pop(),
+        ),
         actions: [
           IconButton(
             tooltip: 'Refresh member',
@@ -1496,7 +1902,7 @@ class _StaffMemberDetailPageState extends State<_StaffMemberDetailPage> {
                       color: Colors.white,
                     ),
                   )
-                : const Icon(Icons.refresh),
+                : const Icon(Icons.refresh_rounded),
           ),
           const SizedBox(width: 8),
         ],
@@ -1588,14 +1994,37 @@ class _StaffMemberDetailPageState extends State<_StaffMemberDetailPage> {
                             const SizedBox(height: 4),
                           ],
                           if (allMarkedNo)
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 8),
-                              child: Text(
-                                'None of these (All marked No)',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w600,
-                                  color: _green,
+                            Container(
+                              margin: const EdgeInsets.only(bottom: 10),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 8,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFF0FDF4),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: const Color(0xFFBBF7D0),
                                 ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.check_circle_outline_rounded,
+                                    size: 16,
+                                    color: _green,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    'None of these (All marked No)',
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: _green,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
                           for (final spec in healthConditionSpecs)
@@ -1723,14 +2152,38 @@ class _InlineEmptyState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Card(
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: const Color(0xFFE5E7EB)),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x0A000000),
+            blurRadius: 14,
+            offset: Offset(0, 3),
+          ),
+        ],
+      ),
       child: Padding(
         padding: const EdgeInsets.all(24),
         child: Column(
           children: [
-            Icon(icon, size: 36, color: Theme.of(context).colorScheme.primary),
-            const SizedBox(height: 10),
-            Text(message, textAlign: TextAlign.center),
+            Container(
+              width: 52,
+              height: 52,
+              decoration: BoxDecoration(
+                color: const Color(0xFFE8F5E9),
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Icon(icon, size: 28, color: const Color(0xFF2E7D32)),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Color(0xFF6B7280), fontSize: 13.5),
+            ),
           ],
         ),
       ),
@@ -1748,22 +2201,74 @@ class _InfoCard extends StatelessWidget {
 
   const _InfoCard({required this.title, required this.children});
 
+  IconData _iconForTitle() {
+    final lower = title.toLowerCase();
+    if (lower.contains('household')) return Icons.home_outlined;
+    if (lower.contains('basic')) return Icons.person_outline_rounded;
+    if (lower.contains('personal')) return Icons.school_outlined;
+    if (lower.contains('health')) return Icons.medical_services_outlined;
+    if (lower.contains('additional')) return Icons.info_outline_rounded;
+    if (lower.contains('remarks')) return Icons.notes_rounded;
+    return Icons.info_outline_rounded;
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Card(
+    const green = Color(0xFF2E7D32);
+    final rowsWithDividers = <Widget>[];
+    for (int i = 0; i < children.length; i++) {
+      rowsWithDividers.add(children[i]);
+      if (i < children.length - 1) {
+        rowsWithDividers.add(
+          const Divider(height: 1, color: Color(0xFFF3F4F6)),
+        );
+      }
+    }
+
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: const Color(0xFFE5E7EB)),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x0A000000),
+            blurRadius: 16,
+            offset: Offset(0, 4),
+          ),
+        ],
+      ),
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.fromLTRB(18, 16, 18, 10),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              title,
-              style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.bold,
-              ),
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(6),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFE8F5E9),
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  child: Icon(_iconForTitle(), color: green, size: 15),
+                ),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Text(
+                    title.toUpperCase(),
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: green,
+                      letterSpacing: 0.9,
+                    ),
+                  ),
+                ),
+              ],
             ),
-            const Divider(height: 24),
-            ...children,
+            const Divider(height: 22, color: Color(0xFFF3F4F6)),
+            ...rowsWithDividers,
           ],
         ),
       ),
@@ -1780,7 +2285,7 @@ class _InfoRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
+      padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 2),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1788,8 +2293,9 @@ class _InfoRow extends StatelessWidget {
             width: 140,
             child: Text(
               label,
-              style: TextStyle(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              style: const TextStyle(
+                color: Color(0xFF9CA3AF),
+                fontSize: 13,
                 fontWeight: FontWeight.w500,
               ),
             ),
@@ -1798,7 +2304,11 @@ class _InfoRow extends StatelessWidget {
           Expanded(
             child: Text(
               value,
-              style: const TextStyle(fontWeight: FontWeight.w600),
+              style: const TextStyle(
+                fontWeight: FontWeight.w600,
+                fontSize: 13.5,
+                color: Color(0xFF111827),
+              ),
             ),
           ),
         ],

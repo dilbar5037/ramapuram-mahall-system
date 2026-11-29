@@ -32,11 +32,60 @@ class ModuleSelectionPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFFF3F6F4),
+      backgroundColor: const Color(0xFFF9FAFB),
+      appBar: AppBar(
+        toolbarHeight: 68,
+        backgroundColor: _primaryGreen,
+        elevation: 0,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.only(
+            bottomLeft: Radius.circular(18),
+            bottomRight: Radius.circular(18),
+          ),
+        ),
+        title: const Row(
+          children: [
+            Icon(Icons.mosque_rounded, color: Colors.white, size: 20),
+            SizedBox(width: 8),
+            Text(
+              'Ramapuram Mahall',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 16,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: Center(
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
+                ),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: const Text(
+                  'Select Workspace',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
       body: LayoutBuilder(
         builder: (context, constraints) {
           final isDesktop = constraints.maxWidth >= 720;
-          final headerHeight = isDesktop ? 210.0 : 196.0;
           final count = [
             'admin',
             'committee',
@@ -85,209 +134,106 @@ class ModuleSelectionPage extends StatelessWidget {
               ),
           ];
 
-          return Stack(
-            children: [
-              // ── Compact Branded Hero Header ──
-              Positioned(
-                top: 0,
-                left: 0,
-                right: 0,
-                height: headerHeight,
-                child: Container(
-                  decoration: const BoxDecoration(
-                    gradient: LinearGradient(
-                      colors: [_darkGreen, _primaryGreen, Color(0xFF388E3C)],
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                    ),
-                    borderRadius: BorderRadius.only(
-                      bottomLeft: Radius.circular(32),
-                      bottomRight: Radius.circular(32),
-                    ),
-                  ),
-                ),
+          return Center(
+            child: SingleChildScrollView(
+              padding: EdgeInsets.symmetric(
+                horizontal: isDesktop ? 28 : 16,
+                vertical: isDesktop ? 28 : 20,
               ),
-
-              // ── Main Scrollable Content ──
-              SafeArea(
-                child: Center(
-                  child: SingleChildScrollView(
-                    padding: EdgeInsets.symmetric(
-                      horizontal: isDesktop ? 28 : 16,
-                      vertical: isDesktop ? 24 : 18,
-                    ),
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(
-                        maxWidth: isMultiCardGrid ? 880 : 520,
-                      ),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: isMultiCardGrid ? 880 : 480,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    // ── Clean Page Header ──
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
                       child: Column(
-                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          // ── Header Hierarchy ──
-                          Container(
-                            width: 60,
-                            height: 60,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: Colors.white,
-                              boxShadow: [
-                                BoxShadow(
-                                  color: Colors.black.withValues(alpha: 0.14),
-                                  blurRadius: 16,
-                                  offset: const Offset(0, 6),
-                                ),
-                              ],
-                            ),
-                            child: const Icon(
-                              Icons.mosque_rounded,
-                              size: 30,
-                              color: _primaryGreen,
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          const Text(
-                            'Ramapuram Mahall',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              fontSize: 23,
-                              fontWeight: FontWeight.w800,
-                              color: Colors.white,
-                              letterSpacing: 0.3,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
                           Text(
-                            'Select Workspace',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w500,
-                              color: Colors.white.withValues(alpha: 0.92),
-                            ),
+                            'Choose your workspace',
+                            style: Theme.of(context).textTheme.titleLarge
+                                ?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                  color: const Color(0xFF111827),
+                                  fontSize: 20,
+                                ),
                           ),
-                          const SizedBox(height: 20),
-
-                          // ── Workspace Panel ──
-                          Container(
-                            width: double.infinity,
-                            padding: EdgeInsets.all(isDesktop ? 28 : 20),
-                            decoration: BoxDecoration(
-                              color: Colors.white,
-                              borderRadius: BorderRadius.circular(24),
-                              border: Border.all(
-                                color: const Color(0xFFE2E8F0),
-                              ),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: Colors.black.withValues(alpha: 0.06),
-                                  blurRadius: 24,
-                                  offset: const Offset(0, 10),
-                                ),
-                              ],
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                Text(
-                                  'Choose your workspace',
-                                  style: Theme.of(context).textTheme.titleMedium
-                                      ?.copyWith(
-                                        fontWeight: FontWeight.w700,
-                                        color: const Color(0xFF0F172A),
-                                      ),
-                                ),
-                                const SizedBox(height: 4),
-                                const Text(
-                                  'Your account is authorized for multiple portals. Select where you want to continue.',
-                                  style: TextStyle(
-                                    fontSize: 13.5,
-                                    color: Color(0xFF475569),
-                                    height: 1.45,
-                                  ),
-                                ),
-                                const SizedBox(height: 20),
-
-                                // ── Responsive Portal Cards ──
-                                if (isMultiCardGrid)
-                                  IntrinsicHeight(
-                                    child: Row(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.stretch,
-                                      children: [
-                                        for (
-                                          int i = 0;
-                                          i < portalCards.length;
-                                          i++
-                                        ) ...[
-                                          if (i > 0) const SizedBox(width: 16),
-                                          Expanded(child: portalCards[i]),
-                                        ],
-                                      ],
-                                    ),
-                                  )
-                                else
-                                  Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.stretch,
-                                    children: [
-                                      for (
-                                        int i = 0;
-                                        i < portalCards.length;
-                                        i++
-                                      ) ...[
-                                        if (i > 0) const SizedBox(height: 14),
-                                        portalCards[i],
-                                      ],
-                                    ],
-                                  ),
-
-                                const SizedBox(height: 20),
-                                const Divider(
-                                  height: 1,
-                                  color: Color(0xFFE2E8F0),
-                                ),
-                                const SizedBox(height: 16),
-
-                                // ── Secondary Sign Out Action ──
-                                Center(
-                                  child: OutlinedButton.icon(
-                                    onPressed: _handleSignOut,
-                                    style: OutlinedButton.styleFrom(
-                                      foregroundColor: const Color(0xFFB91C1C),
-                                      side: const BorderSide(
-                                        color: Color(0xFFFECACA),
-                                      ),
-                                      backgroundColor: const Color(0xFFFEF2F2),
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 18,
-                                        vertical: 11,
-                                      ),
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(12),
-                                      ),
-                                    ),
-                                    icon: const Icon(
-                                      Icons.logout_rounded,
-                                      size: 18,
-                                    ),
-                                    label: const Text(
-                                      'Sign Out',
-                                      style: TextStyle(
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ],
+                          const SizedBox(height: 6),
+                          const Text(
+                            'Your account is authorized for multiple portals. Select where you want to continue.',
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              color: Color(0xFF6B7280),
+                              height: 1.45,
                             ),
                           ),
                         ],
                       ),
                     ),
-                  ),
+                    const SizedBox(height: 20),
+
+                    // ── Responsive Portal Cards ──
+                    if (isMultiCardGrid)
+                      IntrinsicHeight(
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            for (int i = 0; i < portalCards.length; i++) ...[
+                              if (i > 0) const SizedBox(width: 16),
+                              Expanded(child: portalCards[i]),
+                            ],
+                          ],
+                        ),
+                      )
+                    else
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (int i = 0; i < portalCards.length; i++) ...[
+                            if (i > 0) const SizedBox(height: 14),
+                            portalCards[i],
+                          ],
+                        ],
+                      ),
+
+                    const SizedBox(height: 24),
+
+                    // ── Pill-shaped Sign Out Action ──
+                    SizedBox(
+                      height: 50,
+                      child: OutlinedButton.icon(
+                        onPressed: _handleSignOut,
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: const Color(0xFFDC2626),
+                          side: const BorderSide(
+                            color: Color(0xFFFECACA),
+                            width: 1.5,
+                          ),
+                          backgroundColor: const Color(0xFFFEF2F2),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(30),
+                          ),
+                          elevation: 0,
+                        ),
+                        icon: const Icon(Icons.logout_rounded, size: 18),
+                        label: const Text(
+                          'Sign Out',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
-            ],
+            ),
           );
         },
       ),
@@ -333,18 +279,18 @@ class _ModuleOptionCardState extends State<_ModuleOptionCard> {
   Widget build(BuildContext context) {
     final borderColor = _active
         ? widget.accentColor
-        : const Color(0xFFE2E8F0);
+        : const Color(0xFFE5E7EB);
     final backgroundColor = _pressed
         ? widget.surfaceTint
         : _active
-        ? Color.lerp(Colors.white, widget.surfaceTint, 0.72)!
-        : const Color(0xFFFAFAFA);
+        ? Color.lerp(Colors.white, widget.surfaceTint, 0.55)!
+        : Colors.white;
 
     return Semantics(
       button: true,
       label: '${widget.title}, ${widget.badge}',
       child: AnimatedScale(
-        scale: _pressed ? 0.99 : 1.0,
+        scale: _pressed ? 0.985 : 1.0,
         duration: const Duration(milliseconds: 120),
         curve: Curves.easeOut,
         child: AnimatedContainer(
@@ -352,24 +298,24 @@ class _ModuleOptionCardState extends State<_ModuleOptionCard> {
           curve: Curves.easeOut,
           decoration: BoxDecoration(
             color: backgroundColor,
-            borderRadius: BorderRadius.circular(18),
+            borderRadius: BorderRadius.circular(22),
             border: Border.all(
               color: borderColor,
-              width: _active ? 1.6 : 1.1,
+              width: _active ? 1.6 : 1.0,
             ),
             boxShadow: [
               BoxShadow(
-                color: widget.accentColor.withValues(
-                  alpha: _active ? 0.12 : 0.04,
-                ),
-                blurRadius: _active ? 18 : 8,
-                offset: Offset(0, _active ? 6 : 2),
+                color: _active
+                    ? widget.accentColor.withValues(alpha: 0.12)
+                    : Colors.black.withValues(alpha: 0.04),
+                blurRadius: _active ? 20 : 14,
+                offset: Offset(0, _active ? 6 : 4),
               ),
             ],
           ),
           child: Material(
             color: Colors.transparent,
-            borderRadius: BorderRadius.circular(18),
+            borderRadius: BorderRadius.circular(22),
             clipBehavior: Clip.antiAlias,
             child: InkWell(
               onTap: widget.onTap,
@@ -445,28 +391,41 @@ class _ModuleOptionCardState extends State<_ModuleOptionCard> {
                     ),
                     if (widget.stretchHeight) const Spacer(),
                     const SizedBox(height: 18),
-                    Row(
-                      children: [
-                        Text(
-                          widget.actionLabel,
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w700,
-                            color: widget.accentColor,
-                          ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 9,
+                      ),
+                      decoration: BoxDecoration(
+                        color: widget.accentColor.withValues(
+                          alpha: _active ? 0.14 : 0.08,
                         ),
-                        const SizedBox(width: 6),
-                        AnimatedPadding(
-                          duration: const Duration(milliseconds: 160),
-                          curve: Curves.easeOut,
-                          padding: EdgeInsets.only(left: _active ? 4 : 0),
-                          child: Icon(
-                            Icons.arrow_forward_rounded,
-                            size: 17,
-                            color: widget.accentColor,
+                        borderRadius: BorderRadius.circular(30),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            widget.actionLabel,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: widget.accentColor,
+                            ),
                           ),
-                        ),
-                      ],
+                          const SizedBox(width: 6),
+                          AnimatedPadding(
+                            duration: const Duration(milliseconds: 160),
+                            curve: Curves.easeOut,
+                            padding: EdgeInsets.only(left: _active ? 4 : 0),
+                            child: Icon(
+                              Icons.arrow_forward_rounded,
+                              size: 16,
+                              color: widget.accentColor,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ],
                 ),
