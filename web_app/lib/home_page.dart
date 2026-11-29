@@ -552,7 +552,6 @@ class _HomePageState extends State<HomePage> {
                   builder: (_) => HouseDetailsPage(
                     houseId: widget.houseId,
                     houseNumber: widget.houseNumber,
-                    autoNavigateToAddMemberOnFirstSave: true,
                   ),
                 ),
               );

@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'members_list_page.dart';
+
+enum _AutosaveFeedbackState { idle, pending, saving, saved, error, conflict }
 
 class HouseDetailsPage extends StatefulWidget {
   final String houseId;
@@ -9,11 +12,6 @@ class HouseDetailsPage extends StatefulWidget {
 
   /// Pass existing data to pre-fill the form in edit mode.
   final Map<String, dynamic>? existingData;
-
-  /// Whether to automatically navigate to [MembersListPage] upon the first
-  /// successful save of house details when no family members exist.
-  /// Defaults to false so staff or ordinary callers never trigger automatic redirects.
-  final bool autoNavigateToAddMemberOnFirstSave;
 
   /// Visible for testing: mock hook for database save.
   @visibleForTesting
@@ -23,16 +21,34 @@ class HouseDetailsPage extends StatefulWidget {
   })?
   testSaveHandler;
 
-  /// Visible for testing: mock hook to verify if household has members.
+  /// Visible for testing: version-aware save hook returning the persisted row
+  /// metadata (`id`, `row_version`, `mahall_ward_number`, `locality`), or `null`
+  /// on an update to simulate a `row_version` conflict.
   @visibleForTesting
-  static Future<bool> Function(String houseId)? testHasMembersHandler;
+  static Future<Map<String, dynamic>?> Function(
+    Map<String, dynamic> payload, {
+    required bool isEdit,
+    String? recordId,
+    int? expectedRowVersion,
+  })?
+  testVersionedSaveHandler;
+
+  /// Visible for testing: mock hook for loading the latest `house_details` row
+  /// (used for unique `house_id` insert recovery and conflict reload).
+  @visibleForTesting
+  static Future<Map<String, dynamic>?> Function(String houseId)?
+  testFetchLatestDetailsHandler;
+
+  /// Visible for testing: mock hook for loading initial parent house defaults.
+  @visibleForTesting
+  static Future<Map<String, dynamic>?> Function(String houseId)?
+  testLoadHouseDefaultsHandler;
 
   const HouseDetailsPage({
     super.key,
     required this.houseId,
     required this.houseNumber,
     this.existingData,
-    this.autoNavigateToAddMemberOnFirstSave = false,
   });
 
   @override
@@ -40,6 +56,26 @@ class HouseDetailsPage extends StatefulWidget {
 }
 
 class _HouseDetailsPageState extends State<HouseDetailsPage> {
+  static const Duration _autosaveDebounceDuration = Duration(milliseconds: 700);
+  static const String _detailsSelectColumns =
+      'id, house_id, mahall_house_number, head_name, father_name, '
+      'father_alive, house_name, mahall_ward_number, locality, '
+      'phone_number, whatsapp_number, ration_card_no, house_type, '
+      'ration_card_type, row_version, updated_at';
+  static const List<String> _mutableFieldKeys = [
+    'head_name',
+    'father_name',
+    'father_alive',
+    'house_name',
+    'mahall_ward_number',
+    'locality',
+    'phone_number',
+    'whatsapp_number',
+    'ration_card_no',
+    'house_type',
+    'ration_card_type',
+  ];
+
   final _formKey = GlobalKey<FormState>();
 
   // ── Controllers ────────────────────────────────────────────
@@ -59,8 +95,29 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
 
   static const _fatherAliveOptions = ['Yes', 'No'];
 
-  bool _submitting = false;
+  // ── Autosave & concurrency state ───────────────────────────
+  String? _recordId;
+  int? _rowVersion;
+  Map<String, dynamic> _lastSyncedValues = {};
+  final List<Map<String, dynamic>> _attemptedInsertSnapshots = [];
+  final Set<String> _userEditedFields = <String>{};
+
+  Timer? _debounceTimer;
+  Future<void>? _activeWriteFuture;
+  bool _needsAnotherWritePass = false;
+  bool _suppressControllerListeners = false;
+  bool _hasSavedInSession = false;
+  bool _reloading = false;
+  bool _navigatingBack = false;
+  bool _forceAllowPop = false;
+
+  _AutosaveFeedbackState _feedbackState = _AutosaveFeedbackState.idle;
+  String? _errorDetail;
+
   bool get _isEditMode => widget.existingData != null;
+  bool get _isWriting => _activeWriteFuture != null || _reloading;
+  bool get _hasVersionConflict =>
+      _feedbackState == _AutosaveFeedbackState.conflict;
 
   // ── Dropdown options ───────────────────────────────────────
   static const _houseTypes = ['Oodu', 'Terrace', 'Rented'];
@@ -124,12 +181,42 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
     super.initState();
     final d = widget.existingData;
     if (d != null) {
+      _applyRecordToForm(d);
+    } else {
+      _lastSyncedValues = _captureCurrentValues();
+      _loadParentHouseDefaults();
+    }
+
+    _headNameController.addListener(
+      () => _onTextFieldChanged('head_name'),
+    );
+    _fatherNameController.addListener(
+      () => _onTextFieldChanged('father_name'),
+    );
+    _houseNameController.addListener(
+      () => _onTextFieldChanged('house_name'),
+    );
+    _phoneController.addListener(
+      () => _onTextFieldChanged('phone_number'),
+    );
+    _whatsAppNumberController.addListener(
+      () => _onTextFieldChanged('whatsapp_number'),
+    );
+    _rationCardController.addListener(
+      () => _onTextFieldChanged('ration_card_no'),
+    );
+  }
+
+  void _applyRecordToForm(Map<String, dynamic> d) {
+    _suppressControllerListeners = true;
+    try {
+      _recordId = _cleanText(d['id']);
+      _rowVersion = _parseRowVersion(d['row_version']);
       _headNameController.text = d['head_name']?.toString() ?? '';
       _fatherNameController.text = d['father_name']?.toString() ?? '';
       _houseNameController.text = d['house_name']?.toString() ?? '';
       _wardNumber = _valid(d['mahall_ward_number'], _wardNumbers);
-      _locality = d['locality']?.toString();
-      if (_locality?.isEmpty == true) _locality = null;
+      _locality = _cleanText(d['locality']);
       _phoneController.text = d['phone_number']?.toString() ?? '';
       _whatsAppNumberController.text = d['whatsapp_number']?.toString() ?? '';
       _rationCardController.text = d['ration_card_no']?.toString() ?? '';
@@ -142,32 +229,104 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
         _fatherAlive = true;
       } else if (fa == false) {
         _fatherAlive = false;
+      } else {
+        _fatherAlive = null;
       }
-    } else {
-      _loadParentHouseDefaults();
+
+      _lastSyncedValues = _captureCurrentValues();
+      _attemptedInsertSnapshots.clear();
+      _userEditedFields.clear();
+      _errorDetail = null;
+      _feedbackState = _AutosaveFeedbackState.idle;
+    } finally {
+      _suppressControllerListeners = false;
     }
   }
 
   Future<void> _loadParentHouseDefaults() async {
     try {
-      final res = await Supabase.instance.client
-          .from('houses')
-          .select('mahall_ward_number, locality')
-          .eq('id', widget.houseId)
-          .maybeSingle();
-      if (res != null && mounted) {
-        setState(() {
-          if (res['mahall_ward_number'] != null) {
-            _wardNumber = _valid(res['mahall_ward_number'], _wardNumbers);
-          }
-          if (res['locality'] != null &&
-              res['locality'].toString().trim().isNotEmpty) {
-            _locality = res['locality'].toString().trim();
-          }
-        });
+      final Map<String, dynamic>? res;
+      if (HouseDetailsPage.testLoadHouseDefaultsHandler != null) {
+        res = await HouseDetailsPage.testLoadHouseDefaultsHandler!(
+          widget.houseId,
+        );
+      } else {
+        res = await Supabase.instance.client
+            .from('houses')
+            .select('mahall_ward_number, locality')
+            .eq('id', widget.houseId)
+            .maybeSingle();
       }
+      if (res == null || !mounted || _recordId != null) return;
+
+      setState(() {
+        if (!_userEditedFields.contains('mahall_ward_number') &&
+            res!['mahall_ward_number'] != null) {
+          final loadedWard = _valid(res['mahall_ward_number'], _wardNumbers);
+          _wardNumber = loadedWard;
+          _lastSyncedValues['mahall_ward_number'] = loadedWard;
+        }
+        if (!_userEditedFields.contains('locality') &&
+            res!['locality'] != null) {
+          final loadedLocality = _cleanText(res['locality']);
+          if (loadedLocality != null) {
+            _locality = loadedLocality;
+            _lastSyncedValues['locality'] = loadedLocality;
+          }
+        }
+      });
     } catch (_) {}
   }
+
+  String? _cleanText(dynamic value) {
+    if (value == null) return null;
+    final s = value.toString().trim();
+    return s.isEmpty ? null : s;
+  }
+
+  int? _parseRowVersion(dynamic value) {
+    if (value is int) return value;
+    if (value is num) return value.toInt();
+    if (value is String) return int.tryParse(value.trim());
+    return null;
+  }
+
+  Map<String, dynamic> _captureCurrentValues() {
+    return <String, dynamic>{
+      'head_name': _cleanText(_headNameController.text),
+      'father_name': _cleanText(_fatherNameController.text),
+      'father_alive': _fatherAlive,
+      'house_name': _cleanText(_houseNameController.text),
+      'mahall_ward_number': _wardNumber,
+      'locality': _locality,
+      'phone_number': _cleanText(_phoneController.text),
+      'whatsapp_number': _cleanText(_whatsAppNumberController.text),
+      'ration_card_no': _cleanText(_rationCardController.text),
+      'house_type': _houseType,
+      'ration_card_type': _rationCardType,
+    };
+  }
+
+  Map<String, dynamic> _computeChangedFields([Map<String, dynamic>? snapshot]) {
+    final current = snapshot ?? _captureCurrentValues();
+    final changes = <String, dynamic>{};
+    for (final key in _mutableFieldKeys) {
+      if (current[key] != _lastSyncedValues[key]) {
+        changes[key] = current[key];
+      }
+    }
+    return changes;
+  }
+
+  bool _hasUnsavedChanges() => _computeChangedFields().isNotEmpty;
+
+  bool get _canPopImmediately =>
+      _forceAllowPop ||
+      (!_isWriting &&
+          !_hasUnsavedChanges() &&
+          (_debounceTimer == null || !_debounceTimer!.isActive) &&
+          _feedbackState != _AutosaveFeedbackState.error &&
+          _feedbackState != _AutosaveFeedbackState.conflict);
 
   /// Returns [value] only if it exists in [opts], otherwise null.
   String? _valid(dynamic value, List<String> opts) {
@@ -181,6 +340,7 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
 
   @override
   void dispose() {
+    _debounceTimer?.cancel();
     _headNameController.dispose();
     _fatherNameController.dispose();
     _houseNameController.dispose();
@@ -190,134 +350,536 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
     super.dispose();
   }
 
-  void _showSnack(String message, {required bool isError}) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Row(
-          children: [
-            Icon(
-              isError ? Icons.error_outline : Icons.check_circle_outline,
-              color: Colors.white,
-              size: 18,
-            ),
-            const SizedBox(width: 8),
-            Expanded(child: Text(message)),
-          ],
-        ),
-        backgroundColor: isError ? const Color(0xFFD32F2F) : _green,
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-        margin: const EdgeInsets.all(16),
-      ),
-    );
+  void _onTextFieldChanged(String fieldKey) {
+    if (_suppressControllerListeners) return;
+    _userEditedFields.add(fieldKey);
+    if (_hasVersionConflict) return;
+
+    _scheduleDebouncedAutosave();
   }
 
-  Future<void> _submit() async {
-    if (_submitting) return;
-
-    if (widget.houseNumber.trim().isEmpty) {
-      debugPrint('ERROR: houseNumber is empty; stopping house details insert.');
+  void _onDropdownChanged() {
+    if (_hasVersionConflict) return;
+    _debounceTimer?.cancel();
+    if (!_hasUnsavedChanges()) {
+      if (!_isWriting && mounted) {
+        setState(() {
+          _errorDetail = null;
+          _feedbackState = _hasSavedInSession
+              ? _AutosaveFeedbackState.saved
+              : _AutosaveFeedbackState.idle;
+        });
+      }
       return;
     }
-    if (!_formKey.currentState!.validate()) return;
-    setState(() => _submitting = true);
+    unawaited(_enqueueWrite(rethrowError: false));
+  }
 
-    final payload = <String, dynamic>{
-      'house_id': widget.houseId,
-      'mahall_house_number': widget.houseNumber,
-      'head_name': _headNameController.text.trim(),
-      'father_name': _fatherNameController.text.trim().isNotEmpty
-          ? _fatherNameController.text.trim()
-          : null,
-      'father_alive': _fatherAlive,
-      'house_name': _houseNameController.text.trim(),
-      'mahall_ward_number': _wardNumber,
-      'locality': _locality,
-      'phone_number': _phoneController.text.trim().isNotEmpty
-          ? _phoneController.text.trim()
-          : null,
-      'whatsapp_number': _whatsAppNumberController.text.trim().isNotEmpty
-          ? _whatsAppNumberController.text.trim()
-          : null,
-      'ration_card_no': _rationCardController.text.trim().isNotEmpty
-          ? _rationCardController.text.trim()
-          : null,
-      'house_type': _houseType,
-      'ration_card_type': _rationCardType,
-    };
+  void _scheduleDebouncedAutosave() {
+    _debounceTimer?.cancel();
+    if (!_hasUnsavedChanges()) {
+      if (!_isWriting && mounted) {
+        setState(() {
+          _errorDetail = null;
+          _feedbackState = _hasSavedInSession
+              ? _AutosaveFeedbackState.saved
+              : _AutosaveFeedbackState.idle;
+        });
+      }
+      return;
+    }
+    if (mounted) {
+      setState(() {
+        _errorDetail = null;
+        if (!_isWriting) {
+          _feedbackState = _AutosaveFeedbackState.pending;
+        }
+      });
+    }
+    _debounceTimer = Timer(_autosaveDebounceDuration, () {
+      if (!mounted || _hasVersionConflict) return;
+      if (_hasUnsavedChanges()) {
+        unawaited(_enqueueWrite(rethrowError: false));
+      }
+    });
+  }
+
+  Future<void> _enqueueWrite({required bool rethrowError}) async {
+    _needsAnotherWritePass = true;
+    if (_activeWriteFuture != null) {
+      await _activeWriteFuture;
+      if (_needsAnotherWritePass &&
+          mounted &&
+          !_hasVersionConflict &&
+          _hasUnsavedChanges()) {
+        return _enqueueWrite(rethrowError: rethrowError);
+      }
+      return;
+    }
+
+    final completer = Completer<void>();
+    _activeWriteFuture = completer.future;
 
     try {
-      if (_isEditMode) {
-        if (HouseDetailsPage.testSaveHandler != null) {
-          await HouseDetailsPage.testSaveHandler!(payload, isEdit: true);
-        } else {
-          await Supabase.instance.client
-              .from('house_details')
-              .update(payload)
-              .eq('id', widget.existingData!['id']);
-        }
-        if (!mounted) return;
-        _showSnack('House details updated successfully', isError: false);
-        Navigator.of(context).pop(true);
-      } else {
-        if (HouseDetailsPage.testSaveHandler != null) {
-          await HouseDetailsPage.testSaveHandler!(payload, isEdit: false);
-        } else {
-          await Supabase.instance.client.from('house_details').insert(payload);
-        }
-        if (!mounted) return;
-        _showSnack('House details saved successfully', isError: false);
+      while (_needsAnotherWritePass && mounted && !_hasVersionConflict) {
+        _needsAnotherWritePass = false;
+        final snapshot = _captureCurrentValues();
+        final changed = _computeChangedFields(snapshot);
+        if (changed.isEmpty) break;
 
-        // Only resident first-time onboarding with explicit flag may auto-navigate to Add Member
-        if (!widget.autoNavigateToAddMemberOnFirstSave) {
-          Navigator.of(context).pop(true);
+        if (mounted) {
+          setState(() {
+            _errorDetail = null;
+                  _feedbackState = _AutosaveFeedbackState.saving;
+          });
+        }
+
+        await _persistSnapshot(snapshot: snapshot, changed: changed);
+      }
+
+      if (mounted && !_hasVersionConflict && !_hasUnsavedChanges()) {
+        setState(() {
+          _errorDetail = null;
+          if (_hasSavedInSession) {
+            _feedbackState = _AutosaveFeedbackState.saved;
+          } else {
+            _feedbackState = _AutosaveFeedbackState.idle;
+          }
+        });
+      }
+    } on _VersionConflictException {
+      _needsAnotherWritePass = false;
+      if (mounted) {
+        setState(() {
+          _errorDetail = null;
+          _feedbackState = _AutosaveFeedbackState.conflict;
+        });
+      }
+      if (rethrowError) rethrow;
+    } catch (error) {
+      _needsAnotherWritePass = false;
+      if (mounted) {
+        setState(() {
+          _errorDetail = _friendlySaveError(error);
+          _feedbackState = _AutosaveFeedbackState.error;
+        });
+      }
+      if (rethrowError) rethrow;
+    } finally {
+      _activeWriteFuture = null;
+      if (!completer.isCompleted) {
+        completer.complete();
+      }
+    }
+  }
+
+  Future<void> _persistSnapshot({
+    required Map<String, dynamic> snapshot,
+    required Map<String, dynamic> changed,
+  }) async {
+    if (widget.houseNumber.trim().isEmpty) {
+      throw StateError('Official Mahall house number is required.');
+    }
+
+    final isUpdate = _recordId != null;
+
+    if (!isUpdate) {
+      final insertPayload = <String, dynamic>{
+        'house_id': widget.houseId,
+        'mahall_house_number': widget.houseNumber,
+      };
+      final snapshotForInsert = <String, dynamic>{};
+      for (final key in _mutableFieldKeys) {
+        final value = snapshot[key];
+        final isDirty = value != _lastSyncedValues[key];
+        if (value != null || isDirty) {
+          insertPayload[key] = value;
+        }
+        snapshotForInsert[key] = value;
+      }
+
+      _attemptedInsertSnapshots.add(
+        Map<String, dynamic>.from(snapshotForInsert),
+      );
+
+      final Map<String, dynamic> savedRow;
+      try {
+        savedRow = await _executeInsert(insertPayload);
+      } on PostgrestException catch (error) {
+        if (error.code == '23505' && _isPhoneUniqueConstraintError(error)) {
+          rethrow;
+        }
+        if (error.code == '23505') {
+          await _recoverOrFlagUniqueHouseConflict(snapshotForInsert);
           return;
         }
+        rethrow;
+      }
 
-        // Verify whether the household has no existing members before auto-opening Add Family Member
-        bool hasMembers = false;
-        try {
-          if (HouseDetailsPage.testHasMembersHandler != null) {
-            hasMembers = await HouseDetailsPage.testHasMembersHandler!(
-              widget.houseId,
-            );
-          } else {
-            final memberCheck = await Supabase.instance.client
-                .from('members')
-                .select('id')
-                .eq('house_id', widget.houseId)
-                .limit(1);
-            hasMembers = memberCheck.isNotEmpty;
-          }
-        } catch (e) {
-          debugPrint('Member existence check error: $e');
+      _applySavedMetadata(savedRow, snapshotForInsert);
+      return;
+    }
+
+    // Ensure row_version is known before conditional update in live Supabase mode.
+    if (_rowVersion == null &&
+        HouseDetailsPage.testVersionedSaveHandler == null &&
+        HouseDetailsPage.testSaveHandler == null) {
+      final existing = await _fetchLatestDetailsRow();
+      if (existing == null) {
+        throw const _VersionConflictException();
+      }
+      if (_rowHasDifferentValues(existing, _lastSyncedValues)) {
+        throw const _VersionConflictException();
+      }
+      _rowVersion = _parseRowVersion(existing['row_version']) ?? 1;
+    }
+
+    final updatePayload = <String, dynamic>{...changed};
+    final updatedRow = await _executeUpdate(updatePayload);
+    if (updatedRow == null) {
+      throw const _VersionConflictException();
+    }
+
+    final nextSynced = Map<String, dynamic>.from(_lastSyncedValues);
+    for (final entry in changed.entries) {
+      nextSynced[entry.key] = entry.value;
+    }
+    _applySavedMetadata(updatedRow, nextSynced);
+  }
+
+  Future<Map<String, dynamic>> _executeInsert(
+    Map<String, dynamic> payload,
+  ) async {
+    if (HouseDetailsPage.testVersionedSaveHandler != null) {
+      final res = await HouseDetailsPage.testVersionedSaveHandler!(
+        payload,
+        isEdit: false,
+        recordId: null,
+        expectedRowVersion: null,
+      );
+      if (res == null) {
+        throw StateError('Insert mock did not return created record metadata.');
+      }
+      return res;
+    }
+
+    if (HouseDetailsPage.testSaveHandler != null) {
+      await HouseDetailsPage.testSaveHandler!(payload, isEdit: false);
+      return <String, dynamic>{
+        'id': 'mock-hd-${widget.houseId}',
+        'row_version': 1,
+      };
+    }
+
+    final inserted = await Supabase.instance.client
+        .from('house_details')
+        .insert(payload)
+        .select('id, row_version, updated_at, mahall_ward_number, locality')
+        .single();
+    return Map<String, dynamic>.from(inserted);
+  }
+
+  Future<Map<String, dynamic>?> _executeUpdate(
+    Map<String, dynamic> payload,
+  ) async {
+    if (HouseDetailsPage.testVersionedSaveHandler != null) {
+      return await HouseDetailsPage.testVersionedSaveHandler!(
+        payload,
+        isEdit: true,
+        recordId: _recordId,
+        expectedRowVersion: _rowVersion,
+      );
+    }
+
+    if (HouseDetailsPage.testSaveHandler != null) {
+      await HouseDetailsPage.testSaveHandler!(payload, isEdit: true);
+      return <String, dynamic>{
+        'id': _recordId,
+        'row_version': (_rowVersion ?? 0) + 1,
+      };
+    }
+
+    final expectedVersion = _rowVersion;
+    if (expectedVersion == null) {
+      throw const _VersionConflictException();
+    }
+
+    final updated = await Supabase.instance.client
+        .from('house_details')
+        .update(payload)
+        .eq('id', _recordId!)
+        .eq('house_id', widget.houseId)
+        .eq('row_version', expectedVersion)
+        .select('id, row_version, updated_at, mahall_ward_number, locality')
+        .maybeSingle();
+
+    return updated != null ? Map<String, dynamic>.from(updated) : null;
+  }
+
+  Future<Map<String, dynamic>?> _fetchLatestDetailsRow() async {
+    if (HouseDetailsPage.testFetchLatestDetailsHandler != null) {
+      return await HouseDetailsPage.testFetchLatestDetailsHandler!(
+        widget.houseId,
+      );
+    }
+    final data = await Supabase.instance.client
+        .from('house_details')
+        .select(_detailsSelectColumns)
+        .eq('house_id', widget.houseId)
+        .maybeSingle();
+    return data != null ? Map<String, dynamic>.from(data) : null;
+  }
+
+  Future<void> _recoverOrFlagUniqueHouseConflict(
+    Map<String, dynamic> attemptedSnapshot,
+  ) async {
+    final existing = await _fetchLatestDetailsRow();
+    if (existing == null) {
+      throw const _VersionConflictException();
+    }
+
+    final serverVersion = _parseRowVersion(existing['row_version']) ?? 1;
+
+    // Recover seamlessly only when we recognize one of our own prior insert attempts
+    // whose response was lost (preserving server ward/locality sync if unchanged).
+    Map<String, dynamic>? matchedAttempt;
+    for (int i = _attemptedInsertSnapshots.length - 1; i >= 0; i--) {
+      final candidate = _attemptedInsertSnapshots[i];
+      if (!_rowHasDifferentValues(
+        existing,
+        candidate,
+        allowServerSyncedWardLocality: true,
+      )) {
+        matchedAttempt = candidate;
+        break;
+      }
+    }
+
+    if (serverVersion == 1 && matchedAttempt != null) {
+      _applySavedMetadata(existing, matchedAttempt);
+      _attemptedInsertSnapshots.clear();
+
+      final current = _captureCurrentValues();
+      final delta = _computeChangedFields(current);
+      if (delta.isNotEmpty) {
+        final updated = await _executeUpdate(delta);
+        if (updated == null) {
+          throw const _VersionConflictException();
         }
+        final nextSynced = Map<String, dynamic>.from(_lastSyncedValues);
+        for (final entry in delta.entries) {
+          nextSynced[entry.key] = entry.value;
+        }
+        _applySavedMetadata(updated, nextSynced);
+      }
+      return;
+    }
 
-        if (!mounted) return;
+    // Another device already created/updated the household record: never overwrite.
+    throw const _VersionConflictException();
+  }
 
-        if (!hasMembers) {
-          try {
-            await Navigator.of(context).pushReplacement(
-              MaterialPageRoute(
-                builder: (_) => MembersListPage(houseId: widget.houseId),
-              ),
-            );
-          } catch (navError) {
-            debugPrint('Navigation error to MembersListPage: $navError');
-            if (mounted) {
-              Navigator.of(context).pop(true);
-            }
-          }
-        } else {
-          Navigator.of(context).pop(true);
+  void _applySavedMetadata(
+    Map<String, dynamic> savedRow,
+    Map<String, dynamic> syncedSnapshot,
+  ) {
+    final savedId = _cleanText(savedRow['id']);
+    if (savedId != null) {
+      _recordId = savedId;
+    }
+    final nextVersion = _parseRowVersion(savedRow['row_version']);
+    if (nextVersion != null) {
+      _rowVersion = nextVersion;
+    }
+    _attemptedInsertSnapshots.clear();
+
+    final nextSynced = Map<String, dynamic>.from(syncedSnapshot);
+    if (savedRow.containsKey('mahall_ward_number')) {
+      final serverWard = _valid(savedRow['mahall_ward_number'], _wardNumbers);
+      if (serverWard != null) {
+        nextSynced['mahall_ward_number'] = serverWard;
+        if (_wardNumber == syncedSnapshot['mahall_ward_number'] && mounted) {
+          setState(() => _wardNumber = serverWard);
         }
       }
-    } catch (e) {
-      debugPrint('HouseDetailsPage submit error: $e');
+    }
+    if (savedRow.containsKey('locality')) {
+      final serverLocality = _cleanText(savedRow['locality']);
+      if (serverLocality != null) {
+        nextSynced['locality'] = serverLocality;
+        if (_locality == syncedSnapshot['locality'] && mounted) {
+          setState(() => _locality = serverLocality);
+        }
+      }
+    }
+
+    _lastSyncedValues = nextSynced;
+    _hasSavedInSession = true;
+  }
+
+  bool _rowHasDifferentValues(
+    Map<String, dynamic> row,
+    Map<String, dynamic> baseline, {
+    bool allowServerSyncedWardLocality = false,
+  }) {
+    for (final key in _mutableFieldKeys) {
+      final rowValue = switch (key) {
+        'father_alive' =>
+          row[key] == true ? true : (row[key] == false ? false : null),
+        'house_type' => _valid(row[key], _houseTypes),
+        'ration_card_type' => _valid(row[key], _rationCardTypes),
+        'mahall_ward_number' => _valid(row[key], _wardNumbers),
+        _ => _cleanText(row[key]),
+      };
+      if (allowServerSyncedWardLocality &&
+          (key == 'mahall_ward_number' || key == 'locality') &&
+          baseline[key] == null) {
+        continue;
+      }
+      if (rowValue != baseline[key]) return true;
+    }
+    return false;
+  }
+
+  bool _isPhoneUniqueConstraintError(PostgrestException error) {
+    final combined =
+        '${error.message} ${error.details ?? ''} ${error.hint ?? ''}'
+            .toLowerCase();
+    return combined.contains('unique_phone_number') ||
+        combined.contains('phone_number');
+  }
+
+  String _friendlySaveError(Object error) {
+    if (error is PostgrestException &&
+        error.code == '23505' &&
+        _isPhoneUniqueConstraintError(error)) {
+      return 'This contact phone number is already registered with another household.';
+    }
+    return error
+        .toString()
+        .replaceFirst('Exception: ', '')
+        .replaceFirst('Bad state: ', '');
+  }
+
+  Future<void> _reloadLatestFromServer() async {
+    if (_reloading || _isWriting) return;
+    _debounceTimer?.cancel();
+      setState(() {
+        _reloading = true;
+        _errorDetail = null;
+        });
+
+    try {
+      final latest = await _fetchLatestDetailsRow();
       if (!mounted) return;
-      _showSnack('Error saving details: $e', isError: true);
+
+      if (latest != null) {
+        setState(() {
+          _applyRecordToForm(latest);
+          _feedbackState = _AutosaveFeedbackState.saved;
+          _hasSavedInSession = true;
+        });
+      } else {
+        setState(() {
+          _recordId = null;
+          _rowVersion = null;
+          _lastSyncedValues = _captureCurrentValues();
+          _attemptedInsertSnapshots.clear();
+          _feedbackState = _AutosaveFeedbackState.idle;
+        });
+      }
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _errorDetail = _friendlySaveError(error);
+        _feedbackState = _AutosaveFeedbackState.error;
+      });
     } finally {
-      if (mounted) setState(() => _submitting = false);
+      if (mounted) {
+        setState(() => _reloading = false);
+      }
+    }
+  }
+
+  Future<void> _safePop(dynamic result) async {
+    if (!mounted) return;
+    if (!_forceAllowPop) {
+      setState(() => _forceAllowPop = true);
+      await WidgetsBinding.instance.endOfFrame;
+    }
+    if (mounted) {
+      Navigator.of(context).pop(result);
+    }
+  }
+
+  Future<void> _handleBackNavigation() async {
+    if (_navigatingBack) return;
+    _navigatingBack = true;
+
+    try {
+      _debounceTimer?.cancel();
+
+      if (_isWriting) {
+        await _activeWriteFuture;
+      }
+
+      if (mounted && !_hasVersionConflict && _hasUnsavedChanges()) {
+        await _enqueueWrite(rethrowError: false);
+      }
+
+      if (!mounted) return;
+
+      if (_hasVersionConflict ||
+          _feedbackState == _AutosaveFeedbackState.error ||
+          _hasUnsavedChanges()) {
+        final isConflict = _hasVersionConflict;
+        final discardAndLeave = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+            ),
+            title: Text(
+              isConflict ? 'Version Conflict' : 'Unsaved Changes',
+            ),
+            content: Text(
+              isConflict
+                  ? 'Record changed elsewhere; reload to avoid overwriting newer information.\n\n'
+                        'Stay on this page to reload the latest details, or leave and discard your conflicting local edits.'
+                  : 'Could not save your latest changes (${_errorDetail ?? 'connection problem'}).\n\n'
+                        'Stay to retry saving, or leave and discard your unsaved edits.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(true),
+                child: const Text(
+                  'Leave Without Saving',
+                  style: TextStyle(color: Color(0xFFD32F2F)),
+                ),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: _green,
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                ),
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: Text(isConflict ? 'Stay & Reload' : 'Stay & Retry'),
+              ),
+            ],
+          ),
+        );
+
+        if (!mounted) return;
+        if (discardAndLeave == true) {
+          await _safePop(_hasSavedInSession);
+        }
+        return;
+      }
+
+      await _safePop(_hasSavedInSession);
+    } finally {
+      _navigatingBack = false;
     }
   }
 
@@ -470,6 +1032,7 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
         children: [
           _fieldLabel(label, required: required),
           DropdownButtonFormField<String>(
+            key: ValueKey('house_details_dropdown_$label'),
             value: value,
             style: const TextStyle(fontSize: 14, color: Color(0xFF111827)),
             decoration: InputDecoration(
@@ -507,231 +1070,350 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
     );
   }
 
+  Widget _buildSaveStatusBanner() {
+    late final Color bgColor;
+    late final Color borderColor;
+    late final Color textColor;
+    late final IconData icon;
+    late final String title;
+
+    switch (_feedbackState) {
+      case _AutosaveFeedbackState.idle:
+        bgColor = const Color(0xFFF3F4F6);
+        borderColor = const Color(0xFFE5E7EB);
+        textColor = const Color(0xFF4B5563);
+        icon = Icons.cloud_queue_outlined;
+        title = 'Changes save automatically as a draft';
+      case _AutosaveFeedbackState.pending:
+      case _AutosaveFeedbackState.saving:
+        bgColor = const Color(0xFFF0FDF4);
+        borderColor = const Color(0xFFBBF7D0);
+        textColor = _green;
+        icon = Icons.sync_rounded;
+        title = 'Saving…';
+      case _AutosaveFeedbackState.saved:
+        bgColor = const Color(0xFFE8F5E9);
+        borderColor = const Color(0xFFA5D6A7);
+        textColor = _green;
+        icon = Icons.cloud_done_outlined;
+        title = 'All changes saved';
+      case _AutosaveFeedbackState.error:
+        bgColor = const Color(0xFFFEF2F2);
+        borderColor = const Color(0xFFFECACA);
+        textColor = const Color(0xFFB91C1C);
+        icon = Icons.cloud_off_rounded;
+        title = 'Save failed / connection problem';
+      case _AutosaveFeedbackState.conflict:
+        bgColor = const Color(0xFFFFFBEB);
+        borderColor = const Color(0xFFFDE68A);
+        textColor = const Color(0xFFB45309);
+        icon = Icons.warning_amber_rounded;
+        title =
+            'Record changed elsewhere; reload to avoid overwriting newer information.';
+    }
+
+    return Container(
+      key: const ValueKey('house_details_autosave_status'),
+      margin: const EdgeInsets.only(bottom: 16),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: borderColor),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          if (_feedbackState == _AutosaveFeedbackState.saving || _reloading)
+            SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: textColor,
+              ),
+            )
+          else
+            Icon(icon, size: 18, color: textColor),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: textColor,
+                  ),
+                ),
+                if (_feedbackState == _AutosaveFeedbackState.error &&
+                    _errorDetail != null &&
+                    _errorDetail!.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Text(
+                      _errorDetail!,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: textColor.withValues(alpha: 0.9),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          if (_feedbackState == _AutosaveFeedbackState.error)
+            TextButton(
+              onPressed: _isWriting
+                  ? null
+                  : () => unawaited(_enqueueWrite(rethrowError: false)),
+              child: const Text('Retry'),
+            )
+          else if (_feedbackState == _AutosaveFeedbackState.conflict)
+            TextButton(
+              onPressed: _reloading ? null : _reloadLatestFromServer,
+              child: const Text('Reload'),
+            ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: const Color(0xFFF9FAFB),
-      appBar: AppBar(
-        backgroundColor: _green,
-        elevation: 0,
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back_rounded, color: Colors.white),
-          onPressed: () => Navigator.of(context).pop(),
-        ),
-        title: Text(
-          _isEditMode ? 'Edit House Details' : 'Fill House Details',
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 16,
-            fontWeight: FontWeight.w600,
+    return PopScope(
+      canPop: _canPopImmediately,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) return;
+        unawaited(_handleBackNavigation());
+      },
+      child: Scaffold(
+        backgroundColor: const Color(0xFFF9FAFB),
+        appBar: AppBar(
+          backgroundColor: _green,
+          elevation: 0,
+          leading: IconButton(
+            icon: const Icon(Icons.arrow_back_rounded, color: Colors.white),
+            onPressed: _handleBackNavigation,
+          ),
+          title: Text(
+            _isEditMode ? 'Edit House Details' : 'Fill House Details',
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 16,
+              fontWeight: FontWeight.w600,
+            ),
           ),
         ),
-      ),
-      body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 480),
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
-            child: Form(
-              key: _formKey,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  // ── House badge header ──
-                  Container(
-                    margin: const EdgeInsets.only(bottom: 16),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 12,
+        body: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 480),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+              child: Form(
+                key: _formKey,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    // ── House badge header ──
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 12),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 12,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFE8F5E9),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.home_rounded,
+                            color: _green,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 10),
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                'Mahall House Number',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: Color(0xFF4B5563),
+                                ),
+                              ),
+                              Text(
+                                '#${widget.houseNumber}',
+                                style: const TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.bold,
+                                  color: _green,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
                     ),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFE8F5E9),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Row(
+
+                    _buildSaveStatusBanner(),
+
+                    // ── Section 1: Basic Info ──────────────────────────
+                    _sectionCard(
+                      title: 'BASIC INFORMATION',
                       children: [
-                        const Icon(Icons.home_rounded, color: _green, size: 20),
-                        const SizedBox(width: 10),
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text(
-                              'Mahall House Number',
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                                color: Color(0xFF4B5563),
-                              ),
-                            ),
-                            Text(
-                              '#${widget.houseNumber}',
-                              style: const TextStyle(
-                                fontSize: 14,
-                                fontWeight: FontWeight.bold,
-                                color: _green,
-                              ),
-                            ),
-                          ],
+                        _field(
+                          controller: _headNameController,
+                          label: 'Head Name',
+                          icon: Icons.person_outline_rounded,
+                          required: true,
+                          hint: 'Family head name',
+                        ),
+                        _field(
+                          controller: _fatherNameController,
+                          label: 'Father Name',
+                          icon: Icons.supervisor_account_outlined,
+                          hint: 'Father of head',
+                        ),
+                        _dropdown(
+                          label: 'Father Alive',
+                          icon: Icons.favorite_border_rounded,
+                          items: _fatherAliveOptions,
+                          value: _fatherAlive == null
+                              ? null
+                              : (_fatherAlive! ? 'Yes' : 'No'),
+                          onChanged: (v) {
+                            setState(() {
+                              _userEditedFields.add('father_alive');
+                              if (v == 'Yes') {
+                                _fatherAlive = true;
+                              } else if (v == 'No') {
+                                _fatherAlive = false;
+                              } else {
+                                _fatherAlive = null;
+                              }
+                            });
+                            _onDropdownChanged();
+                          },
+                        ),
+                        _field(
+                          controller: _houseNameController,
+                          label: 'House Name',
+                          icon: Icons.house_outlined,
+                          required: true,
+                          hint: 'House name',
+                        ),
+                        _dropdown(
+                          label: 'Mahall Ward Number',
+                          icon: Icons.map_outlined,
+                          items: _wardNumbers,
+                          value: _wardNumber,
+                          onChanged: (v) {
+                            setState(() {
+                              _userEditedFields.add('mahall_ward_number');
+                              _wardNumber = v;
+                              if (!_localitiesFor(v).contains(_locality)) {
+                                _userEditedFields.add('locality');
+                                _locality = null;
+                              }
+                            });
+                            _onDropdownChanged();
+                          },
+                        ),
+                        _dropdown(
+                          label: 'Locality',
+                          icon: Icons.place_outlined,
+                          items: _localitiesFor(_wardNumber),
+                          value: _localitiesFor(_wardNumber).contains(_locality)
+                              ? _locality
+                              : null,
+                          helperText:
+                              _locality != null &&
+                                  !_localitiesFor(
+                                    _wardNumber,
+                                  ).contains(_locality)
+                              ? 'Existing locality "$_locality" is not listed for Ward ${_wardNumber ?? '—'}; select a locality to replace it.'
+                              : null,
+                          onChanged: (v) {
+                            setState(() {
+                              _userEditedFields.add('locality');
+                              _locality = v;
+                            });
+                            _onDropdownChanged();
+                          },
+                        ),
+                        _field(
+                          controller: _phoneController,
+                          label: 'Household Contact Phone',
+                          icon: Icons.phone_outlined,
+                          keyboardType: TextInputType.phone,
+                          formatters: [FilteringTextInputFormatter.digitsOnly],
+                          required: true,
+                          hint: '10-digit mobile number',
+                          extraValidator: (v) {
+                            final trimmed = v?.trim() ?? '';
+                            if (!RegExp(r'^[6-9]\d{9}$').hasMatch(trimmed)) {
+                              return 'Enter a valid 10-digit Indian mobile number';
+                            }
+                            return null;
+                          },
+                        ),
+                        _field(
+                          controller: _whatsAppNumberController,
+                          label: 'WhatsApp Number',
+                          icon: Icons.phone_android_outlined,
+                          keyboardType: TextInputType.phone,
+                          formatters: [FilteringTextInputFormatter.digitsOnly],
+                          hint: 'WhatsApp number',
                         ),
                       ],
                     ),
-                  ),
 
-                  // ── Section 1: Basic Info ──────────────────────────
-                  _sectionCard(
-                    title: 'BASIC INFORMATION',
-                    children: [
-                      _field(
-                        controller: _headNameController,
-                        label: 'Head Name',
-                        icon: Icons.person_outline_rounded,
-                        required: true,
-                        hint: 'Family head name',
-                      ),
-                      _field(
-                        controller: _fatherNameController,
-                        label: 'Father Name',
-                        icon: Icons.supervisor_account_outlined,
-                        hint: 'Father of head',
-                      ),
-                      _dropdown(
-                        label: 'Father Alive',
-                        icon: Icons.favorite_border_rounded,
-                        items: _fatherAliveOptions,
-                        value: _fatherAlive == null
-                            ? null
-                            : (_fatherAlive! ? 'Yes' : 'No'),
-                        onChanged: (v) => setState(() {
-                          if (v == 'Yes') {
-                            _fatherAlive = true;
-                          } else if (v == 'No') {
-                            _fatherAlive = false;
-                          } else {
-                            _fatherAlive = null;
-                          }
-                        }),
-                      ),
-                      _field(
-                        controller: _houseNameController,
-                        label: 'House Name',
-                        icon: Icons.house_outlined,
-                        required: true,
-                        hint: 'House name',
-                      ),
-                      _dropdown(
-                        label: 'Mahall Ward Number',
-                        icon: Icons.map_outlined,
-                        items: _wardNumbers,
-                        value: _wardNumber,
-                        onChanged: (v) => setState(() {
-                          _wardNumber = v;
-                          if (!_localitiesFor(v).contains(_locality)) {
-                            _locality = null;
-                          }
-                        }),
-                      ),
-                      _dropdown(
-                        label: 'Locality',
-                        icon: Icons.place_outlined,
-                        items: _localitiesFor(_wardNumber),
-                        value: _localitiesFor(_wardNumber).contains(_locality)
-                            ? _locality
-                            : null,
-                        helperText:
-                            _locality != null &&
-                                !_localitiesFor(_wardNumber).contains(_locality)
-                            ? 'Existing locality "$_locality" is not listed for Ward ${_wardNumber ?? '—'}; select a locality to replace it.'
-                            : null,
-                        onChanged: (v) => setState(() => _locality = v),
-                      ),
-                      _field(
-                        controller: _phoneController,
-                        label: 'Household Contact Phone',
-                        icon: Icons.phone_outlined,
-                        keyboardType: TextInputType.phone,
-                        formatters: [FilteringTextInputFormatter.digitsOnly],
-                        required: true,
-                        hint: '10-digit mobile number',
-                        extraValidator: (v) {
-                          final trimmed = v?.trim() ?? '';
-                          if (!RegExp(r'^[6-9]\d{9}$').hasMatch(trimmed)) {
-                            return 'Enter a valid 10-digit Indian mobile number';
-                          }
-                          return null;
-                        },
-                      ),
-                      _field(
-                        controller: _whatsAppNumberController,
-                        label: 'WhatsApp Number',
-                        icon: Icons.phone_android_outlined,
-                        keyboardType: TextInputType.phone,
-                        formatters: [FilteringTextInputFormatter.digitsOnly],
-                        hint: 'WhatsApp number',
-                      ),
-                    ],
-                  ),
-
-                  // ── Section 2: House Info ──────────────────────────
-                  _sectionCard(
-                    title: 'HOUSE INFORMATION',
-                    children: [
-                      _dropdown(
-                        label: 'House Type',
-                        icon: Icons.house_rounded,
-                        items: _houseTypes,
-                        value: _houseType,
-                        onChanged: (v) => setState(() => _houseType = v),
-                      ),
-                      _field(
-                        controller: _rationCardController,
-                        label: 'Ration Card Number',
-                        icon: Icons.credit_card_rounded,
-                        hint: 'e.g. RC12345',
-                      ),
-                      _dropdown(
-                        label: 'Ration Card Type',
-                        icon: Icons.category_outlined,
-                        items: _rationCardTypes,
-                        value: _rationCardType,
-                        onChanged: (v) => setState(() => _rationCardType = v),
-                      ),
-                    ],
-                  ),
-
-                  const SizedBox(height: 8),
-
-                  // ── Submit Button ──────────────────────────────────
-                  SizedBox(
-                    height: 50,
-                    child: ElevatedButton(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: _green,
-                        foregroundColor: Colors.white,
-                        elevation: 0,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
+                    // ── Section 2: House Info ──────────────────────────
+                    _sectionCard(
+                      title: 'HOUSE INFORMATION',
+                      children: [
+                        _dropdown(
+                          label: 'House Type',
+                          icon: Icons.house_rounded,
+                          items: _houseTypes,
+                          value: _houseType,
+                          onChanged: (v) {
+                            setState(() {
+                              _userEditedFields.add('house_type');
+                              _houseType = v;
+                            });
+                            _onDropdownChanged();
+                          },
                         ),
-                      ),
-                      onPressed: _submitting ? null : _submit,
-                      child: _submitting
-                          ? const SizedBox(
-                              height: 20,
-                              width: 20,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: Colors.white,
-                              ),
-                            )
-                          : Text(
-                              _isEditMode ? 'Update Details' : 'Save Details',
-                              style: const TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
+                        _field(
+                          controller: _rationCardController,
+                          label: 'Ration Card Number',
+                          icon: Icons.credit_card_rounded,
+                          hint: 'e.g. RC12345',
+                        ),
+                        _dropdown(
+                          label: 'Ration Card Type',
+                          icon: Icons.category_outlined,
+                          items: _rationCardTypes,
+                          value: _rationCardType,
+                          onChanged: (v) {
+                            setState(() {
+                              _userEditedFields.add('ration_card_type');
+                              _rationCardType = v;
+                            });
+                            _onDropdownChanged();
+                          },
+                        ),
+                      ],
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -739,4 +1421,8 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
       ),
     );
   }
+}
+
+class _VersionConflictException implements Exception {
+  const _VersionConflictException();
 }

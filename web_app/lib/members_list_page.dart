@@ -111,6 +111,14 @@ class _MembersListPageState extends State<MembersListPage> {
 
   bool get _isDraft => (_houseStatus?.toLowerCase() ?? 'draft') == 'draft';
 
+  bool _isMemberComplete(Map<String, dynamic> m) {
+    final name = m['full_name']?.toString().trim() ?? '';
+    final gender = m['gender']?.toString().trim() ?? '';
+    return name.isNotEmpty && gender.isNotEmpty;
+  }
+
+  bool get _hasIncompleteMembers => _members.any((m) => !_isMemberComplete(m));
+
   bool get _isDetailsComplete {
     if (_houseDetails == null) return false;
     final head = _houseDetails!['head_name']?.toString().trim() ?? '';
@@ -119,7 +127,11 @@ class _MembersListPageState extends State<MembersListPage> {
     return head.isNotEmpty && house.isNotEmpty && phone.isNotEmpty;
   }
 
-  bool get _canSubmit => _isDraft && _isDetailsComplete && _members.isNotEmpty;
+  bool get _canSubmit =>
+      _isDraft &&
+      _isDetailsComplete &&
+      _members.isNotEmpty &&
+      !_hasIncompleteMembers;
 
   Future<void> _submitHousehold() async {
     if (_submitting) return;
@@ -145,10 +157,18 @@ class _MembersListPageState extends State<MembersListPage> {
       return;
     }
 
-    // 2. Validate at least 1 family member
+    // 2. Validate at least 1 complete family member
     if (_members.isEmpty) {
       _showSnack(
         'Please add at least one family member before submitting.',
+        isError: true,
+      );
+      return;
+    }
+
+    if (_hasIncompleteMembers) {
+      _showSnack(
+        'Please complete Full Name and Gender for all family members before submitting.',
         isError: true,
       );
       return;
@@ -290,7 +310,8 @@ class _MembersListPageState extends State<MembersListPage> {
   }
 
   Future<void> _deleteMember(Map<String, dynamic> member) async {
-    final name = member['full_name'] ?? 'this member';
+    final rawName = member['full_name']?.toString().trim() ?? '';
+    final name = rawName.isNotEmpty ? rawName : 'this incomplete member';
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -436,7 +457,7 @@ class _MembersListPageState extends State<MembersListPage> {
           ? const Center(child: CircularProgressIndicator(color: _green))
           : Center(
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 480),
+                constraints: const BoxConstraints(maxWidth: _contentMaxWidth),
                 child: _members.isEmpty
                     ? _buildEmptyState()
                     : _buildMembersList(),
@@ -445,6 +466,8 @@ class _MembersListPageState extends State<MembersListPage> {
       bottomNavigationBar: _buildBottomBar(),
     );
   }
+
+  static const double _contentMaxWidth = 480;
 
   Widget? _buildBottomBar() {
     if (_members.isEmpty) return null;
@@ -460,12 +483,17 @@ class _MembersListPageState extends State<MembersListPage> {
           ),
         ],
       ),
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
       child: SafeArea(
         top: false,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
+        child: Center(
+          heightFactor: 1,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: _contentMaxWidth),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
             if (_canSubmit) ...[
               SizedBox(
                 width: double.infinity,
@@ -503,6 +531,43 @@ class _MembersListPageState extends State<MembersListPage> {
                       ),
                     ),
                   ),
+                ),
+              ),
+              const SizedBox(height: 10),
+            ] else if (_isDraft && _hasIncompleteMembers) ...[
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(
+                  vertical: 10,
+                  horizontal: 14,
+                ),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFFBEB),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: const Color(0xFFFDE68A),
+                    width: 1.2,
+                  ),
+                ),
+                child: const Row(
+                  children: [
+                    Icon(
+                      Icons.info_outline_rounded,
+                      color: Color(0xFFB45309),
+                      size: 18,
+                    ),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Complete Full Name and Gender for all incomplete members before Finish & Submit.',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFFB45309),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
               const SizedBox(height: 10),
@@ -546,36 +611,49 @@ class _MembersListPageState extends State<MembersListPage> {
               ),
               const SizedBox(height: 10),
             ],
-            SizedBox(
-              width: double.infinity,
-              height: 46,
-              child: Tooltip(
-                message: 'Add Family Members',
-                child: OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: _green,
-                    side: const BorderSide(color: _green, width: 1.5),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                  onPressed: () async {
-                    final added = await Navigator.of(context).push<bool>(
-                      MaterialPageRoute(
-                        builder: (_) => MemberFormPage(houseId: widget.houseId),
+            Align(
+              alignment: Alignment.centerRight,
+              child: SizedBox(
+                height: 46,
+                child: Tooltip(
+                  message: 'Add Member',
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: _green,
+                      side: const BorderSide(color: _green, width: 1.5),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 18,
+                        vertical: 10,
                       ),
-                    );
-                    if (added == true) _loadAll();
-                  },
-                  icon: const Icon(Icons.person_add_rounded, size: 18),
-                  label: const Text(
-                    'Add Family Members',
-                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    onPressed: () async {
+                      final added = await Navigator.of(context).push<bool>(
+                        MaterialPageRoute(
+                          builder: (_) =>
+                              MemberFormPage(houseId: widget.houseId),
+                        ),
+                      );
+                      if (added == true) _loadAll();
+                    },
+                    icon: const Icon(Icons.person_add_rounded, size: 18),
+                    label: const Text(
+                      'Add Member',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                   ),
                 ),
               ),
             ),
           ],
+        ),
+            ),
+          ),
         ),
       ),
     );
@@ -677,11 +755,17 @@ class _MembersListPageState extends State<MembersListPage> {
           final m = _members[index - 1];
           final tags = _memberTags(m);
           final isFemale = m['gender'] == 'Female';
+          final isComplete = _isMemberComplete(m);
+          final rawName = m['full_name']?.toString().trim() ?? '';
+          final displayName = rawName.isNotEmpty ? rawName : 'Unnamed Member';
 
           return Container(
             decoration: BoxDecoration(
               color: Colors.white,
               borderRadius: BorderRadius.circular(14),
+              border: isComplete
+                  ? null
+                  : Border.all(color: const Color(0xFFFDE68A)),
               boxShadow: const [
                 BoxShadow(
                   color: Color(0x0A000000),
@@ -701,13 +785,17 @@ class _MembersListPageState extends State<MembersListPage> {
                     height: 44,
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
-                      color: isFemale
-                          ? const Color(0xFFFCE7F3)
-                          : const Color(0xFFE8F5E9),
+                      color: !isComplete
+                          ? const Color(0xFFFEF3C7)
+                          : (isFemale
+                                ? const Color(0xFFFCE7F3)
+                                : const Color(0xFFE8F5E9)),
                     ),
                     child: Icon(
                       _genderIcon(m['gender']?.toString()),
-                      color: isFemale ? const Color(0xFFDB2777) : _green,
+                      color: !isComplete
+                          ? const Color(0xFFB45309)
+                          : (isFemale ? const Color(0xFFDB2777) : _green),
                       size: 22,
                     ),
                   ),
@@ -718,14 +806,54 @@ class _MembersListPageState extends State<MembersListPage> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          m['full_name'] ?? 'Unnamed',
-                          style: const TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.bold,
-                            color: Color(0xFF111827),
-                          ),
+                        Wrap(
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 8,
+                          runSpacing: 4,
+                          children: [
+                            Text(
+                              displayName,
+                              style: const TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.bold,
+                                color: Color(0xFF111827),
+                              ),
+                            ),
+                            if (!isComplete)
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFFEF3C7),
+                                  borderRadius: BorderRadius.circular(6),
+                                  border: Border.all(
+                                    color: const Color(0xFFF59E0B),
+                                  ),
+                                ),
+                                child: const Text(
+                                  'Incomplete',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: Color(0xFFB45309),
+                                  ),
+                                ),
+                              ),
+                          ],
                         ),
+                        if (!isComplete) ...[
+                          const SizedBox(height: 4),
+                          const Text(
+                            'Full name or gender missing — tap Edit to complete',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: Color(0xFFB45309),
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
                         if (tags.isNotEmpty) ...[
                           const SizedBox(height: 6),
                           Wrap(

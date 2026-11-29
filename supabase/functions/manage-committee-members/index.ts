@@ -139,15 +139,184 @@ interface PhoneSyncOperation {
 const PHONE_SYNC_TABLE = "committee_member_phone_sync_operations";
 
 const MEMBER_SELECT_COLUMNS =
-  "id, house_id, full_name, gender, age, relation, marital_status, education, occupation, madrasa_education, disease, is_bedridden, has_cancer, has_kidney_disease, has_serious_illness, has_other_health_condition, other_health_condition_details, remarks, date_of_birth";
+  "id, house_id, full_name, gender, age, relation, marital_status, education, occupation, madrasa_education, disease, is_bedridden, has_cancer, has_kidney_disease, has_serious_illness, has_disability_over_40_percent, has_other_health_condition, other_health_condition_details, is_orphan_under_18, blood_group, interested_in_blood_donation, remarks, date_of_birth";
 
 const HEALTH_BOOLEAN_FIELDS = [
   "is_bedridden",
   "has_cancer",
   "has_kidney_disease",
   "has_serious_illness",
+  "has_disability_over_40_percent",
   "has_other_health_condition",
 ] as const;
+
+const ADDITIONAL_BOOLEAN_FIELDS = [
+  "is_orphan_under_18",
+  "interested_in_blood_donation",
+] as const;
+
+const ALLOWED_BLOOD_GROUPS = [
+  "A+",
+  "A-",
+  "B+",
+  "B-",
+  "AB+",
+  "AB-",
+  "O+",
+  "O-",
+] as const;
+
+function parseOptionalTriStateBoolean(
+  value: unknown,
+  fieldName: string,
+): { ok: true; value: boolean | null } | { ok: false; error: string } {
+  if (value === undefined || value === null) {
+    return { ok: true, value: null };
+  }
+  if (typeof value === "boolean") {
+    return { ok: true, value };
+  }
+  return {
+    ok: false,
+    error: `'${fieldName}' must be a boolean or null`,
+  };
+}
+
+function parseOptionalBloodGroup(
+  value: unknown,
+): { ok: true; value: string | null } | { ok: false; error: string } {
+  if (value === undefined || value === null) {
+    return { ok: true, value: null };
+  }
+  if (typeof value !== "string") {
+    return { ok: false, error: "'blood_group' must be a valid blood group or null" };
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    return { ok: true, value: null };
+  }
+  if ((ALLOWED_BLOOD_GROUPS as readonly string[]).includes(trimmed)) {
+    return { ok: true, value: trimmed };
+  }
+  return {
+    ok: false,
+    error: "'blood_group' must be one of A+, A-, B+, B-, AB+, AB-, O+, O- or null",
+  };
+}
+
+const BACKUP_PAGE_SIZE = 500;
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+type BackupTableName =
+  | "houses"
+  | "house_details"
+  | "members"
+  | "household_users"
+  | "approvals";
+
+interface BackupFieldSchema {
+  name: string;
+  type: string;
+}
+
+const BACKUP_TABLE_SCHEMA: Record<BackupTableName, readonly BackupFieldSchema[]> = {
+  houses: [
+    { name: "id", type: "uuid" },
+    { name: "mahall_house_number", type: "text" },
+    { name: "phone_number", type: "text" },
+    { name: "is_approved", type: "boolean" },
+    { name: "status", type: "text" },
+    { name: "is_committee_managed", type: "boolean" },
+    { name: "claimed_at", type: "timestamptz" },
+    { name: "mahall_ward_number", type: "text" },
+    { name: "locality", type: "text" },
+    { name: "created_at", type: "timestamp" },
+  ],
+  house_details: [
+    { name: "id", type: "uuid" },
+    { name: "house_id", type: "uuid" },
+    { name: "mahall_house_number", type: "text" },
+    { name: "head_name", type: "text" },
+    { name: "father_name", type: "text" },
+    { name: "father_alive", type: "boolean" },
+    { name: "house_name", type: "text" },
+    { name: "mahall_ward_number", type: "text" },
+    { name: "locality", type: "text" },
+    { name: "phone_number", type: "text" },
+    { name: "whatsapp_number", type: "text" },
+    { name: "ration_card_no", type: "text" },
+    { name: "house_type", type: "text" },
+    { name: "ration_card_type", type: "text" },
+    { name: "created_at", type: "timestamptz" },
+  ],
+  members: [
+    { name: "id", type: "uuid" },
+    { name: "house_id", type: "uuid" },
+    { name: "full_name", type: "text" },
+    { name: "gender", type: "text" },
+    { name: "date_of_birth", type: "date" },
+    { name: "age", type: "integer" },
+    { name: "relation", type: "text" },
+    { name: "marital_status", type: "text" },
+    { name: "education", type: "text" },
+    { name: "occupation", type: "text" },
+    { name: "madrasa_education", type: "text" },
+    { name: "disease", type: "text" },
+    { name: "is_bedridden", type: "boolean" },
+    { name: "has_cancer", type: "boolean" },
+    { name: "has_kidney_disease", type: "boolean" },
+    { name: "has_serious_illness", type: "boolean" },
+    { name: "has_disability_over_40_percent", type: "boolean" },
+    { name: "has_other_health_condition", type: "boolean" },
+    { name: "other_health_condition_details", type: "text" },
+    { name: "is_orphan_under_18", type: "boolean" },
+    { name: "blood_group", type: "text" },
+    { name: "interested_in_blood_donation", type: "boolean" },
+    { name: "remarks", type: "text" },
+    { name: "created_at", type: "timestamp" },
+  ],
+  household_users: [
+    { name: "id", type: "uuid" },
+    { name: "user_id", type: "uuid" },
+    { name: "house_id", type: "uuid" },
+    { name: "created_at", type: "timestamptz" },
+  ],
+  approvals: [
+    { name: "id", type: "uuid" },
+    { name: "house_id", type: "uuid" },
+    { name: "approved_by", type: "uuid" },
+    { name: "approver_name", type: "text" },
+    { name: "approver_role", type: "text" },
+    { name: "status", type: "text" },
+    { name: "remark", type: "text" },
+    { name: "created_at", type: "timestamp" },
+  ],
+};
+
+function isBackupTableName(value: string): value is BackupTableName {
+  return Object.prototype.hasOwnProperty.call(BACKUP_TABLE_SCHEMA, value);
+}
+
+function pickAllowlistedBackupRow(
+  tableName: BackupTableName,
+  rawData: unknown,
+): Record<string, unknown> {
+  const source =
+    typeof rawData === "object" && rawData !== null && !Array.isArray(rawData)
+      ? (rawData as Record<string, unknown>)
+      : {};
+  const result: Record<string, unknown> = {};
+  for (const field of BACKUP_TABLE_SCHEMA[tableName]) {
+    result[field.name] = Object.prototype.hasOwnProperty.call(
+      source,
+      field.name,
+    )
+      ? (source[field.name] ?? null)
+      : null;
+  }
+  return result;
+}
 
 // --- Main handler -----------------------------------------------------------
 Deno.serve(async (req: Request): Promise<Response> => {
@@ -1843,6 +2012,237 @@ Deno.serve(async (req: Request): Promise<Response> => {
       return jsonErr("Forbidden", 403);
     }
 
+    case "export_backup": {
+      if (
+        !callerUser?.id ||
+        !caller.is_active ||
+        (!isAdmin && caller.role !== "committee")
+      ) {
+        return jsonErr(
+          "Forbidden: only active Admin or Committee accounts can export backups",
+          403,
+        );
+      }
+
+      const operation =
+        typeof body.operation === "string" ? body.operation.trim() : "";
+
+      if (operation === "start") {
+        const { data: snapshotMeta, error: snapErr } = await adminClient.rpc(
+          "create_backup_export_snapshot",
+          {
+            p_requesting_user_id: callerUser.id,
+            p_ttl_minutes: 30,
+          },
+        );
+        if (snapErr) {
+          console.error("export_backup start error:", snapErr.code ?? "rpc_error");
+          const msg = snapErr.message ?? "";
+          if (snapErr.code === "42501" || msg.includes("Forbidden")) {
+            return jsonErr(
+              "Forbidden: active admin or committee membership required for backup export",
+              403,
+            );
+          }
+          return jsonErr("Failed to create consistent backup snapshot", 500);
+        }
+        if (
+          typeof snapshotMeta !== "object" ||
+          snapshotMeta === null ||
+          Array.isArray(snapshotMeta)
+        ) {
+          return jsonErr("Invalid snapshot metadata returned by database", 500);
+        }
+        const meta = snapshotMeta as Record<string, unknown>;
+        return jsonOk({
+          job_id: meta.job_id,
+          snapshot_at: meta.snapshot_at,
+          expires_at: meta.expires_at,
+          expected_counts: meta.expected_counts,
+          page_size: BACKUP_PAGE_SIZE,
+          tables: BACKUP_TABLE_SCHEMA,
+        });
+      }
+
+      if (
+        operation !== "fetch_page" &&
+        operation !== "complete" &&
+        operation !== "abort"
+      ) {
+        return jsonErr(
+          "Invalid 'operation'. Valid: start | fetch_page | complete | abort",
+          400,
+        );
+      }
+
+      const jobId = typeof body.job_id === "string" ? body.job_id.trim() : "";
+      if (!UUID_RE.test(jobId)) {
+        return jsonErr("Valid 'job_id' UUID is required", 400);
+      }
+
+      const { data: job, error: jobErr } = await adminClient
+        .from("backup_export_jobs")
+        .select(
+          "id, requested_by_user_id, requested_by_role, status, snapshot_at, expires_at, expected_counts",
+        )
+        .eq("id", jobId)
+        .maybeSingle<{
+          id: string;
+          requested_by_user_id: string;
+          requested_by_role: string;
+          status: string;
+          snapshot_at: string;
+          expires_at: string;
+          expected_counts: Record<string, unknown>;
+        }>();
+
+      if (jobErr) {
+        console.error("export_backup job lookup:", jobErr.code ?? "query_error");
+        return jsonErr("Failed to load backup export job", 500);
+      }
+      if (!job) {
+        return jsonErr("Backup export job not found or already cleaned up", 404);
+      }
+      if (job.requested_by_user_id !== callerUser.id) {
+        return jsonErr("Forbidden: you do not own this backup export job", 403);
+      }
+
+      const nowIso = new Date().toISOString();
+
+      if (operation === "abort") {
+        const { error: abortErr } = await adminClient
+          .from("backup_export_jobs")
+          .delete()
+          .eq("id", jobId)
+          .eq("requested_by_user_id", callerUser.id);
+        if (abortErr) {
+          console.error("export_backup abort:", abortErr.code ?? "delete_error");
+          return jsonErr("Failed to clean up aborted backup snapshot", 500);
+        }
+        await adminClient
+          .from("backup_export_jobs")
+          .delete()
+          .lt("expires_at", nowIso);
+        return jsonOk({
+          aborted: true,
+          snapshot_deleted: true,
+          job_id: jobId,
+        });
+      }
+
+      if (job.status !== "active") {
+        return jsonErr("Backup export job is no longer active", 409);
+      }
+
+      const expiresAtMs = Date.parse(job.expires_at);
+      if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) {
+        await adminClient
+          .from("backup_export_jobs")
+          .delete()
+          .eq("id", jobId)
+          .eq("requested_by_user_id", callerUser.id);
+        await adminClient
+          .from("backup_export_jobs")
+          .delete()
+          .lt("expires_at", nowIso);
+        return jsonErr(
+          "Backup snapshot has expired. Please start a new export.",
+          410,
+        );
+      }
+
+      if (operation === "complete") {
+        const { error: completeErr } = await adminClient
+          .from("backup_export_jobs")
+          .delete()
+          .eq("id", jobId)
+          .eq("requested_by_user_id", callerUser.id);
+        if (completeErr) {
+          console.error(
+            "export_backup complete:",
+            completeErr.code ?? "delete_error",
+          );
+          return jsonErr("Failed to finalize and clean up backup snapshot", 500);
+        }
+        await adminClient
+          .from("backup_export_jobs")
+          .delete()
+          .lt("expires_at", nowIso);
+        return jsonOk({
+          completed: true,
+          snapshot_deleted: true,
+          job_id: jobId,
+        });
+      }
+
+      // operation === "fetch_page"
+      const rawTable = typeof body.table === "string" ? body.table.trim() : "";
+      if (!isBackupTableName(rawTable)) {
+        return jsonErr(
+          "Invalid 'table'. Valid: houses | house_details | members | household_users | approvals",
+          400,
+        );
+      }
+
+      const rawAfterSeq = body.after_seq;
+      const afterSeq = rawAfterSeq === undefined ? 0 : rawAfterSeq;
+      if (
+        typeof afterSeq !== "number" ||
+        !Number.isInteger(afterSeq) ||
+        afterSeq < 0
+      ) {
+        return jsonErr("'after_seq' must be a non-negative integer", 400);
+      }
+
+      const rawLimit = body.limit;
+      const requestedLimit =
+        rawLimit === undefined ? BACKUP_PAGE_SIZE : rawLimit;
+      if (
+        typeof requestedLimit !== "number" ||
+        !Number.isInteger(requestedLimit) ||
+        requestedLimit < 1
+      ) {
+        return jsonErr("'limit' must be a positive integer", 400);
+      }
+      const limit = Math.min(requestedLimit, BACKUP_PAGE_SIZE);
+
+      const { data: snapshotRows, error: pageErr } = await adminClient
+        .from("backup_export_snapshot_rows")
+        .select("seq, row_id, row_data")
+        .eq("job_id", jobId)
+        .eq("table_name", rawTable)
+        .gt("seq", afterSeq)
+        .order("seq", { ascending: true })
+        .limit(limit + 1);
+
+      if (pageErr) {
+        console.error(
+          "export_backup fetch_page:",
+          pageErr.code ?? "query_error",
+        );
+        return jsonErr("Failed to fetch snapshot page", 500);
+      }
+
+      const rawRows = snapshotRows ?? [];
+      const hasMore = rawRows.length > limit;
+      const pageRows = hasMore ? rawRows.slice(0, limit) : rawRows;
+      const rows = pageRows.map((entry) => ({
+        seq: entry.seq,
+        row_id: entry.row_id,
+        data: pickAllowlistedBackupRow(rawTable, entry.row_data),
+      }));
+      const nextAfterSeq =
+        rows.length > 0 ? rows[rows.length - 1].seq : afterSeq;
+
+      return jsonOk({
+        job_id: jobId,
+        table: rawTable,
+        rows,
+        has_more: hasMore,
+        next_after_seq: nextAfterSeq,
+      });
+    }
+
     // LIST (active admin or committee member)
     case "list": {
       if (!isAdmin && caller.role !== "committee") {
@@ -2745,7 +3145,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     // Unknown action
     default:
       return jsonErr(
-        `Unknown action '${action}'. Valid: profile | dashboard_summary | remove_household | archive_house | approve_household | list_households | get_household | get_member | create_household | save_house_details | save_member | list | create | update | remove | retry_auth_cleanup | reset_password | change_own_password`,
+        `Unknown action '${action}'. Valid: profile | dashboard_summary | remove_household | archive_house | approve_household | list_households | get_household | get_member | create_household | save_house_details | save_member | export_backup | list | create | update | remove | retry_auth_cleanup | reset_password | change_own_password`,
         400,
       );
   }

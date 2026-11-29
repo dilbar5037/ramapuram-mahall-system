@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'backup_export_service.dart';
 import 'health_conditions_section.dart';
 
 class _StaffManagementApi {
@@ -78,6 +80,28 @@ String _householdStatusLabel(Map<String, dynamic> household) {
       'Approval flag: ${approved ? 'approved' : 'not approved'}';
 }
 
+int? _resolveMemberAge(Map<String, dynamic> m) {
+  final rawDob = m['date_of_birth'];
+  if (rawDob != null && rawDob.toString().trim().isNotEmpty) {
+    final parsed = DateTime.tryParse(rawDob.toString().trim());
+    if (parsed != null) {
+      final now = StaffHouseholdManagementPage.testCurrentTimeProvider != null
+          ? StaffHouseholdManagementPage.testCurrentTimeProvider!()
+          : DateTime.now().toUtc().add(const Duration(hours: 5, minutes: 30));
+      int age = now.year - parsed.year;
+      if (now.month < parsed.month ||
+          (now.month == parsed.month && now.day < parsed.day)) {
+        age--;
+      }
+      return age;
+    }
+  }
+  final rawAge = m['age'];
+  if (rawAge is int) return rawAge;
+  if (rawAge != null) return int.tryParse(rawAge.toString());
+  return null;
+}
+
 class StaffHouseholdManagementPage extends StatelessWidget {
   const StaffHouseholdManagementPage({
     super.key,
@@ -103,6 +127,11 @@ class StaffHouseholdManagementPage extends StatelessWidget {
   /// Visible for testing: mock hook for current time in age calculations.
   @visibleForTesting
   static DateTime Function()? testCurrentTimeProvider;
+
+  /// Visible for testing: mock hook for capturing downloaded backup ZIP bytes.
+  @visibleForTesting
+  static Future<void> Function(String filename, Uint8List bytes)?
+  testBackupDownloadHandler;
 
   /// Visible for testing: constructs the staff household detail page.
   @visibleForTesting
@@ -157,6 +186,8 @@ class _HouseholdListPageState extends State<_HouseholdListPage> {
   bool _loading = true;
 
   bool _loadingMore = false;
+
+  bool _exporting = false;
 
   String? _error;
 
@@ -262,12 +293,40 @@ class _HouseholdListPageState extends State<_HouseholdListPage> {
     }
   }
 
+  void _applyHouseholdDetailSnapshot(Map<String, dynamic> detailResponse) {
+    final updatedHouse = _map(detailResponse['household']);
+    final houseId = updatedHouse['id']?.toString();
+    if (houseId == null || houseId.isEmpty) return;
+
+    final index = _households.indexWhere(
+      (item) => item['id']?.toString() == houseId,
+    );
+    if (index == -1 || !mounted) return;
+
+    final membersList = detailResponse['members'];
+    final nextRow = <String, dynamic>{
+      ..._households[index],
+      ...updatedHouse,
+      'details': detailResponse['details'],
+      if (membersList is List) 'member_count': membersList.length,
+    };
+
+    setState(() {
+      _households = [
+        ..._households.sublist(0, index),
+        nextRow,
+        ..._households.sublist(index + 1),
+      ];
+    });
+  }
+
   Future<void> _openHousehold(Map<String, dynamic> household) async {
     final removed = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
         builder: (_) => _HouseholdDetailPage(
           household: household,
           isAdmin: widget.isAdmin,
+          onHouseholdRefreshed: _applyHouseholdDetailSnapshot,
           onStatusChanged: () async {
             await _loadHouseholds(reset: true);
             await widget.onStatusChanged();
@@ -278,22 +337,234 @@ class _HouseholdListPageState extends State<_HouseholdListPage> {
 
     if (!mounted) return;
 
-    await _loadHouseholds(reset: true);
-
-    if (removed == true) await widget.onStatusChanged();
-
-    if (!mounted) return;
-
-    if (removed == true && mounted) {
+    if (removed == true) {
+      await _loadHouseholds(reset: true);
+      if (!mounted) return;
+      await widget.onStatusChanged();
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Household removed successfully')),
       );
     }
   }
 
+  Future<void> _startBackupExportFlow() async {
+    if (_exporting) return;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Row(
+          children: [
+            Icon(Icons.shield_outlined, color: _green, size: 22),
+            SizedBox(width: 8),
+            Expanded(child: Text('Export Full Mahall Backup')),
+          ],
+        ),
+        content: const Text(
+          'This backup exports all Mahall household records across all statuses '
+          '(official, incomplete, pending, approved, unclaimed, committee-managed, '
+          'and archived), regardless of the current search or filter.\n\n'
+          'Warning: The archive contains sensitive personal, contact, and medical/'
+          'health information. Store it securely and never share it over insecure '
+          'channels. Login PINs, passwords, and authentication tokens are excluded.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: _green,
+              foregroundColor: Colors.white,
+              elevation: 0,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            icon: const Icon(Icons.download_rounded, size: 18),
+            label: const Text('Confirm & Export'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+    await _runBackupExport();
+  }
+
+  Future<void> _runBackupExport() async {
+    if (_exporting || !mounted) return;
+
+    setState(() => _exporting = true);
+
+    final progressMessage = ValueNotifier<String>(
+      'Creating consistent database snapshot...',
+    );
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final progressRoute = DialogRoute<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => PopScope(
+        canPop: false,
+        child: AlertDialog(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+          ),
+          title: const Text('Exporting Full Backup'),
+          content: Row(
+            children: [
+              const SizedBox(
+                width: 24,
+                height: 24,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2.5,
+                  color: _green,
+                ),
+              ),
+              const SizedBox(width: 16),
+              Expanded(
+                child: ValueListenableBuilder<String>(
+                  valueListenable: progressMessage,
+                  builder: (_, message, _) => Text(message),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    unawaited(navigator.push(progressRoute));
+
+    void closeProgressAndStopSpinning() {
+      if (progressRoute.isActive) {
+        navigator.removeRoute(progressRoute);
+      }
+      if (mounted && _exporting) {
+        setState(() => _exporting = false);
+      }
+    }
+
+    var retryRequested = false;
+    try {
+      final result = await BackupExportService.exportFullBackup(
+        callApi: (action, values) =>
+            _StaffManagementApi.call(action, values: values),
+        downloadHandler: StaffHouseholdManagementPage.testBackupDownloadHandler,
+        nowProvider: StaffHouseholdManagementPage.testCurrentTimeProvider,
+        onProgress: (message) {
+          if (mounted) progressMessage.value = message;
+        },
+      );
+
+      closeProgressAndStopSpinning();
+      if (!mounted) return;
+
+      final counts = result.tableSummaries;
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+          ),
+          title: const Row(
+            children: [
+              Icon(Icons.check_circle_outline, color: _green, size: 24),
+              SizedBox(width: 8),
+              Expanded(child: Text('Backup Export Complete')),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Downloaded ${result.archiveFileName}'),
+              const SizedBox(height: 12),
+              Text('Houses: ${counts['houses']?.csvRowCount ?? 0}'),
+              Text(
+                'House Details: ${counts['house_details']?.csvRowCount ?? 0}',
+              ),
+              Text('Members: ${counts['members']?.csvRowCount ?? 0}'),
+              Text(
+                'Household Users: ${counts['household_users']?.csvRowCount ?? 0}',
+              ),
+              Text('Approvals: ${counts['approvals']?.csvRowCount ?? 0}'),
+              const SizedBox(height: 12),
+              const Text(
+                'All snapshot counts, record IDs, and household references were verified.',
+                style: TextStyle(fontSize: 12, color: Color(0xFF4B5563)),
+              ),
+            ],
+          ),
+          actions: [
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: _green,
+                foregroundColor: Colors.white,
+                elevation: 0,
+              ),
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('OK'),
+            ),
+          ],
+        ),
+      );
+    } catch (error) {
+      closeProgressAndStopSpinning();
+      if (mounted) {
+        final message = error
+            .toString()
+            .replaceFirst('Exception: ', '')
+            .replaceFirst('Bad state: ', '');
+        final shouldRetry = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+            ),
+            title: const Row(
+              children: [
+                Icon(Icons.error_outline, color: Color(0xFFD32F2F), size: 24),
+                SizedBox(width: 8),
+                Expanded(child: Text('Backup Export Failed')),
+              ],
+            ),
+            content: Text(
+              '$message\n\nNo partial backup was downloaded and temporary snapshot data was cleaned up.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: const Text('Close'),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: _green,
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                ),
+                onPressed: () => Navigator.of(ctx).pop(true),
+                child: const Text('Retry'),
+              ),
+            ],
+          ),
+        );
+        retryRequested = shouldRetry == true;
+      }
+    } finally {
+      closeProgressAndStopSpinning();
+      progressMessage.dispose();
+    }
+
+    if (retryRequested && mounted) {
+      await _runBackupExport();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final showExportLabel = MediaQuery.sizeOf(context).width >= 520;
 
     return Scaffold(
       backgroundColor: const Color(0xFFF5F7F6),
@@ -307,6 +578,40 @@ class _HouseholdListPageState extends State<_HouseholdListPage> {
           icon: const Icon(Icons.arrow_back),
         ),
         actions: [
+          if (showExportLabel)
+            Tooltip(
+              message: 'Export Data',
+              child: TextButton.icon(
+                onPressed: _exporting ? null : _startBackupExportFlow,
+                style: TextButton.styleFrom(foregroundColor: Colors.white),
+                icon: _exporting
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Icon(Icons.download_for_offline_outlined, size: 20),
+                label: Text(_exporting ? 'Exporting...' : 'Export Data'),
+              ),
+            )
+          else
+            IconButton(
+              tooltip: 'Export Data',
+              onPressed: _exporting ? null : _startBackupExportFlow,
+              icon: _exporting
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Icon(Icons.download_for_offline_outlined),
+            ),
           IconButton(
             tooltip: 'Refresh households',
             onPressed: _loading ? null : () => _loadHouseholds(reset: true),
@@ -332,7 +637,10 @@ class _HouseholdListPageState extends State<_HouseholdListPage> {
                       () => _loadHouseholds(reset: true),
                     );
                   },
-                  onSubmitted: (_) => _loadHouseholds(reset: true),
+                  onSubmitted: (_) {
+                    _searchDebounce?.cancel();
+                    _loadHouseholds(reset: true);
+                  },
                   decoration: InputDecoration(
                     hintText: 'Search by household number',
                     prefixIcon: const Icon(Icons.search),
@@ -387,6 +695,8 @@ class _HouseholdListPageState extends State<_HouseholdListPage> {
                   ),
                 ),
               ),
+              if (_loading && _households.isNotEmpty)
+                const LinearProgressIndicator(),
               if (_error != null && _households.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -401,7 +711,7 @@ class _HouseholdListPageState extends State<_HouseholdListPage> {
   }
 
   Widget _buildContent() {
-    if (_loading) {
+    if (_loading && _households.isEmpty) {
       return const Center(child: CircularProgressIndicator());
     }
 
@@ -510,18 +820,22 @@ class _HouseholdDetailPage extends StatefulWidget {
     required this.household,
     required this.isAdmin,
     required this.onStatusChanged,
+    this.onHouseholdRefreshed,
   });
 
   final Map<String, dynamic> household;
   final bool isAdmin;
   final Future<void> Function() onStatusChanged;
+  final ValueChanged<Map<String, dynamic>>? onHouseholdRefreshed;
 
   @override
   State<_HouseholdDetailPage> createState() => _HouseholdDetailPageState();
 }
 
 class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
-  late Future<Map<String, dynamic>> _householdFuture;
+  Map<String, dynamic>? _householdResponse;
+  bool _loading = true;
+  String? _error;
   bool _removing = false;
   bool _approving = false;
   bool _submitting = false;
@@ -531,15 +845,75 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
   @override
   void initState() {
     super.initState();
-    _householdFuture = _load();
+    unawaited(_load());
   }
 
-  Future<Map<String, dynamic>> _load() async =>
-      _StaffManagementApi.call('get_household', values: {'house_id': _houseId});
+  Future<void> _load({bool rethrowOnError = false}) async {
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
+
+    try {
+      final response = await _StaffManagementApi.call(
+        'get_household',
+        values: {'house_id': _houseId},
+      );
+      if (!mounted) return;
+      setState(() {
+        _householdResponse = response;
+        _error = null;
+      });
+      widget.onHouseholdRefreshed?.call(response);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _error = error.toString().replaceFirst('Exception: ', '');
+      });
+      if (rethrowOnError) rethrow;
+    } finally {
+      if (mounted) {
+        setState(() => _loading = false);
+      }
+    }
+  }
 
   Future<void> _refresh() async {
-    setState(() => _householdFuture = _load());
-    await _householdFuture;
+    if (_loading) return;
+    await _load();
+  }
+
+  void _applyRefreshedMember(Map<String, dynamic> updatedMember) {
+    final current = _householdResponse;
+    final updatedId = updatedMember['id']?.toString();
+    if (current == null || updatedId == null || updatedId.isEmpty) return;
+
+    final existingMembers = (current['members'] as List? ?? const [])
+        .map(_map)
+        .toList();
+    var replaced = false;
+    final nextMembers = <Map<String, dynamic>>[];
+    for (final m in existingMembers) {
+      if (m['id']?.toString() == updatedId) {
+        nextMembers.add(Map<String, dynamic>.from(updatedMember));
+        replaced = true;
+      } else {
+        nextMembers.add(m);
+      }
+    }
+    if (!replaced) return;
+
+    final nextResponse = <String, dynamic>{
+      ...current,
+      'members': nextMembers,
+    };
+    if (!mounted) return;
+    setState(() {
+      _householdResponse = nextResponse;
+    });
+    widget.onHouseholdRefreshed?.call(nextResponse);
   }
 
   void _openMember(Map<String, dynamic> member) {
@@ -548,6 +922,7 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
         builder: (_) => _StaffMemberDetailPage(
           member: member,
           resolvedAge: _resolveMemberAge(member),
+          onMemberRefreshed: _applyRefreshedMember,
         ),
       ),
     );
@@ -586,8 +961,7 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
       );
 
       approved = true;
-      setState(() => _householdFuture = _load());
-      await _householdFuture;
+      await _load(rethrowOnError: true);
 
       if (!mounted) return;
       await widget.onStatusChanged();
@@ -623,8 +997,7 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
       );
 
       if (!mounted) return;
-      setState(() => _householdFuture = _load());
-      await _householdFuture;
+      await _load(rethrowOnError: true);
 
       if (!mounted) return;
       await widget.onStatusChanged();
@@ -730,28 +1103,6 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
     }
   }
 
-  int? _resolveMemberAge(Map<String, dynamic> m) {
-    final rawDob = m['date_of_birth'];
-    if (rawDob != null && rawDob.toString().trim().isNotEmpty) {
-      final parsed = DateTime.tryParse(rawDob.toString().trim());
-      if (parsed != null) {
-        final now = StaffHouseholdManagementPage.testCurrentTimeProvider != null
-            ? StaffHouseholdManagementPage.testCurrentTimeProvider!()
-            : DateTime.now().toUtc().add(const Duration(hours: 5, minutes: 30));
-        int age = now.year - parsed.year;
-        if (now.month < parsed.month ||
-            (now.month == parsed.month && now.day < parsed.day)) {
-          age--;
-        }
-        return age;
-      }
-    }
-    final rawAge = m['age'];
-    if (rawAge is int) return rawAge;
-    if (rawAge != null) return int.tryParse(rawAge.toString());
-    return null;
-  }
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -775,43 +1126,57 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
           ),
           IconButton(
             tooltip: 'Refresh details',
-            onPressed: _removing || _approving ? null : _refresh,
+            onPressed: _removing || _approving || _loading ? null : _refresh,
             icon: const Icon(Icons.refresh),
           ),
           const SizedBox(width: 8),
         ],
       ),
-      body: FutureBuilder<Map<String, dynamic>>(
-        future: _householdFuture,
-        builder: (context, snapshot) {
-          if (snapshot.connectionState != ConnectionState.done) {
-            return const Center(child: CircularProgressIndicator());
-          }
+      body: _buildDetailBody(context),
+    );
+  }
 
-          if (snapshot.hasError) {
-            return _StateMessage(
-              icon: Icons.cloud_off_outlined,
-              title: 'Could not load household',
-              message: snapshot.error.toString(),
-              actionLabel: 'Try again',
-              onAction: _refresh,
-            );
-          }
+  Widget _buildDetailBody(BuildContext context) {
+    if (_loading && _householdResponse == null) {
+      return const Center(child: CircularProgressIndicator());
+    }
 
-          final response = snapshot.data!;
-          final house = _map(response['household']);
-          final details = response['details'] == null
-              ? null
-              : _map(response['details']);
-          final members = (response['members'] as List? ?? const [])
-              .map(_map)
-              .toList();
-          final isDraft =
-              house['status'] == 'draft' && house['is_approved'] != true;
-          final isPending =
-              house['status'] == 'pending' && house['is_approved'] != true;
+    if (_error != null && _householdResponse == null) {
+      return _StateMessage(
+        icon: Icons.cloud_off_outlined,
+        title: 'Could not load household',
+        message: _error!,
+        actionLabel: 'Try again',
+        onAction: _refresh,
+      );
+    }
 
-          return RefreshIndicator(
+    final response = _householdResponse!;
+    final house = _map(response['household']);
+    final details = response['details'] == null
+        ? null
+        : _map(response['details']);
+    final members = (response['members'] as List? ?? const [])
+        .map(_map)
+        .toList();
+    final isDraft =
+        house['status'] == 'draft' && house['is_approved'] != true;
+    final isPending =
+        house['status'] == 'pending' && house['is_approved'] != true;
+
+    return Column(
+      children: [
+        if (_loading) const LinearProgressIndicator(),
+        if (_error != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+            child: SizedBox(
+              width: double.infinity,
+              child: _ErrorBanner(message: _error!),
+            ),
+          ),
+        Expanded(
+          child: RefreshIndicator(
             onRefresh: _refresh,
             child: ListView(
               padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
@@ -1003,23 +1368,85 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
                   }),
               ],
             ),
-          );
-        },
-      ),
+          ),
+        ),
+      ],
     );
   }
 }
 
-class _StaffMemberDetailPage extends StatelessWidget {
+class _StaffMemberDetailPage extends StatefulWidget {
   final Map<String, dynamic> member;
   final int? resolvedAge;
+  final ValueChanged<Map<String, dynamic>>? onMemberRefreshed;
 
   const _StaffMemberDetailPage({
     required this.member,
     required this.resolvedAge,
+    this.onMemberRefreshed,
   });
 
+  @override
+  State<_StaffMemberDetailPage> createState() => _StaffMemberDetailPageState();
+}
+
+class _StaffMemberDetailPageState extends State<_StaffMemberDetailPage> {
   static const _green = Color(0xFF2E7D32);
+
+  late Map<String, dynamic> _member;
+  bool _hasRefreshed = false;
+  bool _refreshing = false;
+  String? _refreshError;
+
+  @override
+  void initState() {
+    super.initState();
+    _member = Map<String, dynamic>.from(widget.member);
+  }
+
+  Future<void> _refresh() async {
+    if (_refreshing) return;
+    final memberId = _member['id']?.toString().trim() ?? '';
+    if (memberId.isEmpty) {
+      setState(() {
+        _refreshError = 'Unable to refresh: missing member identifier.';
+      });
+      return;
+    }
+
+    setState(() {
+      _refreshing = true;
+      _refreshError = null;
+    });
+
+    try {
+      final response = await _StaffManagementApi.call(
+        'get_member',
+        values: {'member_id': memberId},
+      );
+      final rawMember = response['member'];
+      if (rawMember is! Map) {
+        throw Exception('Member details were not found in the server response.');
+      }
+      final refreshed = Map<String, dynamic>.from(rawMember);
+      if (!mounted) return;
+      setState(() {
+        _member = refreshed;
+        _hasRefreshed = true;
+        _refreshError = null;
+      });
+      widget.onMemberRefreshed?.call(refreshed);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _refreshError = error.toString().replaceFirst('Exception: ', '');
+      });
+    } finally {
+      if (mounted) {
+        setState(() => _refreshing = false);
+      }
+    }
+  }
 
   String _formatDob(Object? rawDob) {
     if (rawDob == null) return 'Not provided';
@@ -1040,123 +1467,189 @@ class _StaffMemberDetailPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final legacyNote = member['disease']?.toString().trim() ?? '';
+    final legacyNote = _member['disease']?.toString().trim() ?? '';
     final allMarkedNo = healthConditionSpecs.every(
-      (spec) => member[spec.key] == false,
+      (spec) => _member[spec.key] == false,
     );
     final otherDetails =
-        member['other_health_condition_details']?.toString().trim() ?? '';
+        _member['other_health_condition_details']?.toString().trim() ?? '';
+    final effectiveAge = _hasRefreshed
+        ? _resolveMemberAge(_member)
+        : (widget.resolvedAge ?? _resolveMemberAge(_member));
 
     return Scaffold(
       backgroundColor: const Color(0xFFF5F7F6),
       appBar: AppBar(
-        title: Text(_display(member['full_name'], fallback: 'Member Details')),
+        title: Text(_display(_member['full_name'], fallback: 'Member Details')),
         backgroundColor: _green,
         foregroundColor: Colors.white,
-      ),
-      body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 680),
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
-            children: [
-              _InfoCard(
-                title: 'Basic details',
-                children: [
-                  _InfoRow(
-                    label: 'Full name',
-                    value: _display(member['full_name']),
-                  ),
-                  _InfoRow(
-                    label: 'Gender',
-                    value: _display(member['gender']),
-                  ),
-                  _InfoRow(
-                    label: 'Date of birth',
-                    value: _formatDob(member['date_of_birth']),
-                  ),
-                  _InfoRow(
-                    label: 'Age',
-                    value: resolvedAge != null
-                        ? '$resolvedAge years'
-                        : 'Not provided',
-                  ),
-                  _InfoRow(
-                    label: 'Relation to head',
-                    value: _display(member['relation']),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              _InfoCard(
-                title: 'Personal & education',
-                children: [
-                  _InfoRow(
-                    label: 'Marital status',
-                    value: _display(member['marital_status']),
-                  ),
-                  _InfoRow(
-                    label: 'Education',
-                    value: _display(member['education']),
-                  ),
-                  _InfoRow(
-                    label: 'Occupation',
-                    value: _display(member['occupation']),
-                  ),
-                  _InfoRow(
-                    label: 'Madrasa education',
-                    value: _display(member['madrasa_education']),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              _InfoCard(
-                title: 'Health Conditions & Special Needs',
-                children: [
-                  if (legacyNote.isNotEmpty) ...[
-                    _InfoRow(
-                      label: 'Legacy Health Note (Preserved)',
-                      value: legacyNote,
+        actions: [
+          IconButton(
+            tooltip: 'Refresh member',
+            onPressed: _refreshing ? null : _refresh,
+            icon: _refreshing
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
                     ),
-                    const SizedBox(height: 4),
-                  ],
-                  if (allMarkedNo)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 8),
-                      child: Text(
-                        'None of these (All marked No)',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w600,
-                          color: _green,
-                        ),
-                      ),
-                    ),
-                  for (final spec in healthConditionSpecs)
-                    _InfoRow(
-                      label: spec.label,
-                      value: _triStateLabel(member[spec.key]),
-                    ),
-                  if (member['has_other_health_condition'] == true &&
-                      otherDetails.isNotEmpty)
-                    _InfoRow(
-                      label: 'Other condition details',
-                      value: otherDetails,
-                    ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              _InfoCard(
-                title: 'Remarks',
-                children: [
-                  _InfoRow(
-                    label: 'Remarks',
-                    value: _display(member['remarks']),
-                  ),
-                ],
-              ),
-            ],
+                  )
+                : const Icon(Icons.refresh),
           ),
-        ),
+          const SizedBox(width: 8),
+        ],
+      ),
+      body: Column(
+        children: [
+          if (_refreshing) const LinearProgressIndicator(),
+          if (_refreshError != null)
+            Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 680),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: _ErrorBanner(message: _refreshError!),
+                  ),
+                ),
+              ),
+            ),
+          Expanded(
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 680),
+                child: RefreshIndicator(
+                  onRefresh: _refresh,
+                  child: ListView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+                    children: [
+                      _InfoCard(
+                        title: 'Basic details',
+                        children: [
+                          _InfoRow(
+                            label: 'Full name',
+                            value: _display(_member['full_name']),
+                          ),
+                          _InfoRow(
+                            label: 'Gender',
+                            value: _display(_member['gender']),
+                          ),
+                          _InfoRow(
+                            label: 'Date of birth',
+                            value: _formatDob(_member['date_of_birth']),
+                          ),
+                          _InfoRow(
+                            label: 'Age',
+                            value: effectiveAge != null
+                                ? '$effectiveAge years'
+                                : 'Not provided',
+                          ),
+                          _InfoRow(
+                            label: 'Relation to head',
+                            value: _display(_member['relation']),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      _InfoCard(
+                        title: 'Personal & education',
+                        children: [
+                          _InfoRow(
+                            label: 'Marital status',
+                            value: _display(_member['marital_status']),
+                          ),
+                          _InfoRow(
+                            label: 'Education',
+                            value: _display(_member['education']),
+                          ),
+                          _InfoRow(
+                            label: 'Occupation',
+                            value: _display(_member['occupation']),
+                          ),
+                          _InfoRow(
+                            label: 'Madrasa education',
+                            value: _display(_member['madrasa_education']),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      _InfoCard(
+                        title: 'Health Conditions & Special Needs',
+                        children: [
+                          if (legacyNote.isNotEmpty) ...[
+                            _InfoRow(
+                              label: 'Legacy Health Note (Preserved)',
+                              value: legacyNote,
+                            ),
+                            const SizedBox(height: 4),
+                          ],
+                          if (allMarkedNo)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 8),
+                              child: Text(
+                                'None of these (All marked No)',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                  color: _green,
+                                ),
+                              ),
+                            ),
+                          for (final spec in healthConditionSpecs)
+                            _InfoRow(
+                              label: spec.label,
+                              value: _triStateLabel(_member[spec.key]),
+                            ),
+                          if (_member['has_other_health_condition'] == true &&
+                              otherDetails.isNotEmpty)
+                            _InfoRow(
+                              label: 'Other condition details',
+                              value: otherDetails,
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      _InfoCard(
+                        title: 'Additional Information',
+                        children: [
+                          _InfoRow(
+                            label: 'Orphan (under 18 years old)',
+                            value: _triStateLabel(
+                              _member['is_orphan_under_18'],
+                            ),
+                          ),
+                          _InfoRow(
+                            label: 'Blood Group',
+                            value: _display(_member['blood_group']),
+                          ),
+                          _InfoRow(
+                            label: 'Interested in donating blood?',
+                            value: _triStateLabel(
+                              _member['interested_in_blood_donation'],
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      _InfoCard(
+                        title: 'Remarks',
+                        children: [
+                          _InfoRow(
+                            label: 'Remarks',
+                            value: _display(_member['remarks']),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

@@ -16,7 +16,11 @@ const List<HealthConditionSpec> healthConditionSpecs = [
   HealthConditionSpec(key: 'has_kidney_disease', label: 'Kidney disease'),
   HealthConditionSpec(
     key: 'has_serious_illness',
-    label: 'Serious illness (Maraka disease)',
+    label: 'Serious illness',
+  ),
+  HealthConditionSpec(
+    key: 'has_disability_over_40_percent',
+    label: 'Disability above 40%',
   ),
   HealthConditionSpec(
     key: 'has_other_health_condition',
@@ -328,7 +332,7 @@ class HealthConditionsSection extends StatelessWidget {
           SizedBox(
             width: 88,
             child: Center(
-              child: _AnswerButton(
+              child: TriStateAnswerButton(
                 key: ValueKey('health_${spec.key}_yes'),
                 semanticsLabel: '${spec.label}: Yes',
                 label: 'Yes',
@@ -343,7 +347,7 @@ class HealthConditionsSection extends StatelessWidget {
           SizedBox(
             width: 88,
             child: Center(
-              child: _AnswerButton(
+              child: TriStateAnswerButton(
                 key: ValueKey('health_${spec.key}_no'),
                 semanticsLabel: '${spec.label}: No',
                 label: 'No',
@@ -413,7 +417,7 @@ class HealthConditionsSection extends StatelessWidget {
           Row(
             children: [
               Expanded(
-                child: _AnswerButton(
+                child: TriStateAnswerButton(
                   key: ValueKey('health_${spec.key}_yes'),
                   semanticsLabel: '${spec.label}: Yes',
                   label: 'Yes',
@@ -425,7 +429,7 @@ class HealthConditionsSection extends StatelessWidget {
               ),
               const SizedBox(width: 10),
               Expanded(
-                child: _AnswerButton(
+                child: TriStateAnswerButton(
                   key: ValueKey('health_${spec.key}_no'),
                   semanticsLabel: '${spec.label}: No',
                   label: 'No',
@@ -592,7 +596,149 @@ class HealthConditionsSection extends StatelessWidget {
   }
 }
 
-class _AnswerButton extends StatelessWidget {
+/// Responsive Yes/No tri-state selector matching [HealthConditionsSection].
+class TriStateBooleanField extends StatelessWidget {
+  final String fieldKey;
+  final String label;
+  final bool? value;
+  final ValueChanged<bool> onSelectChoice;
+
+  const TriStateBooleanField({
+    super.key,
+    required this.fieldKey,
+    required this.label,
+    required this.value,
+    required this.onSelectChoice,
+  });
+
+  static const _green = Color(0xFF2E7D32);
+  static const _greenTintRow = Color(0xFFF6FBF6);
+  static const _slateNo = Color(0xFF475569);
+  static const _borderColor = Color(0xFFE5E7EB);
+
+  @override
+  Widget build(BuildContext context) {
+    final isYes = value == true;
+    final isNo = value == false;
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth >= 380) {
+          return Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: isYes ? _greenTintRow : Colors.white,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: isYes ? const Color(0xFFA5D6A7) : _borderColor,
+              ),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.only(right: 12),
+                    child: Text(
+                      label,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: isYes ? FontWeight.w600 : FontWeight.w500,
+                        color: const Color(0xFF111827),
+                      ),
+                    ),
+                  ),
+                ),
+                SizedBox(
+                  width: 88,
+                  child: Center(
+                    child: TriStateAnswerButton(
+                      key: ValueKey('${fieldKey}_yes'),
+                      semanticsLabel: '$label: Yes',
+                      label: 'Yes',
+                      selected: isYes,
+                      selectedColor: _green,
+                      minHeight: 40,
+                      onTap: () => onSelectChoice(true),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                SizedBox(
+                  width: 88,
+                  child: Center(
+                    child: TriStateAnswerButton(
+                      key: ValueKey('${fieldKey}_no'),
+                      semanticsLabel: '$label: No',
+                      label: 'No',
+                      selected: isNo,
+                      selectedColor: _slateNo,
+                      minHeight: 40,
+                      onTap: () => onSelectChoice(false),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        }
+
+        return Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: isYes ? _greenTintRow : const Color(0xFFF9FAFB),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: isYes ? const Color(0xFFA5D6A7) : _borderColor,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                label,
+                style: const TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: Color(0xFF111827),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: TriStateAnswerButton(
+                      key: ValueKey('${fieldKey}_yes'),
+                      semanticsLabel: '$label: Yes',
+                      label: 'Yes',
+                      selected: isYes,
+                      selectedColor: _green,
+                      minHeight: 44,
+                      onTap: () => onSelectChoice(true),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: TriStateAnswerButton(
+                      key: ValueKey('${fieldKey}_no'),
+                      semanticsLabel: '$label: No',
+                      label: 'No',
+                      selected: isNo,
+                      selectedColor: _slateNo,
+                      minHeight: 44,
+                      onTap: () => onSelectChoice(false),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class TriStateAnswerButton extends StatelessWidget {
   final String semanticsLabel;
   final String label;
   final bool selected;
@@ -600,7 +746,7 @@ class _AnswerButton extends StatelessWidget {
   final double minHeight;
   final VoidCallback onTap;
 
-  const _AnswerButton({
+  const TriStateAnswerButton({
     super.key,
     required this.semanticsLabel,
     required this.label,

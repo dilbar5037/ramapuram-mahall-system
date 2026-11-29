@@ -1,8 +1,15 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:archive/archive.dart';
+import 'package:csv/csv.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'package:web_app/backup_export_service.dart';
 import 'package:web_app/home_page.dart';
 import 'package:web_app/house_details_page.dart';
 import 'package:web_app/login_page.dart';
@@ -64,6 +71,13 @@ void main() {
   testWidgets('Admin only: no Switch Module option is displayed', (
     tester,
   ) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
     app_session.Session.instance.authorizedModules = ['admin'];
     app_session.Session.instance.activeModule = 'admin';
 
@@ -85,6 +99,13 @@ void main() {
   testWidgets('Committee only: no Switch Module option is displayed', (
     tester,
   ) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
     app_session.Session.instance.authorizedModules = ['committee'];
     app_session.Session.instance.activeModule = 'committee';
 
@@ -441,30 +462,31 @@ void main() {
   );
 
   testWidgets(
-    'Resident first insert with zero members opens Family Members list page, Add Family Members opens member form, and back returns to previous route',
+    'Resident first-time household details autosave without button, return to Home, refresh Home card, and keep View / Manage Members accessible',
     (tester) async {
       tester.view.physicalSize = const Size(800, 1400);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       addTearDown(() {
+        HomePage.testFetchStatusHandler = null;
+        HomePage.testFetchHouseDetailsHandler = null;
+        HomePage.testFetchMemberCountHandler = null;
         HouseDetailsPage.testSaveHandler = null;
-        HouseDetailsPage.testHasMembersHandler = null;
         MembersListPage.testFetchMembersHandler = null;
       });
 
       bool saveCalled = false;
-      bool hasMembersChecked = false;
       Map<String, dynamic>? savedPayload;
+
+      HomePage.testFetchStatusHandler = (houseId) async => 'draft';
+      HomePage.testFetchHouseDetailsHandler = (houseId) async => savedPayload;
+      HomePage.testFetchMemberCountHandler = (houseId) async => 0;
 
       HouseDetailsPage.testSaveHandler = (payload, {required isEdit}) async {
         saveCalled = true;
-        savedPayload = payload;
+        savedPayload = <String, dynamic>{...?savedPayload, ...payload};
         expect(isEdit, isFalse);
-      };
-      HouseDetailsPage.testHasMembersHandler = (houseId) async {
-        hasMembersChecked = true;
-        return false; // No existing members
       };
       MembersListPage.testFetchMembersHandler = (houseId) async {
         return []; // Empty members list
@@ -472,21 +494,22 @@ void main() {
 
       await tester.pumpWidget(
         const MaterialApp(
-          home: Scaffold(
-            body: HouseDetailsPage(
-              houseId: 'house-first-time-1',
-              houseNumber: '101',
-              autoNavigateToAddMemberOnFirstSave: true,
-            ),
-          ),
+          home: HomePage(houseId: 'house-first-time-1', houseNumber: '101'),
         ),
       );
       await tester.pumpAndSettle();
 
-      // Verify on HouseDetailsPage
+      // Empty state initially -> tap Fill House Details
       expect(find.text('Fill House Details'), findsOneWidget);
+      await tester.tap(find.text('Fill House Details'));
+      await tester.pumpAndSettle();
 
-      // Enter required fields
+      // Verify on HouseDetailsPage with no manual Save/Update button
+      expect(find.text('Fill House Details'), findsOneWidget);
+      expect(find.text('Save Details'), findsNothing);
+      expect(find.text('Update Details'), findsNothing);
+
+      // Enter required fields -> autosaves cleanly without a button
       await tester.enterText(
         find.widgetWithText(TextFormField, 'Family head name'),
         'Ahmed Ali',
@@ -499,35 +522,40 @@ void main() {
         find.widgetWithText(TextFormField, '10-digit mobile number'),
         '9876543210',
       );
-
-      // Tap Save
-      await tester.ensureVisible(find.text('Save Details'));
-      await tester.tap(find.text('Save Details'));
+      await tester.pump(const Duration(milliseconds: 750));
       await tester.pumpAndSettle();
 
       expect(saveCalled, isTrue);
-      expect(hasMembersChecked, isTrue);
       expect(savedPayload?['head_name'], 'Ahmed Ali');
       expect(savedPayload?['house_name'], 'Darul Aman');
       expect(savedPayload?['phone_number'], '9876543210');
+      expect(find.text('All changes saved'), findsOneWidget);
 
-      // Verify route transitioned to MembersListPage (Family Members list page)
+      // Back navigation returns cleanly to Home and refreshes the household card
+      await tester.tap(find.byIcon(Icons.arrow_back_rounded));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(HouseDetailsPage), findsNothing);
+      expect(find.byType(HomePage), findsOneWidget);
+      expect(find.text('Ahmed Ali'), findsWidgets);
+      expect(find.text('Darul Aman'), findsWidgets);
+      expect(find.text('View / Manage Members'), findsOneWidget);
+
+      // Residents can still open View / Manage Members -> Add Family Members -> Back
+      await tester.tap(find.text('View / Manage Members'));
+      await tester.pumpAndSettle();
+
       expect(find.byType(MembersListPage), findsOneWidget);
-      expect(find.byType(HouseDetailsPage), findsNothing); // replaced!
       expect(find.text('Family Member List'), findsOneWidget);
       expect(find.text('No Members Added'), findsOneWidget);
       expect(find.text('Add Family Members'), findsOneWidget);
-      expect(
-        find.byType(MemberFormPage),
-        findsNothing,
-      ); // did NOT open MemberFormPage directly
 
-      // Tap 'Add Family Members' opens MemberFormPage
       await tester.tap(find.text('Add Family Members'));
       await tester.pumpAndSettle();
 
       expect(find.byType(MemberFormPage), findsOneWidget);
-      expect(find.text('Add Member'), findsWidgets);
+      expect(find.text('Save Member'), findsNothing);
+      expect(find.text('Update Member'), findsNothing);
 
       // Back navigation from MemberFormPage returns to MembersListPage
       await tester.tap(find.byIcon(Icons.arrow_back_rounded));
@@ -536,17 +564,17 @@ void main() {
       expect(find.byType(MemberFormPage), findsNothing);
       expect(find.byType(MembersListPage), findsOneWidget);
 
-      // Back navigation from MembersListPage pops back to root (leaving HouseDetailsPage unvisited)
+      // Back navigation from MembersListPage returns to HomePage
       await tester.tap(find.byIcon(Icons.arrow_back_rounded));
       await tester.pumpAndSettle();
 
       expect(find.byType(MembersListPage), findsNothing);
-      expect(find.byType(HouseDetailsPage), findsNothing);
+      expect(find.byType(HomePage), findsOneWidget);
     },
   );
 
   testWidgets(
-    'Resident existing record update does not redirect to MemberFormPage or MembersListPage',
+    'Resident existing record autosave updates without button and does not redirect to MemberFormPage or MembersListPage',
     (tester) async {
       tester.view.physicalSize = const Size(800, 1400);
       tester.view.devicePixelRatio = 1;
@@ -554,20 +582,16 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
       addTearDown(() {
         HouseDetailsPage.testSaveHandler = null;
-        HouseDetailsPage.testHasMembersHandler = null;
         MembersListPage.testFetchMembersHandler = null;
       });
 
       bool saveCalled = false;
-      bool hasMembersChecked = false;
+      Map<String, dynamic>? updatedPayload;
 
       HouseDetailsPage.testSaveHandler = (payload, {required isEdit}) async {
         saveCalled = true;
+        updatedPayload = payload;
         expect(isEdit, isTrue);
-      };
-      HouseDetailsPage.testHasMembersHandler = (houseId) async {
-        hasMembersChecked = true;
-        return false;
       };
 
       await tester.pumpWidget(
@@ -590,21 +614,26 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Edit House Details'), findsOneWidget);
+      expect(find.text('Update Details'), findsNothing);
+      expect(find.text('Save Details'), findsNothing);
 
-      // Tap Save
-      await tester.ensureVisible(find.text('Update Details'));
-      await tester.tap(find.text('Update Details'));
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'House name'),
+        'Baitul Noor Updated',
+      );
+      await tester.pump(const Duration(milliseconds: 750));
       await tester.pumpAndSettle();
 
       expect(saveCalled, isTrue);
-      expect(hasMembersChecked, isFalse); // never checked for edit mode!
+      expect(updatedPayload, {'house_name': 'Baitul Noor Updated'});
+      expect(find.text('All changes saved'), findsOneWidget);
       expect(find.byType(MembersListPage), findsNothing);
       expect(find.byType(MemberFormPage), findsNothing);
     },
   );
 
   testWidgets(
-    'Staff first insert does not redirect to MemberFormPage or MembersListPage',
+    'First insert autosaves without button and does not redirect to MemberFormPage or MembersListPage',
     (tester) async {
       tester.view.physicalSize = const Size(800, 1400);
       tester.view.devicePixelRatio = 1;
@@ -612,35 +641,30 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
       addTearDown(() {
         HouseDetailsPage.testSaveHandler = null;
-        HouseDetailsPage.testHasMembersHandler = null;
         MembersListPage.testFetchMembersHandler = null;
       });
 
       bool saveCalled = false;
-      bool hasMembersChecked = false;
 
       HouseDetailsPage.testSaveHandler = (payload, {required isEdit}) async {
         saveCalled = true;
         expect(isEdit, isFalse);
       };
-      HouseDetailsPage.testHasMembersHandler = (houseId) async {
-        hasMembersChecked = true;
-        return false;
-      };
 
-      // Staff or default caller does NOT set autoNavigateToAddMemberOnFirstSave (defaults to false)
       await tester.pumpWidget(
         const MaterialApp(
           home: Scaffold(
             body: HouseDetailsPage(
               houseId: 'house-staff-1',
               houseNumber: '101',
-              autoNavigateToAddMemberOnFirstSave: false,
             ),
           ),
         ),
       );
       await tester.pumpAndSettle();
+
+      expect(find.text('Save Details'), findsNothing);
+      expect(find.text('Update Details'), findsNothing);
 
       await tester.enterText(
         find.widgetWithText(TextFormField, 'Family head name'),
@@ -654,23 +678,18 @@ void main() {
         find.widgetWithText(TextFormField, '10-digit mobile number'),
         '9876543210',
       );
-
-      await tester.ensureVisible(find.text('Save Details'));
-      await tester.tap(find.text('Save Details'));
+      await tester.pump(const Duration(milliseconds: 750));
       await tester.pumpAndSettle();
 
       expect(saveCalled, isTrue);
-      expect(
-        hasMembersChecked,
-        isFalse,
-      ); // never checks members because flag is false
+      expect(find.text('All changes saved'), findsOneWidget);
       expect(find.byType(MembersListPage), findsNothing);
       expect(find.byType(MemberFormPage), findsNothing);
     },
   );
 
   testWidgets(
-    'Existing members does not redirect to MemberFormPage or MembersListPage',
+    'Autosave failure keeps Retry visible on HouseDetailsPage and does not redirect to MemberFormPage or MembersListPage',
     (tester) async {
       tester.view.physicalSize = const Size(800, 1400);
       tester.view.devicePixelRatio = 1;
@@ -678,65 +697,6 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
       addTearDown(() {
         HouseDetailsPage.testSaveHandler = null;
-        HouseDetailsPage.testHasMembersHandler = null;
-        MembersListPage.testFetchMembersHandler = null;
-      });
-
-      bool saveCalled = false;
-
-      HouseDetailsPage.testSaveHandler = (payload, {required isEdit}) async {
-        saveCalled = true;
-      };
-      HouseDetailsPage.testHasMembersHandler = (houseId) async {
-        return true; // Already has members!
-      };
-
-      await tester.pumpWidget(
-        const MaterialApp(
-          home: Scaffold(
-            body: HouseDetailsPage(
-              houseId: 'house-with-members-1',
-              houseNumber: '101',
-              autoNavigateToAddMemberOnFirstSave: true,
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      await tester.enterText(
-        find.widgetWithText(TextFormField, 'Family head name'),
-        'Ahmed Ali',
-      );
-      await tester.enterText(
-        find.widgetWithText(TextFormField, 'House name'),
-        'Darul Aman',
-      );
-      await tester.enterText(
-        find.widgetWithText(TextFormField, '10-digit mobile number'),
-        '9876543210',
-      );
-
-      await tester.ensureVisible(find.text('Save Details'));
-      await tester.tap(find.text('Save Details'));
-      await tester.pumpAndSettle();
-
-      expect(saveCalled, isTrue);
-      expect(find.byType(MembersListPage), findsNothing);
-      expect(find.byType(MemberFormPage), findsNothing);
-    },
-  );
-
-  testWidgets(
-    'Save failure does not redirect to MemberFormPage or MembersListPage',
-    (tester) async {
-      tester.view.physicalSize = const Size(800, 1400);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-      addTearDown(() {
-        HouseDetailsPage.testSaveHandler = null;
-        HouseDetailsPage.testHasMembersHandler = null;
         MembersListPage.testFetchMembersHandler = null;
       });
 
@@ -750,7 +710,6 @@ void main() {
             body: HouseDetailsPage(
               houseId: 'house-fail-1',
               houseNumber: '101',
-              autoNavigateToAddMemberOnFirstSave: true,
             ),
           ),
         ),
@@ -769,16 +728,13 @@ void main() {
         find.widgetWithText(TextFormField, '10-digit mobile number'),
         '9876543210',
       );
-
-      await tester.ensureVisible(find.text('Save Details'));
-      await tester.tap(find.text('Save Details'));
+      await tester.pump(const Duration(milliseconds: 750));
       await tester.pumpAndSettle();
 
+      expect(find.text('Save failed / connection problem'), findsOneWidget);
       expect(find.textContaining('Database connection failed'), findsOneWidget);
-      expect(
-        find.byType(HouseDetailsPage),
-        findsOneWidget,
-      ); // still on HouseDetailsPage
+      expect(find.text('Retry'), findsOneWidget);
+      expect(find.byType(HouseDetailsPage), findsOneWidget);
       expect(find.byType(MembersListPage), findsNothing);
       expect(find.byType(MemberFormPage), findsNothing);
     },
@@ -965,9 +921,67 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Prominent Finish & Submit button and secondary Add Family Members button
+      // Prominent Finish & Submit button and compact bottom-right Add Member button
       expect(find.text('Finish & Submit'), findsOneWidget);
-      expect(find.text('Add Family Members'), findsOneWidget);
+      expect(find.text('Add Member'), findsOneWidget);
+      final submitRect = tester.getRect(
+        find.ancestor(
+          of: find.text('Finish & Submit'),
+          matching: find.bySubtype<ButtonStyleButton>(),
+        ),
+      );
+      final addMemberRect = tester.getRect(
+        find.ancestor(
+          of: find.text('Add Member'),
+          matching: find.bySubtype<ButtonStyleButton>(),
+        ),
+      );
+      expect(addMemberRect.width, lessThan(submitRect.width));
+      expect(addMemberRect.height, inInclusiveRange(44, 48));
+      expect(addMemberRect.right, closeTo(submitRect.right, 1.0));
+      // Centered within content maxWidth (480 - 32 = 448), not full viewport (800)
+      expect(submitRect.width, closeTo(448.0, 1.0));
+      expect(submitRect.center.dx, closeTo(400.0, 1.0));
+
+      // Verify desktop (1200px) and mobile (360px) responsive layout without overflow
+      tester.view.physicalSize = const Size(1200, 900);
+      await tester.pumpAndSettle();
+      final desktopSubmitRect = tester.getRect(
+        find.ancestor(
+          of: find.text('Finish & Submit'),
+          matching: find.bySubtype<ButtonStyleButton>(),
+        ),
+      );
+      final desktopAddRect = tester.getRect(
+        find.ancestor(
+          of: find.text('Add Member'),
+          matching: find.bySubtype<ButtonStyleButton>(),
+        ),
+      );
+      expect(desktopSubmitRect.width, closeTo(448.0, 1.0));
+      expect(desktopSubmitRect.center.dx, closeTo(600.0, 1.0));
+      expect(desktopAddRect.right, closeTo(desktopSubmitRect.right, 1.0));
+
+      tester.view.physicalSize = const Size(360, 800);
+      await tester.pumpAndSettle();
+      final mobileSubmitRect = tester.getRect(
+        find.ancestor(
+          of: find.text('Finish & Submit'),
+          matching: find.bySubtype<ButtonStyleButton>(),
+        ),
+      );
+      final mobileAddRect = tester.getRect(
+        find.ancestor(
+          of: find.text('Add Member'),
+          matching: find.bySubtype<ButtonStyleButton>(),
+        ),
+      );
+      expect(mobileSubmitRect.width, closeTo(328.0, 1.0));
+      expect(mobileAddRect.right, closeTo(mobileSubmitRect.right, 1.0));
+      expect(tester.takeException(), isNull);
+
+      tester.view.physicalSize = const Size(800, 1400);
+      await tester.pumpAndSettle();
 
       // Tap Finish & Submit
       await tester.tap(find.text('Finish & Submit'));
@@ -1060,8 +1074,8 @@ void main() {
       // Duplicate submission protection: Finish & Submit is removed
       expect(find.text('Finish & Submit'), findsNothing);
 
-      // Add Family Members remains available
-      expect(find.text('Add Family Members'), findsOneWidget);
+      // Add Member remains available
+      expect(find.text('Add Member'), findsOneWidget);
 
       // Technical status words are hidden from resident
       expect(find.text('Pending'), findsNothing);
@@ -1112,7 +1126,7 @@ void main() {
 
     // Incomplete house details prevent submission: Finish & Submit is not shown
     expect(find.text('Finish & Submit'), findsNothing);
-    expect(find.text('Add Family Members'), findsOneWidget);
+    expect(find.text('Add Member'), findsOneWidget);
   });
 
   testWidgets(
@@ -1281,7 +1295,8 @@ void main() {
       expect(find.text('Bedridden person'), findsOneWidget);
       expect(find.text('Cancer'), findsOneWidget);
       expect(find.text('Kidney disease'), findsOneWidget);
-      expect(find.text('Serious illness (Maraka disease)'), findsOneWidget);
+      expect(find.text('Serious illness'), findsOneWidget);
+      expect(find.text('Disability above 40%'), findsOneWidget);
       expect(find.text('Other health condition'), findsOneWidget);
       expect(find.text('None of these'), findsOneWidget);
       expect(find.text('Remarks'), findsOneWidget);
@@ -1328,6 +1343,7 @@ void main() {
                 'has_cancer': false,
                 'has_kidney_disease': false,
                 'has_serious_illness': false,
+                'has_disability_over_40_percent': false,
                 'has_other_health_condition': false,
                 'remarks': 'Needs follow-up',
               },
@@ -1354,6 +1370,7 @@ void main() {
       expect(find.text('Disease / Chronic Illness'), findsNothing);
       expect(find.text('Health Conditions & Special Needs'), findsOneWidget);
       expect(find.text('Bedridden person'), findsOneWidget);
+      expect(find.text('Disability above 40%'), findsOneWidget);
       expect(find.text('Other health condition'), findsOneWidget);
       expect(find.text('None of these (All marked No)'), findsOneWidget);
       expect(find.text('Remarks'), findsWidgets);
@@ -1424,7 +1441,7 @@ void main() {
 
       Map<String, dynamic>? savedPayload;
       MemberFormPage.testSaveHandler = (payload, {required isEdit}) async {
-        savedPayload = payload;
+        savedPayload = <String, dynamic>{...?savedPayload, ...payload};
       };
       addTearDown(() => MemberFormPage.testSaveHandler = null);
 
@@ -1469,9 +1486,9 @@ void main() {
       await tester.tap(find.text('Male').last);
       await tester.pumpAndSettle();
 
-      // Tap Save Member
-      await tester.ensureVisible(find.text('Save Member'));
-      await tester.tap(find.text('Save Member'));
+      // Autosave completes without a Save Member button
+      expect(find.text('Save Member'), findsNothing);
+      await tester.pump(const Duration(milliseconds: 750));
       await tester.pumpAndSettle();
 
       expect(savedPayload, isNotNull);
@@ -1493,7 +1510,7 @@ void main() {
 
       Map<String, dynamic>? savedPayload;
       MemberFormPage.testSaveHandler = (payload, {required isEdit}) async {
-        savedPayload = payload;
+        savedPayload = <String, dynamic>{...?savedPayload, ...payload};
       };
       addTearDown(() => MemberFormPage.testSaveHandler = null);
 
@@ -1533,13 +1550,10 @@ void main() {
         findsNothing,
       );
 
-      // Enter manual age
+      // Enter manual age -> autosaves without Update Member button
+      expect(find.text('Update Member'), findsNothing);
       await tester.enterText(find.widgetWithText(TextFormField, 'Years'), '27');
-      await tester.pumpAndSettle();
-
-      // Save (in edit mode, button says Update Member)
-      await tester.ensureVisible(find.text('Update Member'));
-      await tester.tap(find.text('Update Member'));
+      await tester.pump(const Duration(milliseconds: 750));
       await tester.pumpAndSettle();
 
       expect(savedPayload, isNotNull);
@@ -3023,7 +3037,7 @@ void main() {
 
       Map<String, dynamic>? savedPayload;
       MemberFormPage.testSaveHandler = (payload, {required isEdit}) async {
-        savedPayload = payload;
+        savedPayload = <String, dynamic>{...?savedPayload, ...payload};
       };
       addTearDown(() => MemberFormPage.testSaveHandler = null);
 
@@ -3049,12 +3063,13 @@ void main() {
 
       await openPushedForm(tester, const MemberFormPage(houseId: 'house-123'));
 
-      // All 5 conditions start unselected (no semantics selected) and Please specify hidden
+      // All 6 conditions start unselected (no semantics selected) and Please specify hidden
       for (final label in const [
         'Bedridden person',
         'Cancer',
         'Kidney disease',
-        'Serious illness (Maraka disease)',
+        'Serious illness',
+        'Disability above 40%',
         'Other health condition',
       ]) {
         expect(
@@ -3066,13 +3081,20 @@ void main() {
           containsSemantics(isSelected: false),
         );
       }
+      // Verify ordering: Disability above 40% is after Serious illness and before Other health condition
+      final seriousY = tester.getTopLeft(find.text('Serious illness')).dy;
+      final disabilityY =
+          tester.getTopLeft(find.text('Disability above 40%')).dy;
+      final otherY = tester.getTopLeft(find.text('Other health condition')).dy;
+      expect(seriousY < disabilityY, isTrue);
+      expect(disabilityY < otherY, isTrue);
       expect(
         tester.getSemantics(find.bySemanticsLabel('None of these')),
         containsSemantics(isSelected: false),
       );
       expect(find.text('Please specify'), findsNothing);
 
-      // Select Yes for multiple conditions, No for one, leave two unanswered
+      // Select Yes for multiple conditions, No for Bedridden, leave 3 unanswered
       await tester.ensureVisible(
         find.byKey(const ValueKey('health_has_cancer_yes')),
       );
@@ -3089,7 +3111,7 @@ void main() {
         containsSemantics(isSelected: false),
       );
 
-      // Fill required Name & Gender, leave kidney & other unanswered
+      // Fill required Name & Gender, leave kidney, disability & other unanswered
       await tester.ensureVisible(
         find.widgetWithText(TextFormField, 'Member full name'),
       );
@@ -3103,17 +3125,16 @@ void main() {
       await tester.tap(find.byType(DropdownButtonFormField<String>).first);
       await tester.pumpAndSettle();
       await tester.tap(find.text('Male').last);
+      await tester.pump(const Duration(milliseconds: 750));
       await tester.pumpAndSettle();
 
-      await tester.ensureVisible(find.text('Save Member'));
-      await tester.tap(find.text('Save Member'));
-      await tester.pumpAndSettle();
-
+      expect(find.text('Save Member'), findsNothing);
       expect(savedPayload, isNotNull);
       expect(savedPayload!['is_bedridden'], isFalse);
       expect(savedPayload!['has_cancer'], isTrue);
       expect(savedPayload!['has_kidney_disease'], isNull);
       expect(savedPayload!['has_serious_illness'], isTrue);
+      expect(savedPayload!['has_disability_over_40_percent'], isNull);
       expect(savedPayload!['has_other_health_condition'], isNull);
       expect(savedPayload!['other_health_condition_details'], isNull);
       expect(savedPayload!.containsKey('disease'), isFalse);
@@ -3130,7 +3151,7 @@ void main() {
 
       Map<String, dynamic>? savedPayload;
       MemberFormPage.testSaveHandler = (payload, {required isEdit}) async {
-        savedPayload = payload;
+        savedPayload = <String, dynamic>{...?savedPayload, ...payload};
       };
       addTearDown(() => MemberFormPage.testSaveHandler = null);
 
@@ -3146,17 +3167,16 @@ void main() {
       await tester.tap(find.byType(DropdownButtonFormField<String>).first);
       await tester.pumpAndSettle();
       await tester.tap(find.text('Female').last);
+      await tester.pump(const Duration(milliseconds: 750));
       await tester.pumpAndSettle();
 
-      await tester.ensureVisible(find.text('Save Member'));
-      await tester.tap(find.text('Save Member'));
-      await tester.pumpAndSettle();
-
+      expect(find.text('Save Member'), findsNothing);
       expect(savedPayload, isNotNull);
       expect(savedPayload!['is_bedridden'], isNull);
       expect(savedPayload!['has_cancer'], isNull);
       expect(savedPayload!['has_kidney_disease'], isNull);
       expect(savedPayload!['has_serious_illness'], isNull);
+      expect(savedPayload!['has_disability_over_40_percent'], isNull);
       expect(savedPayload!['has_other_health_condition'], isNull);
       expect(savedPayload!['other_health_condition_details'], isNull);
     },
@@ -3172,7 +3192,7 @@ void main() {
 
       Map<String, dynamic>? savedPayload;
       MemberFormPage.testSaveHandler = (payload, {required isEdit}) async {
-        savedPayload = payload;
+        savedPayload = <String, dynamic>{...?savedPayload, ...payload};
       };
       addTearDown(() => MemberFormPage.testSaveHandler = null);
 
@@ -3193,7 +3213,8 @@ void main() {
         'Bedridden person',
         'Cancer',
         'Kidney disease',
-        'Serious illness (Maraka disease)',
+        'Serious illness',
+        'Disability above 40%',
         'Other health condition',
       ]) {
         expect(
@@ -3202,9 +3223,9 @@ void main() {
         );
       }
 
-      // Now select Yes for Kidney disease: None clears, others stay false
+      // Now select Yes for Disability above 40%: None clears, others stay false
       await tester.tap(
-        find.byKey(const ValueKey('health_has_kidney_disease_yes')),
+        find.byKey(const ValueKey('health_has_disability_over_40_percent_yes')),
       );
       await tester.pumpAndSettle();
 
@@ -3213,7 +3234,7 @@ void main() {
         containsSemantics(isSelected: false),
       );
       expect(
-        tester.getSemantics(find.bySemanticsLabel('Kidney disease: Yes')),
+        tester.getSemantics(find.bySemanticsLabel('Disability above 40%: Yes')),
         containsSemantics(isSelected: true),
       );
       expect(
@@ -3221,7 +3242,7 @@ void main() {
         containsSemantics(isSelected: true),
       );
 
-      // Re-select None of these, verify all five persist as false
+      // Re-select None of these, verify all six persist as false
       await tester.tap(find.byKey(const ValueKey('health_none_of_these')));
       await tester.pumpAndSettle();
 
@@ -3238,17 +3259,16 @@ void main() {
       await tester.tap(find.byType(DropdownButtonFormField<String>).first);
       await tester.pumpAndSettle();
       await tester.tap(find.text('Male').last);
+      await tester.pump(const Duration(milliseconds: 750));
       await tester.pumpAndSettle();
 
-      await tester.ensureVisible(find.text('Save Member'));
-      await tester.tap(find.text('Save Member'));
-      await tester.pumpAndSettle();
-
+      expect(find.text('Save Member'), findsNothing);
       expect(savedPayload, isNotNull);
       expect(savedPayload!['is_bedridden'], isFalse);
       expect(savedPayload!['has_cancer'], isFalse);
       expect(savedPayload!['has_kidney_disease'], isFalse);
       expect(savedPayload!['has_serious_illness'], isFalse);
+      expect(savedPayload!['has_disability_over_40_percent'], isFalse);
       expect(savedPayload!['has_other_health_condition'], isFalse);
       expect(savedPayload!['other_health_condition_details'], isNull);
     },
@@ -3262,9 +3282,13 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
+      var saveCount = 0;
+      final allPayloads = <Map<String, dynamic>>[];
       Map<String, dynamic>? savedPayload;
       MemberFormPage.testSaveHandler = (payload, {required isEdit}) async {
-        savedPayload = payload;
+        saveCount++;
+        allPayloads.add(Map<String, dynamic>.from(payload));
+        savedPayload = <String, dynamic>{...?savedPayload, ...payload};
       };
       addTearDown(() => MemberFormPage.testSaveHandler = null);
 
@@ -3292,17 +3316,27 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Please specify'), findsOneWidget);
+      expect(find.text('Save Member'), findsNothing);
 
-      // Submit without description -> rejected
-      await tester.ensureVisible(find.text('Save Member'));
-      await tester.tap(find.text('Save Member'));
+      // Without description -> autosave withholds has_other_health_condition
+      final saveCountBeforeMissingDetails = saveCount;
+      await tester.pump(const Duration(milliseconds: 750));
       await tester.pumpAndSettle();
 
       expect(
-        find.text('Please specify the other health condition'),
+        find.text(
+          'Specify "Other health condition" details above to save that selection.',
+        ),
         findsOneWidget,
       );
-      expect(savedPayload, isNull);
+      expect(saveCount, saveCountBeforeMissingDetails);
+      expect(savedPayload?['has_other_health_condition'], isNull);
+      expect(
+        allPayloads.any(
+          (payload) => payload['has_other_health_condition'] == true,
+        ),
+        isFalse,
+      );
 
       // Enter description, then toggle Other = No -> field hides and clears
       await tester.ensureVisible(
@@ -3320,7 +3354,7 @@ void main() {
       expect(find.text('Please specify'), findsNothing);
       expect(find.text('Chronic migraine'), findsNothing);
 
-      // Toggle Other back to Yes -> cleared text must not come back; fill new details and save
+      // Toggle Other back to Yes -> cleared text must not come back; fill new details and autosave
       await tester.tap(
         find.byKey(const ValueKey('health_has_other_health_condition_yes')),
       );
@@ -3331,9 +3365,7 @@ void main() {
         find.byKey(const ValueKey('health_other_details_field')),
         'Type 2 Diabetes',
       );
-
-      await tester.ensureVisible(find.text('Save Member'));
-      await tester.tap(find.text('Save Member'));
+      await tester.pump(const Duration(milliseconds: 750));
       await tester.pumpAndSettle();
 
       expect(savedPayload, isNotNull);
@@ -3385,14 +3417,21 @@ void main() {
         'has_cancer': true,
         'has_kidney_disease': null,
         'has_serious_illness': false,
+        'has_disability_over_40_percent': true,
         'has_other_health_condition': true,
         'other_health_condition_details': 'Hypertension medication',
       };
 
+      final allPayloads = <Map<String, dynamic>>[];
       Map<String, dynamic>? householdUpdatePayload;
       MemberFormPage.testSaveHandler = (payload, {required isEdit}) async {
         expect(isEdit, isTrue);
-        householdUpdatePayload = payload;
+        allPayloads.add(Map<String, dynamic>.from(payload));
+        householdUpdatePayload = <String, dynamic>{
+          ...memberRecord,
+          ...?householdUpdatePayload,
+          ...payload,
+        }..remove('disease');
       };
       addTearDown(() => MemberFormPage.testSaveHandler = null);
 
@@ -3427,26 +3466,40 @@ void main() {
         containsSemantics(isSelected: false),
       );
       expect(
+        tester.getSemantics(find.bySemanticsLabel('Disability above 40%: Yes')),
+        containsSemantics(isSelected: true),
+      );
+      expect(
         tester.getSemantics(find.bySemanticsLabel('Other health condition: Yes')),
         containsSemantics(isSelected: true),
       );
       expect(find.text('Hypertension medication'), findsOneWidget);
 
-      await tester.ensureVisible(find.text('Update Member'));
-      await tester.tap(find.text('Update Member'));
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Any additional notes or details'),
+        'Taking regular tablets',
+      );
+      await tester.pump(const Duration(milliseconds: 750));
       await tester.pumpAndSettle();
 
+      expect(find.text('Update Member'), findsNothing);
       expect(householdUpdatePayload, isNotNull);
       expect(householdUpdatePayload!['is_bedridden'], isFalse);
       expect(householdUpdatePayload!['has_cancer'], isTrue);
       expect(householdUpdatePayload!['has_kidney_disease'], isNull);
       expect(householdUpdatePayload!['has_serious_illness'], isFalse);
+      expect(householdUpdatePayload!['has_disability_over_40_percent'], isTrue);
       expect(householdUpdatePayload!['has_other_health_condition'], isTrue);
       expect(
         householdUpdatePayload!['other_health_condition_details'],
         'Hypertension medication',
       );
       // Legacy disease column is omitted so DB value stays untouched
+      expect(allPayloads, isNotEmpty);
+      expect(
+        allPayloads.every((payload) => !payload.containsKey('disease')),
+        isTrue,
+      );
       expect(householdUpdatePayload!.containsKey('disease'), isFalse);
 
       // Reopen the saved household payload and verify every restored state matches
@@ -3472,6 +3525,10 @@ void main() {
       expect(
         tester.getSemantics(find.bySemanticsLabel('Kidney disease: No')),
         containsSemantics(isSelected: false),
+      );
+      expect(
+        tester.getSemantics(find.bySemanticsLabel('Disability above 40%: Yes')),
+        containsSemantics(isSelected: true),
       );
       expect(
         tester.getSemantics(find.bySemanticsLabel('Other health condition: Yes')),
@@ -3500,6 +3557,7 @@ void main() {
                 'has_cancer': false,
                 'has_kidney_disease': true,
                 'has_serious_illness': false,
+                'has_disability_over_40_percent': true,
                 'has_other_health_condition': true,
                 'other_health_condition_details': 'Post-surgery care',
                 'disease': 'Old record note',
@@ -3524,6 +3582,7 @@ void main() {
       expect(find.text('Old record note'), findsOneWidget);
       expect(find.text('Post-surgery care'), findsOneWidget);
       expect(find.text('Kidney disease'), findsOneWidget);
+      expect(find.text('Disability above 40%'), findsOneWidget);
       expect(find.text('Yes'), findsWidgets);
       expect(find.text('No'), findsWidgets);
       expect(find.text('Update Member'), findsNothing);
@@ -3548,7 +3607,8 @@ void main() {
       // Desktop 3-column table header is replaced by responsive mobile cards
       expect(find.text('Health Details'), findsNothing);
       expect(find.text('Bedridden person'), findsOneWidget);
-      expect(find.text('Serious illness (Maraka disease)'), findsOneWidget);
+      expect(find.text('Serious illness'), findsOneWidget);
+      expect(find.text('Disability above 40%'), findsOneWidget);
 
       await tester.ensureVisible(
         find.byKey(const ValueKey('health_has_other_health_condition_yes')),
@@ -4170,6 +4230,2938 @@ void main() {
       expect(find.text('Showing 4 of 4 households'), findsOneWidget);
       expect(find.text('Household M-101'), findsOneWidget);
       expect(find.text('Household M-104'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Additional Information section appears between Health Conditions and Remarks, starts null without DOB auto-fill, validates blood group options, clears selection, and ignores None of these',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 2200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      Map<String, dynamic>? savedPayload;
+      MemberFormPage.testSaveHandler = (payload, {required isEdit}) async {
+        savedPayload = <String, dynamic>{...?savedPayload, ...payload};
+      };
+      addTearDown(() => MemberFormPage.testSaveHandler = null);
+
+      await tester.pumpWidget(
+        const MaterialApp(home: MemberFormPage(houseId: 'house-add-info')),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Section ordering: Health Conditions & Special Needs -> Additional Information -> REMARKS
+      final healthY = tester
+          .getTopLeft(find.text('Health Conditions & Special Needs'))
+          .dy;
+      final additionalY = tester
+          .getTopLeft(find.text('Additional Information'))
+          .dy;
+      final remarksY = tester.getTopLeft(find.text('REMARKS')).dy;
+      expect(healthY < additionalY, isTrue);
+      expect(additionalY < remarksY, isTrue);
+
+      // 2. Initially unanswered (null), and entering age < 18 does NOT auto-fill Orphan
+      for (final label in const [
+        'Orphan (under 18 years old)',
+        'Interested in donating blood?',
+      ]) {
+        expect(
+          tester.getSemantics(find.bySemanticsLabel('$label: Yes')),
+          containsSemantics(isSelected: false),
+        );
+        expect(
+          tester.getSemantics(find.bySemanticsLabel('$label: No')),
+          containsSemantics(isSelected: false),
+        );
+      }
+      expect(find.byTooltip('Clear Blood Group'), findsNothing);
+
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Member full name'),
+        'Bilal',
+      );
+      await tester.enterText(find.widgetWithText(TextFormField, 'Years'), '10');
+      await tester.tap(find.byType(DropdownButtonFormField<String>).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Male').last);
+      await tester.pumpAndSettle();
+
+      // Entering age 10 must leave Orphan unanswered
+      expect(
+        tester.getSemantics(
+          find.bySemanticsLabel('Orphan (under 18 years old): Yes'),
+        ),
+        containsSemantics(isSelected: false),
+      );
+      expect(
+        tester.getSemantics(
+          find.bySemanticsLabel('Orphan (under 18 years old): No'),
+        ),
+        containsSemantics(isSelected: false),
+      );
+
+      // 3. Blood Group dropdown contains exact 8 options and no Unknown
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('additional_blood_group_dropdown')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('additional_blood_group_dropdown')),
+      );
+      await tester.pumpAndSettle();
+      for (final bg in const ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-']) {
+        expect(find.text(bg), findsWidgets);
+      }
+      expect(find.text('Unknown'), findsNothing);
+
+      await tester.tap(find.text('O+').last);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Clear Blood Group'), findsOneWidget);
+
+      // Clear blood group back to null, then verify AB- can be chosen later
+      await tester.tap(find.byTooltip('Clear Blood Group'));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Clear Blood Group'), findsNothing);
+
+      // 4. Test Yes and No selection for Orphan and Blood Donation Interest
+      await tester.tap(
+        find.byKey(const ValueKey('additional_is_orphan_under_18_no')),
+      );
+      await tester.tap(
+        find.byKey(
+          const ValueKey('additional_interested_in_blood_donation_no'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester.getSemantics(
+          find.bySemanticsLabel('Orphan (under 18 years old): No'),
+        ),
+        containsSemantics(isSelected: true),
+      );
+      expect(
+        tester.getSemantics(
+          find.bySemanticsLabel('Interested in donating blood?: No'),
+        ),
+        containsSemantics(isSelected: true),
+      );
+
+      // Switch Orphan to Yes and Interested in donating blood to Yes, select AB-
+      await tester.tap(
+        find.byKey(const ValueKey('additional_is_orphan_under_18_yes')),
+      );
+      await tester.tap(
+        find.byKey(
+          const ValueKey('additional_interested_in_blood_donation_yes'),
+        ),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('additional_blood_group_dropdown')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('AB-').last);
+      await tester.pumpAndSettle();
+
+      // 5. "None of these" must ONLY change the 6 health conditions, NOT Additional Information
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('health_none_of_these')),
+      );
+      await tester.tap(find.byKey(const ValueKey('health_none_of_these')));
+      await tester.pumpAndSettle();
+
+      expect(
+        tester.getSemantics(find.bySemanticsLabel('None of these')),
+        containsSemantics(isSelected: true),
+      );
+      expect(
+        tester.getSemantics(
+          find.bySemanticsLabel('Orphan (under 18 years old): Yes'),
+        ),
+        containsSemantics(isSelected: true),
+      );
+      expect(
+        tester.getSemantics(
+          find.bySemanticsLabel('Interested in donating blood?: Yes'),
+        ),
+        containsSemantics(isSelected: true),
+      );
+      expect(find.text('AB-'), findsOneWidget);
+
+      // Autosave completes without a Save Member button
+      expect(find.text('Save Member'), findsNothing);
+      await tester.pump(const Duration(milliseconds: 750));
+      await tester.pumpAndSettle();
+
+      expect(savedPayload, isNotNull);
+      expect(savedPayload!['is_orphan_under_18'], isTrue);
+      expect(savedPayload!['blood_group'], 'AB-');
+      expect(savedPayload!['interested_in_blood_donation'], isTrue);
+      expect(savedPayload!['is_bedridden'], isFalse);
+      expect(savedPayload!['has_disability_over_40_percent'], isFalse);
+    },
+  );
+
+  testWidgets(
+    'Editing Household member restores Additional Information values, permits clearing blood group to null, and Committee read-only view displays all fields without edit controls',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 2200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final existingMember = <String, dynamic>{
+        'id': 'member-ai-1',
+        'house_id': 'house-ai-1',
+        'full_name': 'Fathima',
+        'gender': 'Female',
+        'age': 24,
+        'is_bedridden': false,
+        'has_cancer': false,
+        'has_kidney_disease': false,
+        'has_serious_illness': false,
+        'has_disability_over_40_percent': false,
+        'has_other_health_condition': false,
+        'is_orphan_under_18': false,
+        'blood_group': 'B+',
+        'interested_in_blood_donation': true,
+      };
+
+      Map<String, dynamic>? updatedPayload;
+      MemberFormPage.testSaveHandler = (payload, {required isEdit}) async {
+        expect(isEdit, isTrue);
+        updatedPayload = <String, dynamic>{
+          ...existingMember,
+          ...?updatedPayload,
+          ...payload,
+        };
+      };
+      addTearDown(() => MemberFormPage.testSaveHandler = null);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MemberFormPage(
+            houseId: 'house-ai-1',
+            existingMember: existingMember,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Restored values in Edit Member
+      expect(
+        tester.getSemantics(
+          find.bySemanticsLabel('Orphan (under 18 years old): No'),
+        ),
+        containsSemantics(isSelected: true),
+      );
+      expect(find.text('B+'), findsOneWidget);
+      expect(
+        tester.getSemantics(
+          find.bySemanticsLabel('Interested in donating blood?: Yes'),
+        ),
+        containsSemantics(isSelected: true),
+      );
+
+      // Clear Blood Group and change Interested in donating blood to No -> autosaves immediately
+      await tester.ensureVisible(find.byTooltip('Clear Blood Group'));
+      await tester.tap(find.byTooltip('Clear Blood Group'));
+      await tester.tap(
+        find.byKey(
+          const ValueKey('additional_interested_in_blood_donation_no'),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 750));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Update Member'), findsNothing);
+      expect(updatedPayload, isNotNull);
+      expect(updatedPayload!['is_orphan_under_18'], isFalse);
+      expect(updatedPayload!['blood_group'], isNull);
+      expect(updatedPayload!['interested_in_blood_donation'], isFalse);
+
+      // Committee read-only member detail displays populated and unanswered Additional Information
+      StaffHouseholdManagementPage.testApiHandler = (action, values) async {
+        if (action == 'get_household') {
+          return {
+            'household': {
+              'id': 'house-staff-ai',
+              'mahall_house_number': 'M-42',
+              'status': 'approved',
+              'is_approved': true,
+            },
+            'details': {'head_name': 'Fathima'},
+            'members': [
+              {
+                'id': 'm-ai-1',
+                'full_name': 'Fathima',
+                'gender': 'Female',
+                'age': 24,
+                'is_orphan_under_18': false,
+                'blood_group': 'A+',
+                'interested_in_blood_donation': true,
+              },
+              {
+                'id': 'm-ai-2',
+                'full_name': 'Unanswered Member',
+                'gender': 'Male',
+                'age': 35,
+                'is_orphan_under_18': null,
+                'blood_group': null,
+                'interested_in_blood_donation': null,
+              },
+            ],
+          };
+        }
+        return {};
+      };
+      addTearDown(() => StaffHouseholdManagementPage.testApiHandler = null);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('staff-ai-readonly-app'),
+          home: StaffHouseholdManagementPage.buildStaffHouseholdDetailPage(
+            household: {'id': 'house-staff-ai', 'mahall_house_number': 'M-42'},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Open populated member
+      await tester.tap(find.text('Fathima').last);
+      await tester.pumpAndSettle();
+
+      final staffHealthY = tester
+          .getTopLeft(find.text('Health Conditions & Special Needs'))
+          .dy;
+      final staffAdditionalY = tester
+          .getTopLeft(find.text('Additional Information'))
+          .dy;
+      final staffRemarksY = tester
+          .getTopLeft(find.text('Remarks').first)
+          .dy;
+      expect(staffHealthY < staffAdditionalY, isTrue);
+      expect(staffAdditionalY < staffRemarksY, isTrue);
+
+      expect(find.text('Orphan (under 18 years old)'), findsOneWidget);
+      expect(find.text('Blood Group'), findsOneWidget);
+      expect(find.text('A+'), findsOneWidget);
+      expect(find.text('Interested in donating blood?'), findsOneWidget);
+      expect(find.text('Yes'), findsWidgets);
+      expect(find.text('No'), findsWidgets);
+
+      // Committee staff cannot edit or mutate
+      expect(find.byType(DropdownButtonFormField<String>), findsNothing);
+      expect(find.text('Save Member'), findsNothing);
+      expect(find.text('Update Member'), findsNothing);
+      expect(find.text('Edit Member'), findsNothing);
+
+      // Go back and check unanswered defaults: Not answered / Not provided
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Unanswered Member').last);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Additional Information'), findsOneWidget);
+      expect(find.text('Not answered'), findsWidgets);
+      expect(find.text('Not provided'), findsWidgets);
+    },
+  );
+
+  testWidgets(
+    'Export Data button is visible for both Admin and Committee portals, handles narrow screens cleanly, and is absent for Household residents',
+    (tester) async {
+      StaffHouseholdManagementPage.testApiHandler = (action, values) async {
+        if (action == 'list_households') {
+          return {'households': const [], 'total': 0};
+        }
+        return {};
+      };
+      addTearDown(() => StaffHouseholdManagementPage.testApiHandler = null);
+
+      // Admin portal sees Export Data beside Refresh
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StaffHouseholdManagementPage(
+            isAdmin: true,
+            initialStatusFilter: 'all',
+            onStatusChanged: () async {},
+            onBack: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byTooltip('Export Data'), findsOneWidget);
+      expect(find.text('Export Data'), findsOneWidget);
+      expect(find.byTooltip('Refresh households'), findsOneWidget);
+
+      // Committee portal also sees Export Data
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('committee-export-check'),
+          home: StaffHouseholdManagementPage(
+            isAdmin: false,
+            initialStatusFilter: 'all',
+            onStatusChanged: () async {},
+            onBack: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byTooltip('Export Data'), findsOneWidget);
+      expect(find.text('Export Data'), findsOneWidget);
+
+      // Narrow screen switches cleanly to icon-only Export Data without overflow
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('narrow-export-check'),
+          home: StaffHouseholdManagementPage(
+            isAdmin: false,
+            initialStatusFilter: 'all',
+            onStatusChanged: () async {},
+            onBack: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Export Data'), findsOneWidget);
+
+      // Restore standard viewport before testing Household resident portal
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+
+      // Household resident portal has NO Export Data option
+      app_session.Session.instance.authorizedModules = ['household'];
+      app_session.Session.instance.activeModule = 'household';
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: HomePage(houseId: 'house-1', houseNumber: 'M-1'),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(find.byTooltip('Export Data'), findsNothing);
+      expect(find.text('Export Data'), findsNothing);
+      expect(find.byIcon(Icons.download_for_offline_outlined), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Full backup export paginates >1,000 records, preserves all house statuses, multiple house_details, health/additional fields, NULL vs empty string, Malayalam, multiline, quotes, commas, formulas, FKs, and completes cleanly',
+    (tester) async {
+      StaffHouseholdManagementPage.testCurrentTimeProvider = () =>
+          DateTime(2026, 11, 28, 17, 30, 45);
+      addTearDown(
+        () => StaffHouseholdManagementPage.testCurrentTimeProvider = null,
+      );
+
+      final statuses = [
+        'official',
+        'draft',
+        'pending',
+        'approved',
+        'archived',
+        'unclaimed',
+        'approved',
+      ];
+      final mockHouses = <Map<String, dynamic>>[
+        for (int i = 0; i < statuses.length; i++)
+          {
+            'id': 'house-uuid-$i',
+            'mahall_house_number': '00${i + 1}',
+            'phone_number': i == 5 ? null : '987650000$i',
+            'is_approved': statuses[i] == 'approved',
+            'status': statuses[i],
+            'is_committee_managed': i == 6,
+            'claimed_at': i == 5 ? null : '2026-11-01T10:00:00Z',
+            'mahall_ward_number': 'W-1',
+            'locality': i == 0 ? 'രാമപുരം, "നോർത്ത്"\nവാർഡ് 1' : 'West',
+            'created_at': '2026-10-25T08:00:00',
+          },
+      ];
+      // Multiple house_details for house-uuid-0 plus null vs empty values
+      final mockDetails = <Map<String, dynamic>>[
+        {
+          'id': 'hd-uuid-1',
+          'house_id': 'house-uuid-0',
+          'mahall_house_number': '001',
+          'head_name': 'അബ്ദുല്ല, "ഹെഡ്"',
+          'father_name': '', // empty string distinct from NULL
+          'father_alive': true,
+          'house_name': 'ബൈത്തുൽ റഹ്മ\nരണ്ടാം നില',
+          'mahall_ward_number': 'W-1',
+          'locality': 'രാമപുരം',
+          'phone_number': '9876500000',
+          'whatsapp_number': null, // SQL NULL
+          'ration_card_no': '=LEADING_ZERO_001',
+          'house_type': 'Terrace',
+          'ration_card_type': 'Blue (APL)',
+          'created_at': '2026-10-25T08:05:00Z',
+        },
+        {
+          'id': 'hd-uuid-2',
+          'house_id': 'house-uuid-0',
+          'mahall_house_number': null,
+          'head_name': BackupExportService.nullMarker, // literal sentinel
+          'father_name': '${BackupExportService.nullLiteralPrefix}raw',
+          'father_alive': false,
+          'house_name': 'Second Details Row',
+          'mahall_ward_number': 'W-1',
+          'locality': 'East',
+          'phone_number': '9876500099',
+          'whatsapp_number': '',
+          'ration_card_no': null,
+          'house_type': 'Rented',
+          'ration_card_type': null,
+          'created_at': '2026-10-26T08:05:00Z',
+        },
+      ];
+
+      // Build 1,150 member rows (>1,000 for 3 pages of 500) referencing non-empty houses;
+      // house-uuid-6 remains an empty household cleanly preserved!
+      final mockMembers = <Map<String, dynamic>>[
+        for (int i = 0; i < 1150; i++)
+          {
+            'id': 'member-uuid-$i',
+            'house_id': 'house-uuid-${i % 6}',
+            'full_name': i == 0
+                ? 'മുഹമ്മദ് "അലി", ജൂനിയർ\nലൈൻ 2'
+                : 'Member $i',
+            'gender': i % 2 == 0 ? 'Male' : 'Female',
+            'date_of_birth': i == 0 ? '1990-05-14' : null,
+            'age': i == 0 ? 36 : (20 + (i % 40)),
+            'relation': i == 0 ? 'Head' : 'Member',
+            'marital_status': i == 0 ? 'Married' : 'Single',
+            'education': i == 0 ? '' : 'SSLC',
+            'occupation': i == 0 ? null : 'Worker',
+            'madrasa_education': '10th',
+            'disease': i == 0 ? 'Legacy Asthma, "Note"\nLine2' : null,
+            'is_bedridden': i == 0 ? true : false,
+            'has_cancer': false,
+            'has_kidney_disease': i == 1 ? true : null,
+            'has_serious_illness': false,
+            'has_disability_over_40_percent': i == 0,
+            'has_other_health_condition': i == 0,
+            'other_health_condition_details': i == 0
+                ? 'പരിചരണം ആവശ്യമുണ്ട്, 2x'
+                : null,
+            'is_orphan_under_18': i == 0 ? false : null,
+            'blood_group': i == 0 ? 'AB+' : null,
+            'interested_in_blood_donation': i == 0 ? true : null,
+            'remarks': i == 0 ? '=TEXT("test")' : '',
+            'created_at': '2026-10-25T09:00:00',
+          },
+      ];
+
+      final mockHouseholdUsers = <Map<String, dynamic>>[
+        {
+          'id': 'hu-uuid-1',
+          'user_id': 'auth-user-uuid-1',
+          'house_id': 'house-uuid-3',
+          'created_at': '2026-11-03T10:00:00Z',
+        },
+      ];
+
+      final mockApprovals = <Map<String, dynamic>>[
+        {
+          'id': 'app-uuid-1',
+          'house_id': 'house-uuid-3',
+          'approved_by': 'cm-uuid-1',
+          'approver_name': 'Committee Secretary',
+          'approver_role': 'admin',
+          'status': 'approved',
+          'remark': 'Verified on site',
+          'created_at': '2026-11-04T12:00:00',
+        },
+      ];
+
+      final dataset = <String, List<Map<String, dynamic>>>{
+        'houses': mockHouses,
+        'house_details': mockDetails,
+        'members': mockMembers,
+        'household_users': mockHouseholdUsers,
+        'approvals': mockApprovals,
+      };
+
+      final fetchCalls = <(String table, int afterSeq, int limit)>[];
+      var completeCalled = false;
+      var abortCalled = false;
+
+      StaffHouseholdManagementPage.testApiHandler = (action, values) async {
+        if (action == 'list_households') {
+          // Active filter hides most households, yet Export Data must ignore filter
+          return {
+            'households': [mockHouses[2]],
+            'total': 1,
+          };
+        }
+        if (action == 'export_backup') {
+          final op = values['operation'];
+          if (op == 'start') {
+            return {
+              'job_id': '11111111-1111-1111-1111-111111111111',
+              'snapshot_at': '2026-11-28T12:00:45Z',
+              'expires_at': '2026-11-28T12:30:45Z',
+              'page_size': 500,
+              'expected_counts': {
+                for (final e in dataset.entries) e.key: e.value.length,
+              },
+            };
+          }
+          if (op == 'fetch_page') {
+            final table = values['table'] as String;
+            final afterSeq = values['after_seq'] as int;
+            final limit = values['limit'] as int;
+            fetchCalls.add((table, afterSeq, limit));
+            final rows = dataset[table]!;
+            final slice = rows.skip(afterSeq).take(limit).toList();
+            final nextSeq = afterSeq + slice.length;
+            return {
+              'job_id': values['job_id'],
+              'table': table,
+              'has_more': nextSeq < rows.length,
+              'next_after_seq': nextSeq,
+              'rows': [
+                for (int i = 0; i < slice.length; i++)
+                  {
+                    'seq': afterSeq + i + 1,
+                    'row_id': slice[i]['id'],
+                    'data': slice[i],
+                  },
+              ],
+            };
+          }
+          if (op == 'complete') {
+            completeCalled = true;
+            return {'completed': true, 'snapshot_deleted': true};
+          }
+          if (op == 'abort') {
+            abortCalled = true;
+            return {'aborted': true, 'snapshot_deleted': true};
+          }
+        }
+        return {};
+      };
+      addTearDown(() => StaffHouseholdManagementPage.testApiHandler = null);
+
+      String? downloadedName;
+      Uint8List? downloadedBytes;
+      StaffHouseholdManagementPage.testBackupDownloadHandler = (name, bytes) async {
+        downloadedName = name;
+        downloadedBytes = bytes;
+      };
+      addTearDown(
+        () => StaffHouseholdManagementPage.testBackupDownloadHandler = null,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StaffHouseholdManagementPage(
+            isAdmin: false,
+            initialStatusFilter: 'pending',
+            onStatusChanged: () async {},
+            onBack: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Tap Export Data -> displays sensitive-data confirmation first
+      await tester.tap(find.text('Export Data'));
+      await tester.pumpAndSettle();
+      expect(find.text('Export Full Mahall Backup'), findsOneWidget);
+      expect(
+        find.textContaining('sensitive personal, contact, and medical/health'),
+        findsOneWidget,
+      );
+
+      // Confirm export
+      await tester.tap(find.text('Confirm & Export'));
+      await tester.pumpAndSettle();
+
+      // Success dialog lists verified counts and filename
+      expect(find.text('Backup Export Complete'), findsOneWidget);
+      expect(
+        downloadedName,
+        'Ramapuram_Mahall_Full_Backup_20261128_173045.zip',
+      );
+      expect(find.text('Houses: 7'), findsOneWidget);
+      expect(find.text('House Details: 2'), findsOneWidget);
+      expect(find.text('Members: 1150'), findsOneWidget);
+      expect(find.text('Household Users: 1'), findsOneWidget);
+      expect(find.text('Approvals: 1'), findsOneWidget);
+      expect(completeCalled, isTrue);
+      expect(abortCalled, isFalse);
+
+      // Verify bounded pagination fetched all 3 member pages (500 + 500 + 150)
+      final memberPages = fetchCalls
+          .where((c) => c.$1 == 'members')
+          .toList();
+      expect(memberPages, hasLength(3));
+      expect(memberPages[0], ('members', 0, 500));
+      expect(memberPages[1], ('members', 500, 500));
+      expect(memberPages[2], ('members', 1000, 500));
+
+      // Decode ZIP bytes and inspect every archive file
+      expect(downloadedBytes, isNotNull);
+      final archive = ZipDecoder().decodeBytes(downloadedBytes!);
+      final byName = {for (final f in archive.files) f.name: f.content as List<int>};
+      expect(
+        byName.keys,
+        containsAll([
+          'houses.csv',
+          'house_details.csv',
+          'members.csv',
+          'household_users.csv',
+          'approvals.csv',
+          'manifest.json',
+          'README.txt',
+        ]),
+      );
+
+      // Helper to parse UTF-8 BOM CSV cleanly
+      List<List<String>> parseCsv(String fileName) {
+        final raw = byName[fileName]!;
+        expect(raw.sublist(0, 3), BackupExportService.utf8Bom);
+        final text = utf8.decode(raw.sublist(3));
+        final table = const CsvToListConverter(
+          eol: '\r\n',
+          shouldParseNumbers: false,
+        ).convert(text);
+        return [
+          for (final row in table) [for (final cell in row) cell.toString()],
+        ];
+      }
+
+      // Check houses.csv excludes pin and includes all 7 statuses + empty household + Malayalam/multiline
+      final housesCsv = parseCsv('houses.csv');
+      expect(housesCsv.first.contains('pin'), isFalse);
+      expect(housesCsv, hasLength(8)); // header + 7
+      expect(
+        BackupExportService.decodeCsvCell(housesCsv[1][8]),
+        'രാമപുരം, "നോർത്ത്"\nവാർഡ് 1',
+      );
+      expect(BackupExportService.decodeCsvCell(housesCsv[6][2]), isNull);
+      expect(housesCsv[5][4], 'archived');
+      expect(housesCsv[7][5], 'true'); // committee-managed empty household
+
+      // Check house_details.csv preserves both rows + empty string vs NULL vs escaped NULL marker
+      final detailsCsv = parseCsv('house_details.csv');
+      expect(detailsCsv, hasLength(3)); // header + 2
+      expect(BackupExportService.decodeCsvCell(detailsCsv[1][3]), 'അബ്ദുല്ല, "ഹെഡ്"');
+      expect(BackupExportService.decodeCsvCell(detailsCsv[1][4]), ''); // empty text
+      expect(BackupExportService.decodeCsvCell(detailsCsv[1][10]), isNull); // SQL NULL
+      expect(BackupExportService.decodeCsvCell(detailsCsv[1][11]), '=LEADING_ZERO_001');
+      expect(
+        BackupExportService.decodeCsvCell(detailsCsv[2][3]),
+        BackupExportService.nullMarker,
+      );
+      expect(
+        BackupExportService.decodeCsvCell(detailsCsv[2][4]),
+        '${BackupExportService.nullLiteralPrefix}raw',
+      );
+      expect(BackupExportService.decodeCsvCell(detailsCsv[2][10]), '');
+
+      // Check members.csv has all 24 columns + all 1,150 members + health/additional fields
+      final membersCsv = parseCsv('members.csv');
+      expect(membersCsv, hasLength(1151));
+      expect(
+        membersCsv.first,
+        containsAll([
+          'id',
+          'house_id',
+          'is_bedridden',
+          'has_cancer',
+          'has_kidney_disease',
+          'has_serious_illness',
+          'has_disability_over_40_percent',
+          'has_other_health_condition',
+          'other_health_condition_details',
+          'is_orphan_under_18',
+          'blood_group',
+          'interested_in_blood_donation',
+          'disease',
+          'date_of_birth',
+          'remarks',
+        ]),
+      );
+      expect(
+        BackupExportService.decodeCsvCell(membersCsv[1][2]),
+        'മുഹമ്മദ് "അലി", ജൂനിയർ\nലൈൻ 2',
+      );
+      expect(BackupExportService.decodeCsvCell(membersCsv[1][18]), 'പരിചരണം ആവശ്യമുണ്ട്, 2x');
+      expect(membersCsv[1][19], 'false'); // is_orphan_under_18
+      expect(membersCsv[1][20], 'AB+'); // blood_group
+      expect(membersCsv[1][21], 'true'); // interested_in_blood_donation
+      expect(BackupExportService.decodeCsvCell(membersCsv[1][22]), '=TEXT("test")');
+      expect(BackupExportService.decodeCsvCell(membersCsv[1][8]), ''); // education ''
+      expect(BackupExportService.decodeCsvCell(membersCsv[1][9]), isNull); // occupation NULL
+
+      // Check household_users.csv & approvals.csv
+      final huCsv = parseCsv('household_users.csv');
+      expect(huCsv, hasLength(2));
+      expect(huCsv[1][1], 'auth-user-uuid-1');
+      expect(huCsv[1][2], 'house-uuid-3');
+
+      final approvalsCsv = parseCsv('approvals.csv');
+      expect(approvalsCsv, hasLength(2));
+      expect(approvalsCsv[1][3], 'Committee Secretary');
+      expect(approvalsCsv[1][5], 'approved');
+
+      // Check manifest.json & README.txt
+      final manifestJson = jsonDecode(utf8.decode(byName['manifest.json']!))
+          as Map<String, dynamic>;
+      expect(manifestJson['completion_status'], 'verified_complete');
+      expect(
+        manifestJson['excluded_sensitive_fields'],
+        contains('houses.pin'),
+      );
+      expect(manifestJson['tables']['members']['expected_count'], 1150);
+      expect(manifestJson['tables']['members']['csv_row_count'], 1150);
+      expect(manifestJson['tables']['members']['unique_id_count'], 1150);
+      expect(
+        manifestJson['null_encoding']['marker'],
+        BackupExportService.nullMarker,
+      );
+
+      final readmeText = utf8.decode(byName['README.txt']!);
+      expect(readmeText, contains('sensitive personal'));
+      expect(readmeText, contains('From Text/CSV'));
+      expect(readmeText, contains(BackupExportService.nullMarker));
+    },
+  );
+
+  testWidgets(
+    'Export stops without download and aborts snapshot on count mismatch, failed page retrieval, expiration, authorization failure, or leaked pin, and allows retry',
+    (tester) async {
+      // 1. Unit failure checks via BackupExportService
+      Future<void> expectAbortedFailure({
+        required BackupApiInvoker callApi,
+        required String errorSubstring,
+        bool expectAbort = true,
+      }) async {
+        var downloadCalled = false;
+        Object? caught;
+        try {
+          await BackupExportService.exportFullBackup(
+            callApi: callApi,
+            downloadHandler: (_, _) async {
+              downloadCalled = true;
+            },
+          );
+        } catch (e) {
+          caught = e;
+        }
+        expect(downloadCalled, isFalse);
+        expect(caught.toString(), contains(errorSubstring));
+        if (expectAbort) {
+          // verified via caller tracker below
+        }
+      }
+
+      // 1a. Count mismatch aborts snapshot & blocks download
+      var abortCount1 = 0;
+      var completeCount1 = 0;
+      await expectAbortedFailure(
+        callApi: (action, values) async {
+          if (values['operation'] == 'start') {
+            return {
+              'job_id': 'job-mismatch',
+              'expected_counts': {
+                'houses': 2,
+                'house_details': 0,
+                'members': 0,
+                'household_users': 0,
+                'approvals': 0,
+              },
+            };
+          }
+          if (values['operation'] == 'fetch_page') {
+            return {
+              'table': 'houses',
+              'has_more': false,
+              'next_after_seq': 1,
+              'rows': [
+                {
+                  'seq': 1,
+                  'row_id': 'h1',
+                  'data': {'id': 'h1', 'status': 'pending'},
+                },
+              ],
+            };
+          }
+          if (values['operation'] == 'complete') completeCount1++;
+          if (values['operation'] == 'abort') abortCount1++;
+          return {'aborted': true};
+        },
+        errorSubstring: 'Completeness verification failed for houses',
+      );
+      expect(abortCount1, 1);
+      expect(completeCount1, 0);
+
+      // 1b. Forbidden / JWT / expired snapshot / leaked pin never download
+      await expectAbortedFailure(
+        callApi: (action, values) async {
+          throw Exception('Forbidden: you do not own this backup export job');
+        },
+        errorSubstring: 'do not own this backup export job',
+      );
+
+      var abortPinCount = 0;
+      await expectAbortedFailure(
+        callApi: (action, values) async {
+          if (values['operation'] == 'start') {
+            return {
+              'job_id': 'job-pin',
+              'expected_counts': {
+                'houses': 1,
+                'house_details': 0,
+                'members': 0,
+                'household_users': 0,
+                'approvals': 0,
+              },
+            };
+          }
+          if (values['operation'] == 'fetch_page') {
+            return {
+              'table': 'houses',
+              'has_more': false,
+              'next_after_seq': 1,
+              'rows': [
+                {
+                  'seq': 1,
+                  'row_id': 'h1',
+                  'data': {'id': 'h1', 'pin': '1234'},
+                },
+              ],
+            };
+          }
+          if (values['operation'] == 'abort') abortPinCount++;
+          return {};
+        },
+        errorSubstring: 'houses.pin',
+      );
+      expect(abortPinCount, 1);
+
+      // 1c. Dangling household FK reference aborts snapshot & blocks download
+      var abortFkCount = 0;
+      await expectAbortedFailure(
+        callApi: (action, values) async {
+          if (values['operation'] == 'start') {
+            return {
+              'job_id': 'job-fk',
+              'expected_counts': {
+                'houses': 1,
+                'house_details': 0,
+                'members': 1,
+                'household_users': 0,
+                'approvals': 0,
+              },
+            };
+          }
+          if (values['operation'] == 'fetch_page') {
+            final t = values['table'] as String;
+            if (t == 'houses') {
+              return {
+                'table': 'houses',
+                'has_more': false,
+                'next_after_seq': 1,
+                'rows': [
+                  {
+                    'seq': 1,
+                    'row_id': 'h1',
+                    'data': {'id': 'h1', 'status': 'approved'},
+                  },
+                ],
+              };
+            }
+            if (t == 'members') {
+              return {
+                'table': 'members',
+                'has_more': false,
+                'next_after_seq': 1,
+                'rows': [
+                  {
+                    'seq': 1,
+                    'row_id': 'm1',
+                    'data': {'id': 'm1', 'house_id': 'missing-house'},
+                  },
+                ],
+              };
+            }
+            return {'table': t, 'has_more': false, 'next_after_seq': 0, 'rows': const []};
+          }
+          if (values['operation'] == 'abort') abortFkCount++;
+          return {};
+        },
+        errorSubstring: 'references missing house_id',
+      );
+      expect(abortFkCount, 1);
+
+      // 2. UI test: failed page retrieval shows error + Retry, cleans up snapshot, prevents duplicate starts, and succeeds on retry
+      var attempt = 0;
+      final abortedJobs = <String>[];
+      var completedOnRetry = false;
+      var downloadedOnRetry = false;
+      var startCalls = 0;
+      final slowStartCompleter = Completer<Map<String, dynamic>>();
+
+      StaffHouseholdManagementPage.testApiHandler = (action, values) async {
+        if (action == 'list_households') {
+          return {'households': const [], 'total': 0};
+        }
+        if (action == 'export_backup') {
+          final op = values['operation'];
+          if (op == 'start') {
+            startCalls++;
+            attempt++;
+            if (attempt == 1) {
+              return slowStartCompleter.future;
+            }
+            return {
+              'job_id': 'job-retry-2',
+              'snapshot_at': '2026-11-28T12:00:00Z',
+              'expected_counts': {
+                'houses': 1,
+                'house_details': 0,
+                'members': 0,
+                'household_users': 0,
+                'approvals': 0,
+              },
+            };
+          }
+          if (op == 'fetch_page') {
+            if (attempt == 1) {
+              throw Exception('Backup snapshot has expired.');
+            }
+            final table = values['table'] as String;
+            if (table == 'houses') {
+              return {
+                'table': 'houses',
+                'has_more': false,
+                'next_after_seq': 1,
+                'rows': [
+                  {
+                    'seq': 1,
+                    'row_id': 'h-retry',
+                    'data': {'id': 'h-retry', 'status': 'approved'},
+                  },
+                ],
+              };
+            }
+            return {
+              'table': table,
+              'has_more': false,
+              'next_after_seq': 0,
+              'rows': const [],
+            };
+          }
+          if (op == 'abort') {
+            abortedJobs.add(values['job_id'] as String);
+            return {'aborted': true};
+          }
+          if (op == 'complete') {
+            completedOnRetry = true;
+            return {'completed': true};
+          }
+        }
+        return {};
+      };
+      addTearDown(() => StaffHouseholdManagementPage.testApiHandler = null);
+
+      StaffHouseholdManagementPage.testBackupDownloadHandler = (_, _) async {
+        downloadedOnRetry = true;
+      };
+      addTearDown(
+        () => StaffHouseholdManagementPage.testBackupDownloadHandler = null,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StaffHouseholdManagementPage(
+            isAdmin: true,
+            initialStatusFilter: 'all',
+            onStatusChanged: () async {},
+            onBack: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Export Data'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Confirm & Export'));
+      await tester.pump();
+
+      // While in progress, duplicate export is blocked (progress dialog + disabled button)
+      expect(find.text('Exporting Full Backup'), findsOneWidget);
+      expect(startCalls, 1);
+
+      slowStartCompleter.complete({
+        'job_id': 'job-fail-1',
+        'snapshot_at': '2026-11-28T12:00:00Z',
+        'expected_counts': {
+          'houses': 1,
+          'house_details': 0,
+          'members': 0,
+          'household_users': 0,
+          'approvals': 0,
+        },
+      });
+      await tester.pumpAndSettle();
+
+      // First attempt failed -> error dialog, abort called, no download
+      expect(find.text('Backup Export Failed'), findsOneWidget);
+      expect(find.textContaining('Backup snapshot has expired.'), findsOneWidget);
+      expect(abortedJobs, ['job-fail-1']);
+      expect(downloadedOnRetry, isFalse);
+
+      // Retry succeeds cleanly
+      await tester.tap(find.text('Retry'));
+      await tester.pumpAndSettle();
+      expect(find.text('Backup Export Complete'), findsOneWidget);
+      expect(completedOnRetry, isTrue);
+      expect(downloadedOnRetry, isTrue);
+    },
+  );
+
+  testWidgets(
+    'HouseDetailsPage does not autosave on open, debounces text partial drafts, normalizes blank phone to null, and saves dropdown changes immediately',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final calls = <Map<String, dynamic>>[];
+      HouseDetailsPage.testLoadHouseDefaultsHandler = (houseId) async => {
+        'mahall_ward_number': '1',
+        'locality': 'Naranath',
+      };
+      HouseDetailsPage.testVersionedSaveHandler = (
+        payload, {
+        required isEdit,
+        recordId,
+        expectedRowVersion,
+      }) async {
+        calls.add({
+          'isEdit': isEdit,
+          'recordId': recordId,
+          'expectedRowVersion': expectedRowVersion,
+          'payload': Map<String, dynamic>.from(payload),
+        });
+        return {
+          'id': recordId ?? 'hd-draft-1',
+          'row_version': isEdit ? (expectedRowVersion ?? 1) + 1 : 1,
+          'mahall_ward_number': '1',
+          'locality': 'Naranath',
+        };
+      };
+      addTearDown(() {
+        HouseDetailsPage.testLoadHouseDefaultsHandler = null;
+        HouseDetailsPage.testVersionedSaveHandler = null;
+      });
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: HouseDetailsPage(
+            houseId: 'house-autosave-1',
+            houseNumber: '501',
+          ),
+        ),
+      );
+      await tester.pump(const Duration(seconds: 2));
+
+      // Opening page and loading parent defaults must trigger ZERO writes
+      expect(calls, isEmpty);
+      expect(find.text('Changes save automatically as a draft'), findsOneWidget);
+      expect(find.text('1'), findsOneWidget);
+      expect(find.text('Naranath'), findsOneWidget);
+
+      // Type partial draft (Head Name blank, Phone blank/whitespace)
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'House name'),
+        '  Draft Villa  ',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, '10-digit mobile number'),
+        '   ',
+      );
+
+      // Before 700ms debounce, write has NOT fired yet
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(calls, isEmpty);
+
+      // After 700ms total quiet time, partial draft saves cleanly without full validation
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+
+      expect(calls, hasLength(1));
+      expect(calls.first['isEdit'], isFalse);
+      final firstPayload = calls.first['payload'] as Map<String, dynamic>;
+      expect(firstPayload['house_id'], 'house-autosave-1');
+      expect(firstPayload['mahall_house_number'], '501');
+      expect(firstPayload['house_name'], 'Draft Villa');
+      expect(firstPayload.containsKey('phone_number'), isFalse);
+      expect(firstPayload.containsKey('updated_at'), isFalse);
+      expect(firstPayload.containsKey('row_version'), isFalse);
+      expect(find.text('All changes saved'), findsOneWidget);
+
+      // Dropdown selection triggers immediate save with ONLY changed fields
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('house_details_dropdown_House Type')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('house_details_dropdown_House Type')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Terrace').last);
+      await tester.pumpAndSettle();
+
+      expect(calls, hasLength(2));
+      expect(calls[1]['isEdit'], isTrue);
+      expect(calls[1]['recordId'], 'hd-draft-1');
+      expect(calls[1]['expectedRowVersion'], 1);
+      expect(calls[1]['payload'], {'house_type': 'Terrace'});
+
+      // Set then clear phone number to whitespace -> explicitly writes NULL
+      await tester.ensureVisible(
+        find.widgetWithText(TextFormField, '10-digit mobile number'),
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, '10-digit mobile number'),
+        '9876543211',
+      );
+      await tester.pump(const Duration(milliseconds: 750));
+      await tester.pumpAndSettle();
+      expect(calls, hasLength(3));
+      expect(calls[2]['expectedRowVersion'], 2);
+      expect(calls[2]['payload'], {'phone_number': '9876543211'});
+
+      await tester.enterText(
+        find.widgetWithText(TextFormField, '10-digit mobile number'),
+        '   ',
+      );
+      await tester.pump(const Duration(milliseconds: 750));
+      await tester.pumpAndSettle();
+      expect(calls, hasLength(4));
+      expect(calls[3]['expectedRowVersion'], 3);
+      expect(calls[3]['payload'], {'phone_number': null});
+    },
+  );
+
+  testWidgets(
+    'HouseDetailsPage serializes writes and coalesces rapid edits made while a save is in flight',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final firstWriteCompleter = Completer<Map<String, dynamic>?>();
+      final writes = <Map<String, dynamic>>[];
+      var activeCount = 0;
+      var maxConcurrent = 0;
+
+      HouseDetailsPage.testVersionedSaveHandler = (
+        payload, {
+        required isEdit,
+        recordId,
+        expectedRowVersion,
+      }) async {
+        activeCount++;
+        if (activeCount > maxConcurrent) maxConcurrent = activeCount;
+        try {
+          writes.add({
+            'expectedRowVersion': expectedRowVersion,
+            'payload': Map<String, dynamic>.from(payload),
+          });
+          if (writes.length == 1) {
+            return await firstWriteCompleter.future;
+          }
+          return {
+            'id': 'hd-serial-1',
+            'row_version': (expectedRowVersion ?? 1) + 1,
+          };
+        } finally {
+          activeCount--;
+        }
+      };
+      addTearDown(() => HouseDetailsPage.testVersionedSaveHandler = null);
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: HouseDetailsPage(
+            houseId: 'house-serial',
+            houseNumber: '502',
+            existingData: {
+              'id': 'hd-serial-1',
+              'head_name': 'Initial Head',
+              'house_name': 'Initial House',
+              'phone_number': '9876500001',
+              'row_version': 5,
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Edit 1 starts Save #1 after debounce
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Family head name'),
+        'Updated Head',
+      );
+      await tester.pump(const Duration(milliseconds: 750));
+
+      expect(writes, hasLength(1));
+      expect(writes.first['expectedRowVersion'], 5);
+      expect(find.text('Saving…'), findsOneWidget);
+
+      // Edit 2 happens via dropdown WHILE Save #1 is still in flight
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('house_details_dropdown_House Type')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('house_details_dropdown_House Type')),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text('Oodu').last);
+      await tester.pump();
+
+      // Save #2 must NOT execute concurrently before Save #1 finishes
+      expect(writes, hasLength(1));
+      expect(maxConcurrent, 1);
+
+      // Complete Save #1 with row_version 6 -> queued Save #2 automatically runs with expectedRowVersion 6
+      firstWriteCompleter.complete({'id': 'hd-serial-1', 'row_version': 6});
+      await tester.pumpAndSettle();
+
+      expect(maxConcurrent, 1);
+      expect(writes, hasLength(2));
+      expect(writes[1]['expectedRowVersion'], 6);
+      expect(writes[1]['payload'], {'house_type': 'Oodu'});
+      expect(find.text('All changes saved'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'HouseDetailsPage recovers lost-response 23505 insert without duplicates and detects version conflicts cleanly with Reload',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      // Part A: Lost-response insert retry recovery
+      var insertAttempts = 0;
+      var updateCalledAfterRecovery = false;
+      HouseDetailsPage.testVersionedSaveHandler = (
+        payload, {
+        required isEdit,
+        recordId,
+        expectedRowVersion,
+      }) async {
+        if (!isEdit) {
+          insertAttempts++;
+          if (insertAttempts == 1) {
+            // Simulate network drop right after DB inserted Attempt 1
+            throw Exception('Network timeout');
+          }
+          if (insertAttempts == 2) {
+            throw const PostgrestException(
+              message: 'duplicate key value violates unique constraint "house_details_house_id_key"',
+              code: '23505',
+            );
+          }
+        } else {
+          updateCalledAfterRecovery = true;
+          expect(recordId, 'hd-lost-1');
+          expect(expectedRowVersion, 1);
+          expect(payload, {'house_name': 'Recovered House'});
+          return {'id': 'hd-lost-1', 'row_version': 2};
+        }
+        return null;
+      };
+      HouseDetailsPage.testFetchLatestDetailsHandler = (houseId) async => {
+        'id': 'hd-lost-1',
+        'house_id': houseId,
+        'head_name': 'Rashid',
+        'house_name': null,
+        'row_version': 1,
+      };
+      addTearDown(() {
+        HouseDetailsPage.testVersionedSaveHandler = null;
+        HouseDetailsPage.testFetchLatestDetailsHandler = null;
+      });
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: HouseDetailsPage(houseId: 'house-lost', houseNumber: '503'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Family head name'),
+        'Rashid',
+      );
+      await tester.pump(const Duration(milliseconds: 750));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Save failed / connection problem'), findsOneWidget);
+      expect(find.text('Retry'), findsOneWidget);
+
+      // User adds House Name before retrying -> recovers row id/version and updates delta cleanly
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'House name'),
+        'Recovered House',
+      );
+      await tester.pump(const Duration(milliseconds: 750));
+      await tester.pumpAndSettle();
+
+      expect(insertAttempts, 2);
+      expect(updateCalledAfterRecovery, isTrue);
+      expect(find.text('All changes saved'), findsOneWidget);
+
+      // Part B: Update version conflict shows clear warning and reloads newer server data
+      var serverVersion = 8;
+      HouseDetailsPage.testVersionedSaveHandler = (
+        payload, {
+        required isEdit,
+        recordId,
+        expectedRowVersion,
+      }) async {
+        if (expectedRowVersion != serverVersion) return null; // version conflict!
+        return {'id': recordId, 'row_version': ++serverVersion};
+      };
+      HouseDetailsPage.testFetchLatestDetailsHandler = (houseId) async => {
+        'id': 'hd-conflict-1',
+        'house_id': houseId,
+        'head_name': 'Server Updated Name',
+        'house_name': 'Server Updated Villa',
+        'phone_number': '9876511111',
+        'row_version': 8,
+      };
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('conflict-app'),
+          home: HouseDetailsPage(
+            houseId: 'house-conflict',
+            houseNumber: '504',
+            existingData: {
+              'id': 'hd-conflict-1',
+              'head_name': 'Local Old Name',
+              'house_name': 'Local Villa',
+              'phone_number': '9876500000',
+              'row_version': 7,
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Family head name'),
+        'My Conflicting Edit',
+      );
+      await tester.pump(const Duration(milliseconds: 750));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text(
+          'Record changed elsewhere; reload to avoid overwriting newer information.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Reload'), findsOneWidget);
+
+      // Reload fetches latest server state and adopts row_version 8
+      await tester.tap(find.text('Reload'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Server Updated Name'), findsOneWidget);
+      expect(find.text('Server Updated Villa'), findsOneWidget);
+      expect(find.text('All changes saved'), findsOneWidget);
+
+      // Subsequent edit now succeeds with row_version 8 -> 9
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Family head name'),
+        'Fresh Edit After Reload',
+      );
+      await tester.pump(const Duration(milliseconds: 750));
+      await tester.pumpAndSettle();
+      expect(serverVersion, 9);
+      expect(find.text('All changes saved'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'HouseDetailsPage omits Save/Update buttons, avoids writing unchanged fields on Back, and flushes pending changes before back navigation',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      var writeCount = 0;
+      Map<String, dynamic>? lastPayload;
+      HouseDetailsPage.testVersionedSaveHandler = (
+        payload, {
+        required isEdit,
+        recordId,
+        expectedRowVersion,
+      }) async {
+        writeCount++;
+        lastPayload = Map<String, dynamic>.from(payload);
+        return {
+          'id': recordId ?? 'hd-nav-1',
+          'row_version': (expectedRowVersion ?? 0) + 1,
+        };
+      };
+      addTearDown(() => HouseDetailsPage.testVersionedSaveHandler = null);
+
+      bool? poppedResult;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () async {
+                  poppedResult = await Navigator.of(context).push<bool>(
+                    MaterialPageRoute(
+                      builder: (_) => const HouseDetailsPage(
+                        houseId: 'house-nav-1',
+                        houseNumber: '505',
+                        existingData: {
+                          'id': 'hd-nav-1',
+                          'head_name': 'Nav Head',
+                          'house_name': 'Nav Villa',
+                          'phone_number': '9876543210',
+                          'row_version': 3,
+                        },
+                      ),
+                    ),
+                  );
+                },
+                child: const Text('Open'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      // 1. Opening unchanged and navigating Back does zero writes without Save/Update buttons
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      expect(find.text('Save Details'), findsNothing);
+      expect(find.text('Update Details'), findsNothing);
+      await tester.tap(find.byIcon(Icons.arrow_back_rounded));
+      await tester.pumpAndSettle();
+
+      expect(writeCount, 0);
+      expect(poppedResult, isFalse);
+
+      // 2. Open again, edit text, tap Back BEFORE 700ms debounce expires -> flushes before popping
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'House name'),
+        'Flushed On Back Villa',
+      );
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(writeCount, 0);
+
+      await tester.tap(find.byIcon(Icons.arrow_back_rounded));
+      await tester.pumpAndSettle();
+
+      expect(writeCount, 1);
+      expect(lastPayload, {'house_name': 'Flushed On Back Villa'});
+      expect(poppedResult, isTrue);
+      expect(find.byType(HouseDetailsPage), findsNothing);
+
+      // 3. Failed flush on back navigation prevents silent data loss and allows Stay & Retry
+      var shouldFailNavFlush = true;
+      HouseDetailsPage.testVersionedSaveHandler = (
+        payload, {
+        required isEdit,
+        recordId,
+        expectedRowVersion,
+      }) async {
+        writeCount++;
+        if (shouldFailNavFlush) {
+          throw Exception('Connection lost during navigation flush');
+        }
+        return {
+          'id': recordId ?? 'hd-nav-1',
+          'row_version': (expectedRowVersion ?? 0) + 1,
+        };
+      };
+
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'House name'),
+        'Unsaved Nav Villa',
+      );
+      await tester.tap(find.byIcon(Icons.arrow_back_rounded));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Unsaved Changes'), findsOneWidget);
+      expect(find.text('Stay & Retry'), findsOneWidget);
+      await tester.tap(find.text('Stay & Retry'));
+      await tester.pumpAndSettle();
+      expect(find.byType(HouseDetailsPage), findsOneWidget);
+
+      shouldFailNavFlush = false;
+      await tester.tap(find.text('Retry'));
+      await tester.pumpAndSettle();
+      expect(find.text('All changes saved'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'MemberFormPage does not insert on open, uses stable RFC 4122 UUID on partial insert, debounces text, and saves dropdown/health/additional changes immediately',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 2200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final calls = <Map<String, dynamic>>[];
+      var serverVersion = 0;
+      String? assignedId;
+
+      MemberFormPage.testVersionedSaveHandler = (
+        payload, {
+        required isEdit,
+        recordId,
+        expectedRowVersion,
+      }) async {
+        calls.add({
+          'isEdit': isEdit,
+          'recordId': recordId,
+          'expectedRowVersion': expectedRowVersion,
+          'payload': Map<String, dynamic>.from(payload),
+        });
+        if (!isEdit) {
+          assignedId = payload['id']?.toString();
+          serverVersion = 1;
+          return {'id': assignedId, 'row_version': serverVersion};
+        }
+        serverVersion++;
+        return {'id': recordId, 'row_version': serverVersion};
+      };
+      addTearDown(() => MemberFormPage.testVersionedSaveHandler = null);
+
+      await tester.pumpWidget(
+        const MaterialApp(home: MemberFormPage(houseId: 'house-m-1')),
+      );
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 900));
+
+      // Opening new form must not insert an empty record or claim already saved
+      expect(calls, isEmpty);
+      expect(find.text('All changes saved'), findsNothing);
+
+      // Whitespace-only input must not create an empty partial insert
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Member full name'),
+        '   ',
+      );
+      await tester.pump(const Duration(milliseconds: 800));
+      expect(calls, isEmpty);
+
+      // First meaningful edit debounces (~700ms) and inserts partial member with UUID v4
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Member full name'),
+        'Amina',
+      );
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(calls, isEmpty);
+
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
+
+      expect(calls, hasLength(1));
+      expect(calls.first['isEdit'], isFalse);
+      final uuidV4Pattern = RegExp(
+        r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+      );
+      expect(assignedId, isNotNull);
+      expect(uuidV4Pattern.hasMatch(assignedId!), isTrue);
+      expect(calls.first['payload'], {
+        'id': assignedId,
+        'house_id': 'house-m-1',
+        'full_name': 'Amina',
+      });
+      expect(calls.first['payload'].containsKey('updated_at'), isFalse);
+      expect(calls.first['payload'].containsKey('row_version'), isFalse);
+      expect(calls.first['payload'].containsKey('disease'), isFalse);
+      expect(find.text('All changes saved'), findsOneWidget);
+
+      // Dropdown changes (Gender, Marital Status, Blood Group) autosave immediately with delta only
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('member_dropdown_Gender')),
+      );
+      await tester.tap(find.byKey(const ValueKey('member_dropdown_Gender')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Female').last);
+      await tester.pumpAndSettle();
+
+      expect(calls, hasLength(2));
+      expect(calls[1]['isEdit'], isTrue);
+      expect(calls[1]['recordId'], assignedId);
+      expect(calls[1]['expectedRowVersion'], 1);
+      expect(calls[1]['payload'], {'gender': 'Female'});
+
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('member_dropdown_Marital Status')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('member_dropdown_Marital Status')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Married').last);
+      await tester.pumpAndSettle();
+
+      expect(calls, hasLength(3));
+      expect(calls[2]['expectedRowVersion'], 2);
+      expect(calls[2]['payload'], {'marital_status': 'Married'});
+
+      // Tri-state Health Condition, None of these, and Additional Info toggles save promptly
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('health_has_cancer_yes')),
+      );
+      await tester.tap(find.byKey(const ValueKey('health_has_cancer_yes')));
+      await tester.pumpAndSettle();
+
+      expect(calls, hasLength(4));
+      expect(calls[3]['payload'], {'has_cancer': true});
+
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('health_none_of_these')),
+      );
+      await tester.tap(find.byKey(const ValueKey('health_none_of_these')));
+      await tester.pumpAndSettle();
+
+      expect(calls, hasLength(5));
+      expect(calls[4]['payload'], {
+        'is_bedridden': false,
+        'has_cancer': false,
+        'has_kidney_disease': false,
+        'has_serious_illness': false,
+        'has_disability_over_40_percent': false,
+        'has_other_health_condition': false,
+      });
+
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('additional_is_orphan_under_18_no')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('additional_is_orphan_under_18_no')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(calls, hasLength(6));
+      expect(calls[5]['payload'], {'is_orphan_under_18': false});
+
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('additional_blood_group_dropdown')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('additional_blood_group_dropdown')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('O+').last);
+      await tester.pumpAndSettle();
+
+      expect(calls, hasLength(7));
+      expect(calls[6]['payload'], {'blood_group': 'O+'});
+
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('additional_interested_in_blood_donation_yes')),
+      );
+      await tester.tap(
+        find.byKey(
+          const ValueKey('additional_interested_in_blood_donation_yes'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(calls, hasLength(8));
+      expect(calls[7]['payload'], {'interested_in_blood_donation': true});
+
+      // Debounced Relation and Remarks delta writes
+      await tester.ensureVisible(
+        find.widgetWithText(TextFormField, 'e.g. Son, Daughter, Wife, Mother'),
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'e.g. Son, Daughter, Wife, Mother'),
+        'Wife',
+      );
+      await tester.ensureVisible(
+        find.widgetWithText(TextFormField, 'Any additional notes or details'),
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Any additional notes or details'),
+        'Homemaker',
+      );
+      await tester.pump(const Duration(milliseconds: 750));
+      await tester.pumpAndSettle();
+
+      expect(calls, hasLength(9));
+      expect(calls[8]['payload'], {
+        'relation': 'Wife',
+        'remarks': 'Homemaker',
+      });
+    },
+  );
+
+  testWidgets(
+    'MemberFormPage serializes concurrent edits cleanly and reuses exact UUID across retry and 23505 lost-response recovery',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 2200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      // Part A: Serialized queue & coalescing while write is in flight
+      final firstWriteCompleter = Completer<Map<String, dynamic>?>();
+      final serialWrites = <Map<String, dynamic>>[];
+      var activeCount = 0;
+      var maxConcurrent = 0;
+
+      MemberFormPage.testVersionedSaveHandler = (
+        payload, {
+        required isEdit,
+        recordId,
+        expectedRowVersion,
+      }) async {
+        activeCount++;
+        if (activeCount > maxConcurrent) maxConcurrent = activeCount;
+        try {
+          serialWrites.add({
+            'isEdit': isEdit,
+            'expectedRowVersion': expectedRowVersion,
+            'payload': Map<String, dynamic>.from(payload),
+          });
+          if (serialWrites.length == 1) {
+            return await firstWriteCompleter.future;
+          }
+          return {
+            'id': recordId,
+            'row_version': (expectedRowVersion ?? 1) + 1,
+          };
+        } finally {
+          activeCount--;
+        }
+      };
+      addTearDown(() {
+        MemberFormPage.testVersionedSaveHandler = null;
+        MemberFormPage.testFetchLatestMemberHandler = null;
+        MemberFormPage.testUuidGenerator = null;
+      });
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: MemberFormPage(
+            houseId: 'house-serial',
+            existingMember: {
+              'id': 'm-serial-1',
+              'house_id': 'house-serial',
+              'full_name': 'Initial Name',
+              'gender': 'Male',
+              'row_version': 5,
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Member full name'),
+        'Updated Serial Name',
+      );
+      await tester.pump(const Duration(milliseconds: 750));
+
+      expect(serialWrites, hasLength(1));
+      expect(serialWrites.first['expectedRowVersion'], 5);
+      expect(find.text('Saving…'), findsOneWidget);
+
+      // Make two rapid changes while Save #1 is still in flight
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('member_dropdown_Gender')),
+      );
+      await tester.tap(find.byKey(const ValueKey('member_dropdown_Gender')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text('Female').last);
+      await tester.pump();
+
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('additional_blood_group_dropdown')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('additional_blood_group_dropdown')),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text('B+').last);
+      await tester.pump();
+
+      // Still only 1 active write
+      expect(serialWrites, hasLength(1));
+      expect(maxConcurrent, 1);
+
+      // Complete Save #1 with row_version 6 -> coalesced Save #2 uses expectedRowVersion 6
+      firstWriteCompleter.complete({'id': 'm-serial-1', 'row_version': 6});
+      await tester.pumpAndSettle();
+
+      expect(maxConcurrent, 1);
+      expect(serialWrites, hasLength(2));
+      expect(serialWrites[1]['expectedRowVersion'], 6);
+      expect(serialWrites[1]['payload'], {
+        'gender': 'Female',
+        'blood_group': 'B+',
+      });
+      expect(find.text('All changes saved'), findsOneWidget);
+
+      // Part B: Stable UUID reuse on retry + 23505 lost-response recovery without duplicate rows
+      const deterministicUuid = '11111111-2222-4333-8444-555555555555';
+      final insertIds = <String?>[];
+      final updateCalls = <Map<String, dynamic>>[];
+
+      MemberFormPage.testUuidGenerator = () => deterministicUuid;
+      MemberFormPage.testVersionedSaveHandler = (
+        payload, {
+        required isEdit,
+        recordId,
+        expectedRowVersion,
+      }) async {
+        if (!isEdit) {
+          insertIds.add(payload['id']?.toString());
+          if (insertIds.length == 1) {
+            throw Exception('Network response lost');
+          }
+          if (insertIds.length == 2) {
+            throw const PostgrestException(
+              message: 'duplicate key value violates unique constraint "members_pkey"',
+              code: '23505',
+            );
+          }
+        } else {
+          updateCalls.add({
+            'recordId': recordId,
+            'expectedRowVersion': expectedRowVersion,
+            'payload': Map<String, dynamic>.from(payload),
+          });
+          return {
+            'id': recordId,
+            'row_version': (expectedRowVersion ?? 1) + 1,
+          };
+        }
+        return null;
+      };
+      MemberFormPage.testFetchLatestMemberHandler = (memberId, houseId) async {
+        expect(memberId, deterministicUuid);
+        expect(houseId, 'house-lost');
+        return {
+          'id': deterministicUuid,
+          'house_id': 'house-lost',
+          'full_name': 'Zayd',
+          'row_version': 1,
+        };
+      };
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('lost-member-app'),
+          home: MemberFormPage(houseId: 'house-lost'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Member full name'),
+        'Zayd',
+      );
+      await tester.pump(const Duration(milliseconds: 750));
+      await tester.pumpAndSettle();
+
+      expect(insertIds, [deterministicUuid]);
+      expect(find.text('Save failed / connection problem'), findsOneWidget);
+      expect(find.text('Retry'), findsOneWidget);
+
+      // Tap Retry -> reuses EXACT same UUID, recovers 23505 via fetch without duplicate insert
+      await tester.tap(find.text('Retry'));
+      await tester.pumpAndSettle();
+
+      expect(insertIds, [deterministicUuid, deterministicUuid]);
+      expect(updateCalls, isEmpty);
+      expect(find.text('All changes saved'), findsOneWidget);
+
+      // Subsequent edit performs an UPDATE on that recovered UUID (never a 2nd row insert)
+      await tester.ensureVisible(
+        find.widgetWithText(TextFormField, 'e.g. Son, Daughter, Wife, Mother'),
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'e.g. Son, Daughter, Wife, Mother'),
+        'Son',
+      );
+      await tester.pump(const Duration(milliseconds: 750));
+      await tester.pumpAndSettle();
+
+      expect(insertIds, hasLength(2));
+      expect(updateCalls, hasLength(1));
+      expect(updateCalls.first['recordId'], deterministicUuid);
+      expect(updateCalls.first['expectedRowVersion'], 1);
+      expect(updateCalls.first['payload'], {'relation': 'Son'});
+    },
+  );
+
+  testWidgets(
+    'MemberFormPage detects row_version conflicts, Reloads newest server data without silent overwrite, and warns on conflicted Back nav',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 2200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      var serverVersion = 8;
+      final attemptVersions = <int?>[];
+
+      MemberFormPage.testVersionedSaveHandler = (
+        payload, {
+        required isEdit,
+        recordId,
+        expectedRowVersion,
+      }) async {
+        attemptVersions.add(expectedRowVersion);
+        if (expectedRowVersion != serverVersion) {
+          return null;
+        }
+        return {'id': recordId, 'row_version': ++serverVersion};
+      };
+      MemberFormPage.testFetchLatestMemberHandler = (memberId, houseId) async =>
+          {
+            'id': 'm-conflict-1',
+            'house_id': houseId,
+            'full_name': 'Server Updated Name',
+            'gender': 'Female',
+            'remarks': 'Server side note',
+            'row_version': 8,
+          };
+      addTearDown(() {
+        MemberFormPage.testVersionedSaveHandler = null;
+        MemberFormPage.testFetchLatestMemberHandler = null;
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () {
+                  Navigator.of(context).push<bool>(
+                    MaterialPageRoute(
+                      builder: (_) => const MemberFormPage(
+                        houseId: 'house-conflict',
+                        existingMember: {
+                          'id': 'm-conflict-1',
+                          'house_id': 'house-conflict',
+                          'full_name': 'Stale Local Name',
+                          'gender': 'Female',
+                          'remarks': 'Stale note',
+                          'row_version': 7,
+                        },
+                      ),
+                    ),
+                  );
+                },
+                child: const Text('Open Conflict Member'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Open Conflict Member'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Member full name'),
+        'Conflicting Local Name',
+      );
+      await tester.pump(const Duration(milliseconds: 750));
+      await tester.pumpAndSettle();
+
+      expect(attemptVersions, [7]);
+      expect(
+        find.text(
+          'Record changed elsewhere; reload to avoid overwriting newer information.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Reload'), findsOneWidget);
+
+      // Attempting Back nav warns about Version Conflict rather than silently discarding
+      await tester.tap(find.byIcon(Icons.arrow_back_rounded));
+      await tester.pumpAndSettle();
+      expect(find.text('Version Conflict'), findsOneWidget);
+      expect(find.text('Stay & Reload'), findsOneWidget);
+      await tester.tap(find.text('Stay & Reload'));
+      await tester.pumpAndSettle();
+
+      // Reload fetches server data and adopts row_version 8
+      await tester.tap(find.text('Reload'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Server Updated Name'), findsOneWidget);
+      expect(find.text('Server side note'), findsOneWidget);
+      expect(find.text('Conflicting Local Name'), findsNothing);
+      expect(find.text('All changes saved'), findsOneWidget);
+
+      // Subsequent edit now writes with expectedRowVersion 8 -> 9
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Member full name'),
+        'Clean Post Reload Name',
+      );
+      await tester.pump(const Duration(milliseconds: 750));
+      await tester.pumpAndSettle();
+
+      expect(attemptVersions, [7, 8]);
+      expect(serverVersion, 9);
+      expect(find.text('All changes saved'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'MemberFormPage syncs authoritative age from DOB save, persists Clear DOB, and saves manual age cleanly when DOB is cleared',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 2200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final calls = <Map<String, dynamic>>[];
+      var serverVersion = 0;
+
+      MemberFormPage.testCurrentTimeProvider = () => DateTime(2026, 6, 15);
+      MemberFormPage.testVersionedSaveHandler = (
+        payload, {
+        required isEdit,
+        recordId,
+        expectedRowVersion,
+      }) async {
+        calls.add(Map<String, dynamic>.from(payload));
+        if (!isEdit) {
+          serverVersion = 1;
+          return {'id': payload['id'], 'row_version': 1};
+        }
+        serverVersion++;
+        if (payload.containsKey('date_of_birth') &&
+            payload['date_of_birth'] != null) {
+          return {
+            'id': recordId,
+            'row_version': serverVersion,
+            // Server authoritative trigger value
+            'age': 21,
+          };
+        }
+        return {'id': recordId, 'row_version': serverVersion};
+      };
+      addTearDown(() {
+        MemberFormPage.testCurrentTimeProvider = null;
+        MemberFormPage.testVersionedSaveHandler = null;
+      });
+
+      await tester.pumpWidget(
+        const MaterialApp(home: MemberFormPage(houseId: 'house-dob-1')),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Member full name'),
+        'Bilal',
+      );
+      await tester.pump(const Duration(milliseconds: 750));
+      await tester.pumpAndSettle();
+      expect(calls, hasLength(1));
+
+      // Pick Date of Birth via date picker -> sends date_of_birth immediately and adopts server age 21
+      await tester.ensureVisible(
+        find.widgetWithText(TextFormField, 'DD/MM/YYYY'),
+      );
+      await tester.tap(find.widgetWithText(TextFormField, 'DD/MM/YYYY'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('10').last);
+      await tester.tap(find.text('Select'));
+      await tester.pumpAndSettle();
+
+      expect(calls, hasLength(2));
+      expect(calls[1]['date_of_birth'], '2006-06-10');
+      expect(calls[1]['age'], 20);
+      await tester.pump(const Duration(milliseconds: 800));
+      expect(calls, hasLength(2));
+      expect(find.text('21'), findsOneWidget);
+
+      // Clear DOB -> persists date_of_birth: null and age: null immediately
+      await tester.ensureVisible(find.byTooltip('Clear Date of Birth'));
+      await tester.tap(find.byTooltip('Clear Date of Birth'));
+      await tester.pumpAndSettle();
+
+      expect(calls, hasLength(3));
+      expect(calls[2], {'date_of_birth': null, 'age': null});
+
+      // Enter manual age -> debounces and persists integer age; invalid manual age does not crash
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Years'),
+        '999',
+      );
+      await tester.pump(const Duration(milliseconds: 750));
+      await tester.pumpAndSettle();
+      expect(calls, hasLength(3));
+      expect(
+        find.text('Age must be 0–130 before that field can save.'),
+        findsOneWidget,
+      );
+
+      await tester.enterText(find.widgetWithText(TextFormField, 'Years'), '22');
+      await tester.pump(const Duration(milliseconds: 750));
+      await tester.pumpAndSettle();
+
+      expect(calls, hasLength(4));
+      expect(calls[3], {'age': 22});
+      expect(find.text('All changes saved'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'MemberFormPage handles atomic other_health_condition pair, Back flush returning true, failed Back retry/discard, and omits Save/Update buttons cleanly',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 2200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final writes = <Map<String, dynamic>>[];
+      var serverVersion = 0;
+      var shouldFailWrite = false;
+
+      MemberFormPage.testVersionedSaveHandler = (
+        payload, {
+        required isEdit,
+        recordId,
+        expectedRowVersion,
+      }) async {
+        if (shouldFailWrite) {
+          throw Exception('Simulated offline error');
+        }
+        writes.add(Map<String, dynamic>.from(payload));
+        serverVersion++;
+        return {'id': recordId ?? payload['id'], 'row_version': serverVersion};
+      };
+      addTearDown(() => MemberFormPage.testVersionedSaveHandler = null);
+
+      bool? poppedResult;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () async {
+                  poppedResult = await Navigator.of(context).push<bool>(
+                    MaterialPageRoute(
+                      builder: (_) =>
+                          const MemberFormPage(houseId: 'house-atomic-1'),
+                    ),
+                  );
+                },
+                child: const Text('Open Form'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Open Form'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Member full name'),
+        'Sana',
+      );
+      await tester.pump(const Duration(milliseconds: 750));
+      await tester.pumpAndSettle();
+      expect(writes, hasLength(1));
+
+      // Selecting Other = Yes without description holds back that pair without blocking unrelated edits
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('health_has_other_health_condition_yes')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('health_has_other_health_condition_yes')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(writes, hasLength(1));
+      expect(
+        find.text(
+          'Specify "Other health condition" details above to save that selection.',
+        ),
+        findsOneWidget,
+      );
+
+      // Unrelated edit still autosaves cleanly while Other = Yes is missing description
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('additional_is_orphan_under_18_no')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('additional_is_orphan_under_18_no')),
+      );
+      await tester.pumpAndSettle();
+      expect(writes, hasLength(2));
+      expect(writes[1], {'is_orphan_under_18': false});
+
+      // Back warns about incomplete Other Health condition
+      await tester.tap(find.byIcon(Icons.arrow_back_rounded));
+      await tester.pumpAndSettle();
+      expect(find.text('Incomplete Health Condition'), findsOneWidget);
+      await tester.tap(find.text('Stay & Edit'));
+      await tester.pumpAndSettle();
+
+      // Providing description persists both boolean and description together atomically
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('health_other_details_field')),
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('health_other_details_field')),
+        'Asthma inhaler',
+      );
+      await tester.pump(const Duration(milliseconds: 750));
+      await tester.pumpAndSettle();
+
+      expect(writes, hasLength(3));
+      expect(writes[2], {
+        'has_other_health_condition': true,
+        'other_health_condition_details': 'Asthma inhaler',
+      });
+
+      // Switching back to No clears description and persists {false, null} atomically
+      await tester.tap(
+        find.byKey(const ValueKey('health_has_other_health_condition_no')),
+      );
+      await tester.pumpAndSettle();
+      expect(writes, hasLength(4));
+      expect(writes[3], {
+        'has_other_health_condition': false,
+        'other_health_condition_details': null,
+      });
+
+      // Failed Back flush prompts Stay & Retry / Leave Anyway
+      shouldFailWrite = true;
+      await tester.ensureVisible(
+        find.widgetWithText(TextFormField, 'Any additional notes or details'),
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Any additional notes or details'),
+        'Flushed on back',
+      );
+      await tester.tap(find.byIcon(Icons.arrow_back_rounded));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Unsaved Changes'), findsOneWidget);
+      expect(find.text('Stay & Retry'), findsOneWidget);
+      expect(find.text('Leave Anyway'), findsOneWidget);
+      await tester.tap(find.text('Stay & Retry'));
+      await tester.pumpAndSettle();
+
+      // Now allow write, then tap Back immediately -> flushes pending remark and returns true
+      shouldFailWrite = false;
+      await tester.tap(find.byIcon(Icons.arrow_back_rounded));
+      await tester.pumpAndSettle();
+
+      expect(writes, hasLength(5));
+      expect(writes[4], {'remarks': 'Flushed on back'});
+      expect(poppedResult, isTrue);
+
+      // Reopen synced Edit Member -> no Save/Update button and Back triggers zero redundant writes
+      poppedResult = null;
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('fallback-edit-app'),
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () async {
+                  poppedResult = await Navigator.of(context).push<bool>(
+                    MaterialPageRoute(
+                      builder: (_) => const MemberFormPage(
+                        houseId: 'house-atomic-1',
+                        existingMember: {
+                          'id': 'm-atomic-edit-1',
+                          'house_id': 'house-atomic-1',
+                          'full_name': 'Sana',
+                          'gender': 'Female',
+                          'row_version': 5,
+                        },
+                      ),
+                    ),
+                  );
+                },
+                child: const Text('Open Synced Edit'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Open Synced Edit'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Save Member'), findsNothing);
+      expect(find.text('Update Member'), findsNothing);
+      final writesBeforeBack = writes.length;
+      await tester.tap(find.byIcon(Icons.arrow_back_rounded));
+      await tester.pumpAndSettle();
+
+      expect(writes.length, writesBeforeBack);
+      expect(poppedResult, isFalse);
+    },
+  );
+
+  testWidgets(
+    'MembersListPage marks incomplete partial drafts, disables Finish & Submit until complete, and preserves Edit, Delete, and complete Submit',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      var members = <Map<String, dynamic>>[
+        {
+          'id': 'm-complete-1',
+          'house_id': 'house-list-1',
+          'full_name': 'Sulaiman',
+          'relation': 'Head',
+          'gender': 'Male',
+          'age': 42,
+        },
+        {
+          'id': 'm-partial-2',
+          'house_id': 'house-list-1',
+          'full_name': '',
+          'gender': null,
+          'relation': 'Daughter',
+        },
+      ];
+      var submitCalls = 0;
+
+      MembersListPage.testFetchMembersHandler = (id) async =>
+          members.map((e) => Map<String, dynamic>.from(e)).toList();
+      MembersListPage.testFetchStatusHandler = (id) async => 'draft';
+      MembersListPage.testFetchHouseDetailsHandler = (id) async => {
+        'head_name': 'Sulaiman',
+        'father_name': 'Ali',
+        'house_name': 'Baitul Noor',
+        'phone_number': '9876543210',
+      };
+      MembersListPage.testSubmitHandler = (id) async {
+        submitCalls++;
+        return {'success': true, 'message': 'Household submitted for approval.'};
+      };
+      addTearDown(() {
+        MembersListPage.testFetchMembersHandler = null;
+        MembersListPage.testFetchStatusHandler = null;
+        MembersListPage.testFetchHouseDetailsHandler = null;
+        MembersListPage.testSubmitHandler = null;
+      });
+
+      await tester.pumpWidget(
+        const MaterialApp(home: MembersListPage(houseId: 'house-list-1')),
+      );
+      await tester.pumpAndSettle();
+
+      // Incomplete member clearly labeled and Finish & Submit blocked
+      expect(find.text('Incomplete'), findsOneWidget);
+      expect(find.text('Unnamed Member'), findsOneWidget);
+      expect(
+        find.text('Full name or gender missing — tap Edit to complete'),
+        findsOneWidget,
+      );
+      expect(
+        find.text(
+          'Complete Full Name and Gender for all incomplete members before Finish & Submit.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Finish & Submit'), findsNothing);
+      expect(submitCalls, 0);
+
+      // Delete dialog works cleanly on incomplete member
+      await tester.tap(find.byTooltip('Delete Member').last);
+      await tester.pumpAndSettle();
+      expect(find.text('Delete Member'), findsOneWidget);
+      expect(
+        find.text('Are you sure you want to delete "this incomplete member"?'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+
+      // Edit action opens MemberFormPage for completing the partial member
+      await tester.tap(find.byTooltip('Edit Member').last);
+      await tester.pumpAndSettle();
+      expect(find.byType(MemberFormPage), findsOneWidget);
+      await tester.tap(find.byIcon(Icons.arrow_back_rounded));
+      await tester.pumpAndSettle();
+
+      // Once all members have full_name and gender, Finish & Submit becomes available and submits
+      members = [
+        {
+          'id': 'm-complete-1',
+          'house_id': 'house-list-1',
+          'full_name': 'Sulaiman',
+          'relation': 'Head',
+          'gender': 'Male',
+          'age': 42,
+        },
+        {
+          'id': 'm-partial-2',
+          'house_id': 'house-list-1',
+          'full_name': 'Nadia',
+          'gender': 'Female',
+          'relation': 'Daughter',
+        },
+      ];
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('completed-members-list'),
+          home: MembersListPage(houseId: 'house-list-1'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Incomplete'), findsNothing);
+      expect(find.text('Finish & Submit'), findsOneWidget);
+      await tester.tap(find.text('Finish & Submit'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Submit Now'));
+      await tester.pumpAndSettle();
+
+      expect(submitCalls, 1);
+      expect(
+        find.text(
+          'Your household details have been submitted successfully. Thank you!',
+        ),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'Staff member detail uses initial snapshot without extra fetch, refreshes once via get_member, handles loading/errors cleanly, and propagates updates back without household refetch',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 2200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      var getHouseholdCalls = 0;
+      var getMemberCalls = 0;
+      var shouldFailGetMember = true;
+      Completer<Map<String, dynamic>>? pendingGetMember;
+
+      StaffHouseholdManagementPage.testCurrentTimeProvider =
+          () => DateTime(2026, 6, 15);
+      StaffHouseholdManagementPage.testApiHandler = (action, values) async {
+        if (action == 'get_household') {
+          getHouseholdCalls++;
+          return {
+            'household': {
+              'id': 'house-mem-ref-1',
+              'mahall_house_number': 'M-801',
+              'status': 'pending',
+              'is_approved': false,
+            },
+            'details': {
+              'head_name': 'Hameed',
+              'house_name': 'Darul Aman',
+              'mahall_ward_number': '1',
+              'locality': 'Naranath',
+              'phone_number': '9876543210',
+            },
+            'members': [
+              {
+                'id': 'mem-ref-1',
+                'full_name': 'Hameed Snapshot',
+                'gender': 'Male',
+                'date_of_birth': '1980-06-01',
+                'relation': 'Head',
+                'occupation': 'Farmer',
+                'remarks': 'Initial snapshot note',
+              },
+            ],
+          };
+        }
+        if (action == 'get_member') {
+          getMemberCalls++;
+          expect(values['member_id'], 'mem-ref-1');
+          if (pendingGetMember != null) {
+            return pendingGetMember.future;
+          }
+          if (shouldFailGetMember) {
+            throw Exception('Server temporarily unavailable');
+          }
+          return {
+            'member': {
+              'id': 'mem-ref-1',
+              'full_name': 'Hameed Updated',
+              'gender': 'Male',
+              'date_of_birth': '1979-06-01',
+              'relation': 'Head of Family',
+              'occupation': 'Merchant',
+              'blood_group': 'A+',
+              'remarks': 'Refreshed from get_member',
+            },
+            'household': {
+              'id': 'house-mem-ref-1',
+              'mahall_house_number': 'M-801',
+              'status': 'pending',
+            },
+          };
+        }
+        return {};
+      };
+      addTearDown(() {
+        StaffHouseholdManagementPage.testApiHandler = null;
+        StaffHouseholdManagementPage.testCurrentTimeProvider = null;
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StaffHouseholdManagementPage.buildStaffHouseholdDetailPage(
+            household: const {
+              'id': 'house-mem-ref-1',
+              'mahall_house_number': 'M-801',
+            },
+            isAdmin: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(getHouseholdCalls, 1);
+      expect(getMemberCalls, 0);
+      expect(find.text('Hameed Snapshot'), findsOneWidget);
+
+      // Open member detail -> displays initial snapshot without calling get_member
+      await tester.tap(find.text('Hameed Snapshot'));
+      await tester.pumpAndSettle();
+
+      expect(getHouseholdCalls, 1);
+      expect(getMemberCalls, 0);
+      expect(find.text('Hameed Snapshot'), findsNWidgets(2)); // AppBar + row
+      expect(find.text('46 years'), findsOneWidget);
+      expect(find.text('Farmer'), findsOneWidget);
+      expect(find.text('Initial snapshot note'), findsOneWidget);
+      expect(find.byTooltip('Refresh member'), findsOneWidget);
+      expect(find.byType(TextFormField), findsNothing); // Read-only preserved
+
+      // Failed manual refresh shows error banner and retains existing displayed data
+      await tester.tap(find.byTooltip('Refresh member'));
+      await tester.pumpAndSettle();
+
+      expect(getMemberCalls, 1);
+      expect(find.text('Server temporarily unavailable'), findsOneWidget);
+      expect(find.text('Hameed Snapshot'), findsNWidgets(2));
+      expect(find.text('Initial snapshot note'), findsOneWidget);
+
+      // Next refresh shows loading state while in flight and blocks duplicate concurrent taps
+      shouldFailGetMember = false;
+      pendingGetMember = Completer<Map<String, dynamic>>();
+      await tester.tap(find.byTooltip('Refresh member'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(getMemberCalls, 2);
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      // Tapping while in flight does not trigger another request
+      await tester.tap(find.byTooltip('Refresh member'));
+      await tester.pump();
+      expect(getMemberCalls, 2);
+
+      // Complete successful refresh -> clears error, updates details & recalculated age
+      pendingGetMember.complete({
+        'member': {
+          'id': 'mem-ref-1',
+          'full_name': 'Hameed Updated',
+          'gender': 'Male',
+          'date_of_birth': '1979-06-01',
+          'relation': 'Head of Family',
+          'occupation': 'Merchant',
+          'blood_group': 'A+',
+          'remarks': 'Refreshed from get_member',
+        },
+      });
+      pendingGetMember = null;
+      await tester.pumpAndSettle();
+
+      expect(find.text('Server temporarily unavailable'), findsNothing);
+      expect(find.text('Hameed Updated'), findsNWidgets(2));
+      expect(find.text('47 years'), findsOneWidget);
+      expect(find.text('Merchant'), findsOneWidget);
+      expect(find.text('Refreshed from get_member'), findsOneWidget);
+      expect(find.byType(TextFormField), findsNothing);
+
+      // Back navigation preserves parent Household Detail route without refetching get_household
+      // and propagates refreshed member data cleanly to parent list
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      expect(getHouseholdCalls, 1);
+      expect(find.text('Household M-801'), findsOneWidget);
+      expect(find.text('Hameed Updated'), findsOneWidget);
+      expect(find.text('Male • 47 years • Head of Family'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Staff household list eliminates duplicate list_households fetches on back/approve/submit/remove and preserves search, filters, and dashboard summary updates',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      var summaryCalls = 0;
+      var listCalls = 0;
+      var getHouseholdCalls = 0;
+      var approveCalls = 0;
+      var submitCalls = 0;
+      var removeCalls = 0;
+      var lastListSearch = '';
+      var lastListFilter = '';
+      var h1Status = 'pending';
+      var h1Approved = false;
+      var h2Status = 'draft';
+      var h2Exists = true;
+
+      app_session.Session.instance.authorizedModules = ['admin'];
+      app_session.Session.instance.activeModule = 'admin';
+
+      StaffDashboardPage.testSummaryHandler = () async {
+        summaryCalls++;
+        return {
+          'summary': {
+            'total_households': h2Exists ? 2 : 1,
+            'pending_households': h1Approved ? 0 : 1,
+            'approved_households': h1Approved ? 1 : 0,
+            'total_members': 2,
+            'committee_accounts': 1,
+          },
+        };
+      };
+      StaffHouseholdManagementPage.testApiHandler = (action, values) async {
+        if (action == 'list_households') {
+          listCalls++;
+          lastListSearch = (values['search'] ?? '').toString();
+          lastListFilter = (values['status_filter'] ?? 'all').toString();
+          final rows = <Map<String, dynamic>>[
+            {
+              'id': 'h-802',
+              'mahall_house_number': 'M-802',
+              'status': h1Status,
+              'is_approved': h1Approved,
+              'member_count': 1,
+              'details': {'head_name': 'Pending Head'},
+            },
+            if (h2Exists)
+              {
+                'id': 'h-803',
+                'mahall_house_number': 'M-803',
+                'status': h2Status,
+                'is_approved': false,
+                'member_count': 1,
+                'details': {'head_name': 'Draft Head'},
+              },
+          ];
+          return {'households': rows, 'total': rows.length};
+        }
+        if (action == 'get_household') {
+          getHouseholdCalls++;
+          final id = values['house_id'].toString();
+          if (id == 'h-802') {
+            return {
+              'household': {
+                'id': 'h-802',
+                'mahall_house_number': 'M-802',
+                'status': h1Status,
+                'is_approved': h1Approved,
+              },
+              'details': {'head_name': 'Pending Head'},
+              'members': [
+                {'id': 'm-802', 'full_name': 'Pending Member', 'gender': 'Male'},
+              ],
+            };
+          }
+          return {
+            'household': {
+              'id': 'h-803',
+              'mahall_house_number': 'M-803',
+              'status': h2Status,
+              'is_approved': false,
+            },
+            'details': {'head_name': 'Draft Head'},
+            'members': [
+              {'id': 'm-803', 'full_name': 'Draft Member', 'gender': 'Female'},
+            ],
+          };
+        }
+        if (action == 'approve_household') {
+          approveCalls++;
+          h1Status = 'approved';
+          h1Approved = true;
+          return {'success': true};
+        }
+        if (action == 'submit_household') {
+          submitCalls++;
+          h2Status = 'pending';
+          return {'success': true};
+        }
+        if (action == 'remove_household') {
+          removeCalls++;
+          h2Exists = false;
+          return {'auth_cleanup_status': 'deleted'};
+        }
+        return {};
+      };
+      addTearDown(() {
+        StaffDashboardPage.testSummaryHandler = null;
+        StaffHouseholdManagementPage.testApiHandler = null;
+      });
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: StaffDashboardPage(
+            profile: StaffProfile(name: 'Admin User', role: 'admin'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Initial dashboard open calls dashboard_summary once; manual Refresh summary works
+      expect(summaryCalls, 1);
+      await tester.tap(find.byTooltip('Refresh summary'));
+      await tester.pumpAndSettle();
+      expect(summaryCalls, 2);
+
+      // 2. Navigate to Households & members -> list_households called once
+      await tester.tap(find.text('Households & members'));
+      await tester.pumpAndSettle();
+      expect(listCalls, 1);
+
+      // Apply search + submit immediately -> debounce timer cancelled so only 1 fetch runs
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Search by household number'),
+        'M-8',
+      );
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+      expect(listCalls, 2);
+      expect(lastListSearch, 'M-8');
+
+      // Switch filter chip -> 1 fetch, search preserved
+      await tester.tap(find.widgetWithText(FilterChip, 'Pending'));
+      await tester.pumpAndSettle();
+      expect(listCalls, 3);
+      expect(lastListFilter, 'pending');
+      expect(lastListSearch, 'M-8');
+
+      // 3. View Household M-802 and return Back WITHOUT changing status -> 0 extra list/summary calls
+      await tester.tap(find.text('Household M-802'));
+      await tester.pumpAndSettle();
+      expect(getHouseholdCalls, 1);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(listCalls, 3);
+      expect(summaryCalls, 2);
+      expect(lastListFilter, 'pending');
+      expect(lastListSearch, 'M-8');
+
+      // 4. Re-open M-802, Approve, and return Back -> only ONE list_households + ONE dashboard_summary
+      await tester.tap(find.text('Household M-802'));
+      await tester.pumpAndSettle();
+      expect(getHouseholdCalls, 2);
+
+      await tester.tap(find.text('Approve'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Approve'));
+      await tester.pumpAndSettle();
+
+      expect(approveCalls, 1);
+      expect(getHouseholdCalls, 3); // post-approve detail reload
+      expect(listCalls, 4); // single list refresh
+      expect(summaryCalls, 3); // dashboard count updated
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      // Critical check: no duplicate list_households or dashboard_summary on Back
+      expect(listCalls, 4);
+      expect(summaryCalls, 3);
+
+      // 5. Submit draft M-803 -> single list + summary update, zero duplicate on Back
+      await tester.tap(find.text('Household M-803'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Submit for Approval'));
+      await tester.pumpAndSettle();
+
+      expect(submitCalls, 1);
+      expect(listCalls, 5);
+      expect(summaryCalls, 4);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(listCalls, 5);
+      expect(summaryCalls, 4);
+
+      // 6. Remove M-803 -> pops true and runs ONE list_households + ONE dashboard_summary
+      await tester.tap(find.text('Household M-803'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Remove household permanently'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Remove permanently'));
+      await tester.pumpAndSettle();
+
+      expect(removeCalls, 1);
+      expect(listCalls, 6);
+      expect(summaryCalls, 5);
+
+      // 7. Manual list refresh and manual detail refresh remain functional
+      await tester.tap(find.byTooltip('Refresh households'));
+      await tester.pumpAndSettle();
+      expect(listCalls, 7);
+
+      await tester.tap(find.text('Household M-802'));
+      await tester.pumpAndSettle();
+      final detailCallsBeforeManualRefresh = getHouseholdCalls;
+      await tester.tap(find.byTooltip('Refresh details'));
+      await tester.pumpAndSettle();
+      expect(getHouseholdCalls, detailCallsBeforeManualRefresh + 1);
     },
   );
 }
