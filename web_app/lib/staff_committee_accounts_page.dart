@@ -1109,8 +1109,8 @@ class _CreateCommitteeAccountDialogState
       surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 400),
+      child: SizedBox(
+        width: 420,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(22, 22, 22, 20),
           child: Form(
@@ -1269,8 +1269,11 @@ class _CreateCommitteeAccountDialogState
                       : null,
                 ),
                 const SizedBox(height: 22),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
+                Wrap(
+                  alignment: WrapAlignment.end,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 8,
                   children: [
                     TextButton(
                       onPressed: () => Navigator.pop(context),
@@ -1286,7 +1289,6 @@ class _CreateCommitteeAccountDialogState
                       ),
                       child: const Text('Cancel'),
                     ),
-                    const SizedBox(width: 8),
                     FilledButton(
                       onPressed: _submit,
                       style: FilledButton.styleFrom(
@@ -1369,8 +1371,8 @@ class _EditCommitteeAccountDialogState
       surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 400),
+      child: SizedBox(
+        width: 420,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(22, 22, 22, 20),
           child: Form(

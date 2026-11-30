@@ -245,7 +245,6 @@ const BACKUP_TABLE_SCHEMA: Record<BackupTableName, readonly BackupFieldSchema[]>
     { name: "locality", type: "text" },
     { name: "phone_number", type: "text" },
     { name: "whatsapp_number", type: "text" },
-    { name: "ration_card_no", type: "text" },
     { name: "house_type", type: "text" },
     { name: "ration_card_type", type: "text" },
     { name: "created_at", type: "timestamptz" },
@@ -1490,7 +1489,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
           adminClient
             .from("house_details")
             .select(
-              "id, house_id, mahall_house_number, head_name, father_name, father_alive, house_name, mahall_ward_number, locality, phone_number, whatsapp_number, ration_card_no, house_type, ration_card_type",
+              "id, house_id, mahall_house_number, head_name, father_name, father_alive, house_name, mahall_ward_number, locality, phone_number, whatsapp_number, house_type, ration_card_type",
             )
             .in("house_id", householdIds),
           adminClient
@@ -1544,7 +1543,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
           adminClient
             .from("house_details")
             .select(
-              "id, house_id, mahall_house_number, head_name, father_name, father_alive, house_name, mahall_ward_number, locality, phone_number, whatsapp_number, ration_card_no, house_type, ration_card_type",
+              "id, house_id, mahall_house_number, head_name, father_name, father_alive, house_name, mahall_ward_number, locality, phone_number, whatsapp_number, house_type, ration_card_type",
             )
             .eq("house_id", houseId)
             .limit(1)

@@ -141,7 +141,6 @@ class BackupExportService {
         BackupFieldSpec('locality', 'text'),
         BackupFieldSpec('phone_number', 'text'),
         BackupFieldSpec('whatsapp_number', 'text'),
-        BackupFieldSpec('ration_card_no', 'text'),
         BackupFieldSpec('house_type', 'text'),
         BackupFieldSpec('ration_card_type', 'text'),
         BackupFieldSpec('created_at', 'timestamptz'),

@@ -1617,10 +1617,6 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
                       value: _display(details?['house_type']),
                     ),
                     _InfoRow(
-                      label: 'Ration card',
-                      value: _display(details?['ration_card_no']),
-                    ),
-                    _InfoRow(
                       label: 'Card type',
                       value: _display(details?['ration_card_type']),
                     ),

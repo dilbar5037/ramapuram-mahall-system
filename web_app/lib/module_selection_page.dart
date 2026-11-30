@@ -109,26 +109,26 @@ class ModuleSelectionPage extends StatelessWidget {
             if (modules.contains('committee'))
               _ModuleOptionCard(
                 icon: Icons.groups_rounded,
-                title: 'Committee Member Portal',
+                title: 'Committee Workspace',
                 badge: 'Staff Access',
                 accentColor: _primaryGreen,
                 surfaceTint: const Color(0xFFF0F9F1),
                 description:
                     'Review pending household registrations, verify records, and oversee Mahall operations.',
-                actionLabel: 'Open Committee Portal',
+                actionLabel: 'Open Committee Workspace',
                 stretchHeight: isMultiCardGrid,
                 onTap: () => _handleSelection('committee'),
               ),
             if (modules.contains('household'))
               _ModuleOptionCard(
                 icon: Icons.home_rounded,
-                title: 'My Household Portal',
+                title: 'My Household Workspace',
                 badge: 'Resident Access',
                 accentColor: _householdTeal,
                 surfaceTint: const Color(0xFFF0FDFA),
                 description:
                     'Manage family members, house details, and monitor household submission status.',
-                actionLabel: 'Open Household Portal',
+                actionLabel: 'Open Household Workspace',
                 stretchHeight: isMultiCardGrid,
                 onTap: () => _handleSelection('household'),
               ),

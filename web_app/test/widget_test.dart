@@ -1629,7 +1629,6 @@ void main() {
               'phone_number': '9876543210',
               'whatsapp_number': '9876501234',
               'house_type': 'Terrace',
-              'ration_card_no': 'RC9988',
               'ration_card_type': 'Blue (APL)',
             },
             'members': [
@@ -1670,7 +1669,9 @@ void main() {
       // 2. Household details and approval/removal controls remain visible
       expect(find.text('Shanti Nivas'), findsOneWidget);
       expect(find.text('Ward 2 • Konganpara'), findsOneWidget);
-      expect(find.text('RC9988'), findsOneWidget);
+      expect(find.text('Ration card'), findsNothing);
+      expect(find.text('Card type'), findsOneWidget);
+      expect(find.text('Blue (APL)'), findsOneWidget);
       expect(find.text('Approve'), findsOneWidget);
       expect(find.text('Remove'), findsOneWidget);
       expect(find.byTooltip('Remove household permanently'), findsOneWidget);
@@ -4697,10 +4698,9 @@ void main() {
           'father_alive': true,
           'house_name': 'ബൈത്തുൽ റഹ്മ\nരണ്ടാം നില',
           'mahall_ward_number': 'W-1',
-          'locality': 'രാമപുരം',
+          'locality': '=LEADING_ZERO_001',
           'phone_number': '9876500000',
           'whatsapp_number': null, // SQL NULL
-          'ration_card_no': '=LEADING_ZERO_001',
           'house_type': 'Terrace',
           'ration_card_type': 'Blue (APL)',
           'created_at': '2026-10-25T08:05:00Z',
@@ -4717,7 +4717,6 @@ void main() {
           'locality': 'East',
           'phone_number': '9876500099',
           'whatsapp_number': '',
-          'ration_card_no': null,
           'house_type': 'Rented',
           'ration_card_type': null,
           'created_at': '2026-10-26T08:05:00Z',
@@ -4952,13 +4951,19 @@ void main() {
       expect(housesCsv[5][4], 'archived');
       expect(housesCsv[7][5], 'true'); // committee-managed empty household
 
-      // Check house_details.csv preserves both rows + empty string vs NULL vs escaped NULL marker
+      // Check house_details.csv preserves both rows + empty string vs NULL vs escaped NULL marker and excludes ration_card_no
       final detailsCsv = parseCsv('house_details.csv');
       expect(detailsCsv, hasLength(3)); // header + 2
+      expect(detailsCsv.first, hasLength(14));
+      expect(detailsCsv.first.contains('ration_card_no'), isFalse);
+      expect(detailsCsv.first[11], 'house_type');
+      expect(detailsCsv.first[12], 'ration_card_type');
       expect(BackupExportService.decodeCsvCell(detailsCsv[1][3]), 'അബ്ദുല്ല, "ഹെഡ്"');
       expect(BackupExportService.decodeCsvCell(detailsCsv[1][4]), ''); // empty text
+      expect(BackupExportService.decodeCsvCell(detailsCsv[1][8]), '=LEADING_ZERO_001');
       expect(BackupExportService.decodeCsvCell(detailsCsv[1][10]), isNull); // SQL NULL
-      expect(BackupExportService.decodeCsvCell(detailsCsv[1][11]), '=LEADING_ZERO_001');
+      expect(detailsCsv[1][11], 'Terrace');
+      expect(detailsCsv[1][12], 'Blue (APL)');
       expect(
         BackupExportService.decodeCsvCell(detailsCsv[2][3]),
         BackupExportService.nullMarker,
@@ -4968,6 +4973,7 @@ void main() {
         '${BackupExportService.nullLiteralPrefix}raw',
       );
       expect(BackupExportService.decodeCsvCell(detailsCsv[2][10]), '');
+      expect(BackupExportService.decodeCsvCell(detailsCsv[2][12]), isNull);
 
       // Check members.csv has all 24 columns + all 1,150 members + health/additional fields
       final membersCsv = parseCsv('members.csv');
@@ -5019,6 +5025,12 @@ void main() {
       final manifestJson = jsonDecode(utf8.decode(byName['manifest.json']!))
           as Map<String, dynamic>;
       expect(manifestJson['completion_status'], 'verified_complete');
+      final detailsManifestFields =
+          (manifestJson['tables']['house_details']['fields'] as List)
+              .map((field) => (field as Map)['name'])
+              .toList();
+      expect(detailsManifestFields.contains('ration_card_no'), isFalse);
+      expect(detailsManifestFields, contains('ration_card_type'));
       expect(
         manifestJson['excluded_sensitive_fields'],
         contains('houses.pin'),
@@ -7162,6 +7174,313 @@ void main() {
       await tester.tap(find.byTooltip('Refresh details'));
       await tester.pumpAndSettle();
       expect(getHouseholdCalls, detailCallsBeforeManualRefresh + 1);
+    },
+  );
+
+  testWidgets(
+    'Create committee account dialog lays out actions cleanly without overflow at 356px and stays horizontal on wider screens',
+    (tester) async {
+      tester.view.physicalSize = const Size(356, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() => StaffCommitteeAccountsPage.testApiHandler = null);
+
+      Map<String, dynamic>? createPayload;
+      StaffCommitteeAccountsPage.testApiHandler = (action, values) async {
+        if (action == 'list') return {'members': [], 'total': 0};
+        if (action == 'create') {
+          createPayload = values;
+          return {
+            'member': {
+              'id': 'cm-narrow-1',
+              'name': values['name'],
+              'phone_number': values['phone_number'],
+              'role': 'committee',
+              'is_active': true,
+            },
+            'temporary_password': 'TEMP_PW_NARROW',
+          };
+        }
+        return {};
+      };
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StaffCommitteeAccountsPage(isAdmin: false, onBack: () {}),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Open dialog at 356px width -> zero overflow
+      await tester.tap(find.text('Create account').first);
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.widgetWithText(TextButton, 'Cancel'), findsOneWidget);
+      expect(
+        find.widgetWithText(FilledButton, 'Create account'),
+        findsOneWidget,
+      );
+
+      // Cancel works cleanly
+      await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+      await tester.pumpAndSettle();
+      expect(find.text('Create Committee Member'), findsNothing);
+
+      // Wider screen keeps Cancel and Create account on the same horizontal row
+      tester.view.physicalSize = const Size(1200, 900);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Create account').first);
+      await tester.pumpAndSettle();
+
+      final cancelRect = tester.getRect(
+        find.widgetWithText(TextButton, 'Cancel'),
+      );
+      final createRect = tester.getRect(
+        find.widgetWithText(FilledButton, 'Create account'),
+      );
+      expect(cancelRect.center.dy, closeTo(createRect.center.dy, 1.0));
+      expect(cancelRect.right, lessThan(createRect.left));
+
+      // Back to 356px: Create account submits cleanly without overflow
+      tester.view.physicalSize = const Size(356, 800);
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.descendant(
+          of: find.byType(Dialog),
+          matching: find.widgetWithText(TextFormField, 'Enter full name'),
+        ),
+        'Salim Narrow',
+      );
+      await tester.enterText(
+        find.descendant(
+          of: find.byType(Dialog),
+          matching: find.widgetWithText(
+            TextFormField,
+            '10-digit mobile number',
+          ),
+        ),
+        '9876543219',
+      );
+      await tester.tap(find.widgetWithText(FilledButton, 'Create account'));
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(createPayload, isNotNull);
+      expect(createPayload!['name'], 'Salim Narrow');
+      expect(createPayload!['phone_number'], '9876543219');
+    },
+  );
+
+  testWidgets(
+    'Ration Card Number is removed from HouseDetailsPage, HomePage, and house_details.csv export while all four Ration Card Type options remain intact',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        HouseDetailsPage.testSaveHandler = null;
+        HomePage.testFetchStatusHandler = null;
+        HomePage.testFetchHouseDetailsHandler = null;
+        HomePage.testFetchMemberCountHandler = null;
+      });
+
+      final savedPayloads = <Map<String, dynamic>>[];
+      HouseDetailsPage.testSaveHandler = (payload, {required isEdit}) async {
+        expect(isEdit, isTrue);
+        savedPayloads.add(Map<String, dynamic>.from(payload));
+      };
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: HouseDetailsPage(
+            houseId: 'house-rc-1',
+            houseNumber: '901',
+            existingData: {
+              'id': 'hd-rc-1',
+              'head_name': 'Nizar',
+              'house_name': 'Green Villa',
+              'phone_number': '9876543210',
+              // Stale legacy key in input must be ignored and never re-saved
+              'ration_card_no': 'LEGACY_RC_999',
+              'ration_card_type': 'Blue (APL)',
+              'row_version': 2,
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Ration Card Number UI is completely absent
+      expect(find.text('Ration Card Number'), findsNothing);
+      expect(find.text('e.g. RC12345'), findsNothing);
+      expect(find.text('LEGACY_RC_999'), findsNothing);
+
+      // Ration Card Type dropdown displays current value and all 4 options
+      expect(find.text('Ration Card Type'), findsOneWidget);
+      expect(find.text('Blue (APL)'), findsOneWidget);
+
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('house_details_dropdown_Ration Card Type')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('house_details_dropdown_Ration Card Type')),
+      );
+      await tester.pumpAndSettle();
+
+      for (final cardType in const [
+        'Yellow (BPL)',
+        'Pink (AAY)',
+        'Blue (APL)',
+        'White (NPHH)',
+      ]) {
+        expect(find.text(cardType), findsWidgets);
+      }
+
+      // Pick 'White (NPHH)' -> autosaves ration_card_type without ration_card_no
+      await tester.tap(find.text('White (NPHH)').last);
+      await tester.pumpAndSettle();
+
+      expect(savedPayloads, hasLength(1));
+      expect(savedPayloads.first, {'ration_card_type': 'White (NPHH)'});
+      expect(savedPayloads.first.containsKey('ration_card_no'), isFalse);
+
+      // HomePage renders Card Type without Ration Card row
+      HomePage.testFetchStatusHandler = (_) async => 'draft';
+      HomePage.testFetchMemberCountHandler = (_) async => 1;
+      HomePage.testFetchHouseDetailsHandler = (_) async => {
+        'head_name': 'Nizar',
+        'house_name': 'Green Villa',
+        'phone_number': '9876543210',
+        'ration_card_no': 'LEGACY_RC_999',
+        'ration_card_type': 'White (NPHH)',
+      };
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('home-rc-app'),
+          home: HomePage(houseId: 'house-rc-1', houseNumber: '901'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Ration Card'), findsNothing);
+      expect(find.text('LEGACY_RC_999'), findsNothing);
+      expect(find.text('Card Type'), findsOneWidget);
+      expect(find.text('White (NPHH)'), findsOneWidget);
+
+      // Backup export omits ration_card_no from headers/rows and exports all 4 card types cleanly
+      const allCardTypes = [
+        'Yellow (BPL)',
+        'Pink (AAY)',
+        'Blue (APL)',
+        'White (NPHH)',
+      ];
+      final exportDetails = [
+        for (int i = 0; i < allCardTypes.length; i++)
+          {
+            'id': 'hd-exp-$i',
+            'house_id': 'h-exp-$i',
+            'mahall_house_number': '10$i',
+            'head_name': 'Head $i',
+            'father_name': 'Father $i',
+            'father_alive': true,
+            'house_name': 'House $i',
+            'mahall_ward_number': '1',
+            'locality': 'Naranath',
+            'phone_number': '987650000$i',
+            'whatsapp_number': null,
+            // Even if a stale object has ration_card_no, exporter strips it completely
+            'ration_card_no': 'SHOULD_NOT_EXPORT_$i',
+            'house_type': 'Terrace',
+            'ration_card_type': allCardTypes[i],
+            'created_at': '2026-10-25T08:05:00Z',
+          },
+      ];
+      final exportHouses = [
+        for (int i = 0; i < allCardTypes.length; i++)
+          {
+            'id': 'h-exp-$i',
+            'mahall_house_number': '10$i',
+            'phone_number': '987650000$i',
+            'is_approved': false,
+            'status': 'draft',
+            'is_committee_managed': false,
+            'claimed_at': '2026-11-01T10:00:00Z',
+            'mahall_ward_number': '1',
+            'locality': 'Naranath',
+            'created_at': '2026-10-25T08:00:00',
+          },
+      ];
+
+      Uint8List? zipBytes;
+      final result = await BackupExportService.exportFullBackup(
+        callApi: (action, values) async {
+          final op = values['operation'];
+          if (op == 'start') {
+            return {
+              'job_id': 'job-rc-types',
+              'snapshot_at': '2026-11-30T14:30:00Z',
+              'expected_counts': {
+                'houses': exportHouses.length,
+                'house_details': exportDetails.length,
+                'members': 0,
+                'household_users': 0,
+                'approvals': 0,
+              },
+            };
+          }
+          if (op == 'fetch_page') {
+            final table = values['table'];
+            final rows = table == 'houses'
+                ? exportHouses
+                : table == 'house_details'
+                ? exportDetails
+                : const <Map<String, dynamic>>[];
+            return {
+              'rows': [
+                for (int i = 0; i < rows.length; i++)
+                  {'seq': i + 1, 'row_id': rows[i]['id'], 'data': rows[i]},
+              ],
+              'has_more': false,
+            };
+          }
+          return {'completed': true, 'snapshot_deleted': true};
+        },
+        downloadHandler: (_, bytes) async => zipBytes = bytes,
+      );
+
+      expect(result.zipBytes, isNotEmpty);
+      final archive = ZipDecoder().decodeBytes(zipBytes!);
+      final detailsFile = archive.files.firstWhere(
+        (f) => f.name == 'house_details.csv',
+      );
+      final csvText = utf8.decode((detailsFile.content as List<int>).sublist(3));
+      final rows = const CsvToListConverter(
+        eol: '\r\n',
+        shouldParseNumbers: false,
+      ).convert(csvText);
+
+      final header = [for (final cell in rows.first) cell.toString()];
+      expect(header.contains('ration_card_no'), isFalse);
+      expect(header, contains('ration_card_type'));
+      final typeCol = header.indexOf('ration_card_type');
+      expect(
+        [
+          for (int i = 1; i < rows.length; i++)
+            BackupExportService.decodeCsvCell(rows[i][typeCol].toString()),
+        ],
+        allCardTypes,
+      );
+      for (final row in rows) {
+        for (final cell in row) {
+          expect(cell.toString().contains('SHOULD_NOT_EXPORT'), isFalse);
+        }
+      }
     },
   );
 }

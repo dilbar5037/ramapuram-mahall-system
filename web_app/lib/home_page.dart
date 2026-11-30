@@ -798,7 +798,6 @@ class _HomePageState extends State<HomePage> {
         // House Information
         _infoCard('HOUSE INFORMATION', [
           _infoRow('House Type', d['house_type']?.toString()),
-          _infoRow('Ration Card', d['ration_card_no']?.toString()),
           _infoRow('Card Type', d['ration_card_type']?.toString()),
         ]),
 

@@ -60,7 +60,7 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
   static const String _detailsSelectColumns =
       'id, house_id, mahall_house_number, head_name, father_name, '
       'father_alive, house_name, mahall_ward_number, locality, '
-      'phone_number, whatsapp_number, ration_card_no, house_type, '
+      'phone_number, whatsapp_number, house_type, '
       'ration_card_type, row_version, updated_at';
   static const List<String> _mutableFieldKeys = [
     'head_name',
@@ -71,7 +71,6 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
     'locality',
     'phone_number',
     'whatsapp_number',
-    'ration_card_no',
     'house_type',
     'ration_card_type',
   ];
@@ -84,7 +83,6 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
   final _houseNameController = TextEditingController();
   final _phoneController = TextEditingController();
   final _whatsAppNumberController = TextEditingController();
-  final _rationCardController = TextEditingController();
 
   // ── Dropdown state ─────────────────────────────────────────
   String? _houseType;
@@ -202,9 +200,6 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
     _whatsAppNumberController.addListener(
       () => _onTextFieldChanged('whatsapp_number'),
     );
-    _rationCardController.addListener(
-      () => _onTextFieldChanged('ration_card_no'),
-    );
   }
 
   void _applyRecordToForm(Map<String, dynamic> d) {
@@ -219,7 +214,6 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
       _locality = _cleanText(d['locality']);
       _phoneController.text = d['phone_number']?.toString() ?? '';
       _whatsAppNumberController.text = d['whatsapp_number']?.toString() ?? '';
-      _rationCardController.text = d['ration_card_no']?.toString() ?? '';
 
       _houseType = _valid(d['house_type'], _houseTypes);
       _rationCardType = _valid(d['ration_card_type'], _rationCardTypes);
@@ -301,7 +295,6 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
       'locality': _locality,
       'phone_number': _cleanText(_phoneController.text),
       'whatsapp_number': _cleanText(_whatsAppNumberController.text),
-      'ration_card_no': _cleanText(_rationCardController.text),
       'house_type': _houseType,
       'ration_card_type': _rationCardType,
     };
@@ -346,7 +339,6 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
     _houseNameController.dispose();
     _phoneController.dispose();
     _whatsAppNumberController.dispose();
-    _rationCardController.dispose();
     super.dispose();
   }
 
@@ -1428,12 +1420,6 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
                             });
                             _onDropdownChanged();
                           },
-                        ),
-                        _field(
-                          controller: _rationCardController,
-                          label: 'Ration Card Number',
-                          icon: Icons.credit_card_rounded,
-                          hint: 'e.g. RC12345',
                         ),
                         _dropdown(
                           label: 'Ration Card Type',
