@@ -371,13 +371,26 @@ class _CommitteeAccountsViewState extends State<_CommitteeAccountsView> {
     }
   }
 
-  Future<void> _retryCleanup(String committeeMemberId) async {
-    if (committeeMemberId.isEmpty) return;
+  Future<void> _retryCleanup({
+    required String reason,
+    required String committeeMemberId,
+    required String cleanupJobId,
+  }) async {
+    final isClaimCompensation = reason == 'claim_compensation';
+    final Map<String, dynamic> values;
+    if (isClaimCompensation) {
+      if (cleanupJobId.isEmpty) return;
+      values = {'cleanup_job_id': cleanupJobId};
+    } else {
+      if (committeeMemberId.isEmpty) return;
+      values = {'committee_member_id': committeeMemberId};
+    }
+
     setState(() => _actionBusy = true);
     try {
       final response = await _CommitteeAccountApi.call(
         'retry_auth_cleanup',
-        values: {'committee_member_id': committeeMemberId},
+        values: values,
       );
       if (!mounted) return;
       final message = response['message'] as String? ??
@@ -396,6 +409,12 @@ class _CommitteeAccountsViewState extends State<_CommitteeAccountsView> {
 
   Widget _buildPendingCleanupsSection() {
     if (_pendingCleanups.isEmpty) return const SizedBox.shrink();
+    final hasCommitteeCleanups = _pendingCleanups.any(
+      (cleanup) => cleanup['reason']?.toString() != 'claim_compensation',
+    );
+    final hasRegistrationCleanups = _pendingCleanups.any(
+      (cleanup) => cleanup['reason']?.toString() == 'claim_compensation',
+    );
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
       child: Container(
@@ -428,11 +447,20 @@ class _CommitteeAccountsViewState extends State<_CommitteeAccountsView> {
                 ),
               ],
             ),
-            const SizedBox(height: 6),
-            const Text(
-              'Committee access has been removed, but Auth account cleanup still requires completion.',
-              style: TextStyle(fontSize: 13, color: Color(0xFF5D4037)),
-            ),
+            if (hasCommitteeCleanups) ...[
+              const SizedBox(height: 6),
+              const Text(
+                'Committee access has been removed, but Auth account cleanup still requires completion.',
+                style: TextStyle(fontSize: 13, color: Color(0xFF5D4037)),
+              ),
+            ],
+            if (hasRegistrationCleanups) ...[
+              const SizedBox(height: 6),
+              const Text(
+                'Failed registration compensation cleanup still requires completion for unlinked Auth accounts.',
+                style: TextStyle(fontSize: 13, color: Color(0xFF5D4037)),
+              ),
+            ],
             const SizedBox(height: 12),
             for (var i = 0; i < _pendingCleanups.length; i++) ...[
               if (i > 0) const Divider(height: 16),
@@ -448,8 +476,14 @@ class _CommitteeAccountsViewState extends State<_CommitteeAccountsView> {
     final status = cleanup['status']?.toString() ?? 'pending';
     final attempts = cleanup['attempts']?.toString() ?? '0';
     final lastAttempt = cleanup['last_attempt_at']?.toString();
+    final reason = cleanup['reason']?.toString() ?? 'committee_removal';
     final committeeMemberId =
         cleanup['committee_member_id']?.toString() ?? '';
+    final cleanupJobId = cleanup['id']?.toString() ?? '';
+    final isClaimCompensation = reason == 'claim_compensation';
+    final canRetry = isClaimCompensation
+        ? cleanupJobId.isNotEmpty
+        : committeeMemberId.isNotEmpty;
 
     return Row(
       children: [
@@ -464,6 +498,13 @@ class _CommitteeAccountsViewState extends State<_CommitteeAccountsView> {
                   fontSize: 13,
                 ),
               ),
+              if (isClaimCompensation) ...[
+                const SizedBox(height: 2),
+                const Text(
+                  'Type: Registration compensation cleanup',
+                  style: TextStyle(fontSize: 12, color: Color(0xFF5D4037)),
+                ),
+              ],
               if (lastAttempt != null && lastAttempt.isNotEmpty) ...[
                 const SizedBox(height: 2),
                 Text(
@@ -476,9 +517,13 @@ class _CommitteeAccountsViewState extends State<_CommitteeAccountsView> {
         ),
         const SizedBox(width: 8),
         OutlinedButton.icon(
-          onPressed: (_actionBusy || _creating)
+          onPressed: (_actionBusy || _creating || !canRetry)
               ? null
-              : () => _retryCleanup(committeeMemberId),
+              : () => _retryCleanup(
+                  reason: reason,
+                  committeeMemberId: committeeMemberId,
+                  cleanupJobId: cleanupJobId,
+                ),
           icon: const Icon(Icons.refresh, size: 16),
           label: const Text('Retry Cleanup'),
           style: OutlinedButton.styleFrom(

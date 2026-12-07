@@ -11,17 +11,27 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'package:web_app/backup_export_service.dart';
 import 'package:web_app/home_page.dart';
+import 'package:web_app/household_population_progress_card.dart';
 import 'package:web_app/house_details_page.dart';
 import 'package:web_app/login_page.dart';
 import 'package:web_app/main.dart';
 import 'package:web_app/member_form_page.dart';
 import 'package:web_app/members_list_page.dart';
+import 'package:web_app/register_page.dart';
 import 'package:web_app/session.dart' as app_session;
 import 'package:web_app/staff_committee_accounts_page.dart';
+import 'package:web_app/staff_household_details_edit_page.dart';
 import 'package:web_app/staff_household_management_page.dart';
 import 'package:web_app/staff_login_page.dart';
 
 void main() {
+  Finder committeeDialogInput(int index) => find
+      .descendant(
+        of: find.byType(Dialog).last,
+        matching: find.byType(TextFormField),
+      )
+      .at(index);
+
   setUpAll(() async {
     TestWidgetsFlutterBinding.ensureInitialized();
     SharedPreferences.setMockInitialValues({});
@@ -298,11 +308,11 @@ void main() {
       // Enter details in dialog
       expect(find.text('Create Committee Member'), findsOneWidget);
       await tester.enterText(
-        find.widgetWithText(TextFormField, 'Full name *'),
+        committeeDialogInput(0),
         'Resident Ali',
       );
       await tester.enterText(
-        find.widgetWithText(TextFormField, 'Phone number *'),
+        committeeDialogInput(1),
         '9876543210',
       );
       await tester.tap(find.widgetWithText(FilledButton, 'Create account'));
@@ -363,11 +373,11 @@ void main() {
       await tester.pumpAndSettle();
 
       await tester.enterText(
-        find.widgetWithText(TextFormField, 'Full name *'),
+        committeeDialogInput(0),
         'New Member',
       );
       await tester.enterText(
-        find.widgetWithText(TextFormField, 'Phone number *'),
+        committeeDialogInput(1),
         '9876543211',
       );
       await tester.tap(find.widgetWithText(FilledButton, 'Create account'));
@@ -529,7 +539,7 @@ void main() {
       expect(savedPayload?['head_name'], 'Ahmed Ali');
       expect(savedPayload?['house_name'], 'Darul Aman');
       expect(savedPayload?['phone_number'], '9876543210');
-      expect(find.text('All changes saved'), findsOneWidget);
+      expect(find.text('Saved'), findsOneWidget);
 
       // Back navigation returns cleanly to Home and refreshes the household card
       await tester.tap(find.byIcon(Icons.arrow_back_rounded));
@@ -626,7 +636,7 @@ void main() {
 
       expect(saveCalled, isTrue);
       expect(updatedPayload, {'house_name': 'Baitul Noor Updated'});
-      expect(find.text('All changes saved'), findsOneWidget);
+      expect(find.text('Saved'), findsOneWidget);
       expect(find.byType(MembersListPage), findsNothing);
       expect(find.byType(MemberFormPage), findsNothing);
     },
@@ -682,7 +692,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(saveCalled, isTrue);
-      expect(find.text('All changes saved'), findsOneWidget);
+      expect(find.text('Saved'), findsOneWidget);
       expect(find.byType(MembersListPage), findsNothing);
       expect(find.byType(MemberFormPage), findsNothing);
     },
@@ -707,10 +717,7 @@ void main() {
       await tester.pumpWidget(
         const MaterialApp(
           home: Scaffold(
-            body: HouseDetailsPage(
-              houseId: 'house-fail-1',
-              houseNumber: '101',
-            ),
+            body: HouseDetailsPage(houseId: 'house-fail-1', houseNumber: '101'),
           ),
         ),
       );
@@ -731,7 +738,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 750));
       await tester.pumpAndSettle();
 
-      expect(find.text('Save failed / connection problem'), findsOneWidget);
+      expect(find.text('Save failed — retry'), findsOneWidget);
       expect(find.textContaining('Database connection failed'), findsOneWidget);
       expect(find.text('Retry'), findsOneWidget);
       expect(find.byType(HouseDetailsPage), findsOneWidget);
@@ -741,7 +748,7 @@ void main() {
   );
 
   testWidgets(
-    'Resident does not see Draft, Pending or Approved indicators, and Home Page has no separate submit button',
+    'Resident sees clear user-facing Incomplete status instead of Draft badges, and Home Page has no separate submit button',
     (tester) async {
       tester.view.physicalSize = const Size(800, 1200);
       tester.view.devicePixelRatio = 1;
@@ -751,9 +758,12 @@ void main() {
         HomePage.testFetchStatusHandler = null;
         HomePage.testFetchHouseDetailsHandler = null;
         HomePage.testFetchMemberCountHandler = null;
+        HomePage.testFetchCompletionStatusHandler = null;
         MembersListPage.testFetchMembersHandler = null;
         MembersListPage.testFetchStatusHandler = null;
         MembersListPage.testFetchHouseDetailsHandler = null;
+        MembersListPage.testDeleteMemberHandler = null;
+        MembersListPage.testFetchCompletionHandler = null;
         MembersListPage.testSubmitHandler = null;
       });
 
@@ -763,8 +773,25 @@ void main() {
         'father_name': 'Ali',
         'house_name': 'Baitul Noor',
         'phone_number': '9876543210',
+        'expected_member_count': 4,
       };
       HomePage.testFetchMemberCountHandler = (id) async => 3;
+      HomePage.testFetchCompletionStatusHandler = (id) async => {
+        'household_status': 'draft',
+        'completeness': {
+          'expected_member_count': 4,
+          'actual_member_count': 3,
+          'head_member_count': 1,
+          'has_head_member': true,
+          'head_member_valid': true,
+          'head_name_matches': true,
+          'all_members_entered': false,
+          'members_valid': true,
+          'incomplete_member_count': 0,
+          'household_complete': true,
+          'is_complete': false,
+        },
+      };
 
       await tester.pumpWidget(
         const MaterialApp(
@@ -773,20 +800,15 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // No technical approval status badges or banners
+      // Clear user-facing Incomplete status without Draft or wrong Approved labels
       expect(find.text('Draft'), findsNothing);
       expect(find.text('Draft Mode'), findsNothing);
-      expect(find.text('Pending'), findsNothing);
-      expect(find.text('Pending Approval'), findsNothing);
       expect(find.text('Approved'), findsNothing);
-      expect(find.text('Household Approved'), findsNothing);
-      expect(find.text('Awaiting Committee Review'), findsNothing);
-
-      // Friendly neutral guidance when draft/incomplete
+      expect(find.text('Incomplete'), findsOneWidget);
+      expect(find.text('Incomplete — missing information'), findsOneWidget);
+      expect(find.text('Expected Household Members'), findsOneWidget);
       expect(
-        find.text(
-          'Complete your household and family details whenever you are ready.',
-        ),
+        find.textContaining('3 of 4 expected household members entered'),
         findsOneWidget,
       );
 
@@ -803,7 +825,7 @@ void main() {
   );
 
   testWidgets(
-    'Resident empty state on Home Page displays neutral household guidance without Draft status or submit button',
+    'Resident empty state on Home Page displays Incomplete guidance without Draft status or submit button',
     (tester) async {
       tester.view.physicalSize = const Size(800, 1200);
       tester.view.devicePixelRatio = 1;
@@ -813,14 +835,33 @@ void main() {
         HomePage.testFetchStatusHandler = null;
         HomePage.testFetchHouseDetailsHandler = null;
         HomePage.testFetchMemberCountHandler = null;
+        HomePage.testFetchCompletionStatusHandler = null;
         MembersListPage.testFetchMembersHandler = null;
         MembersListPage.testFetchStatusHandler = null;
         MembersListPage.testFetchHouseDetailsHandler = null;
+        MembersListPage.testDeleteMemberHandler = null;
+        MembersListPage.testFetchCompletionHandler = null;
         MembersListPage.testSubmitHandler = null;
       });
 
       HomePage.testFetchStatusHandler = (id) async => 'draft';
       HomePage.testFetchHouseDetailsHandler = (id) async => null;
+      HomePage.testFetchCompletionStatusHandler = (id) async => {
+        'household_status': 'draft',
+        'completeness': {
+          'expected_member_count': null,
+          'actual_member_count': 0,
+          'head_member_count': 0,
+          'has_head_member': false,
+          'head_member_valid': false,
+          'head_name_matches': false,
+          'all_members_entered': false,
+          'members_valid': false,
+          'incomplete_member_count': 0,
+          'household_complete': false,
+          'is_complete': false,
+        },
+      };
 
       await tester.pumpWidget(
         const MaterialApp(
@@ -829,12 +870,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(
-        find.text(
-          'Complete your household and family details whenever you are ready.',
-        ),
-        findsOneWidget,
-      );
+      expect(find.text('Incomplete'), findsOneWidget);
+      expect(find.text('Incomplete — missing information'), findsOneWidget);
       expect(find.text('Fill House Details'), findsOneWidget);
       expect(find.text('Draft'), findsNothing);
       expect(find.text('Draft Mode'), findsNothing);
@@ -846,7 +883,7 @@ void main() {
   );
 
   testWidgets(
-    'Family Member List empty state displays "Add Family Members" and cannot submit',
+    'Family Member List empty state displays "Add Family Members" and Incomplete status without manual submit gate',
     (tester) async {
       tester.view.physicalSize = const Size(800, 1200);
       tester.view.devicePixelRatio = 1;
@@ -856,9 +893,12 @@ void main() {
         HomePage.testFetchStatusHandler = null;
         HomePage.testFetchHouseDetailsHandler = null;
         HomePage.testFetchMemberCountHandler = null;
+        HomePage.testFetchCompletionStatusHandler = null;
         MembersListPage.testFetchMembersHandler = null;
         MembersListPage.testFetchStatusHandler = null;
         MembersListPage.testFetchHouseDetailsHandler = null;
+        MembersListPage.testDeleteMemberHandler = null;
+        MembersListPage.testFetchCompletionHandler = null;
         MembersListPage.testSubmitHandler = null;
       });
 
@@ -877,6 +917,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('No Members Added'), findsOneWidget);
+      expect(find.text('Incomplete — missing information'), findsOneWidget);
       expect(find.text('Add Family Members'), findsOneWidget);
       expect(find.text('Finish & Submit'), findsNothing);
       expect(find.text('Submit Household Details'), findsNothing);
@@ -884,7 +925,7 @@ void main() {
   );
 
   testWidgets(
-    'Family Member List: Complete household with members displays "Finish & Submit", opens confirmation dialog, and can cancel',
+    'Family Member List shows live automatic completion status, responsive Add Member button, and zero Finish & Submit gate',
     (tester) async {
       tester.view.physicalSize = const Size(800, 1400);
       tester.view.devicePixelRatio = 1;
@@ -894,9 +935,12 @@ void main() {
         HomePage.testFetchStatusHandler = null;
         HomePage.testFetchHouseDetailsHandler = null;
         HomePage.testFetchMemberCountHandler = null;
+        HomePage.testFetchCompletionStatusHandler = null;
         MembersListPage.testFetchMembersHandler = null;
         MembersListPage.testFetchStatusHandler = null;
         MembersListPage.testFetchHouseDetailsHandler = null;
+        MembersListPage.testDeleteMemberHandler = null;
+        MembersListPage.testFetchCompletionHandler = null;
         MembersListPage.testSubmitHandler = null;
       });
 
@@ -904,16 +948,17 @@ void main() {
         {
           'id': 'm1',
           'full_name': 'Sulaiman',
-          'relation_with_head': 'Self',
+          'relation': 'Head',
           'gender': 'Male',
         },
       ];
-      MembersListPage.testFetchStatusHandler = (id) async => 'draft';
+      MembersListPage.testFetchStatusHandler = (id) async => 'pending';
       MembersListPage.testFetchHouseDetailsHandler = (id) async => {
         'head_name': 'Sulaiman',
         'father_name': 'Ali',
         'house_name': 'Baitul Noor',
         'phone_number': '9876543210',
+        'expected_member_count': 1,
       };
 
       await tester.pumpWidget(
@@ -921,228 +966,156 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Prominent Finish & Submit button and compact bottom-right Add Member button
-      expect(find.text('Finish & Submit'), findsOneWidget);
+      // Finish & Submit gate is gone; live Pending review status & Add Member CTA remain
+      expect(find.text('Finish & Submit'), findsNothing);
+      expect(find.text('Pending review'), findsOneWidget);
+      expect(find.text('1 / 1 Member Entered'), findsOneWidget);
       expect(find.text('Add Member'), findsOneWidget);
-      final submitRect = tester.getRect(
-        find.ancestor(
-          of: find.text('Finish & Submit'),
-          matching: find.bySubtype<ButtonStyleButton>(),
-        ),
-      );
-      final addMemberRect = tester.getRect(
-        find.ancestor(
-          of: find.text('Add Member'),
-          matching: find.bySubtype<ButtonStyleButton>(),
-        ),
-      );
-      expect(addMemberRect.width, lessThan(submitRect.width));
-      expect(addMemberRect.height, inInclusiveRange(44, 48));
-      expect(addMemberRect.right, closeTo(submitRect.right, 1.0));
-      // Centered within content maxWidth (480 - 32 = 448), not full viewport (800)
-      expect(submitRect.width, closeTo(448.0, 1.0));
-      expect(submitRect.center.dx, closeTo(400.0, 1.0));
 
       // Verify desktop (1200px) and mobile (360px) responsive layout without overflow
       tester.view.physicalSize = const Size(1200, 900);
       await tester.pumpAndSettle();
-      final desktopSubmitRect = tester.getRect(
-        find.ancestor(
-          of: find.text('Finish & Submit'),
-          matching: find.bySubtype<ButtonStyleButton>(),
-        ),
-      );
       final desktopAddRect = tester.getRect(
         find.ancestor(
           of: find.text('Add Member'),
           matching: find.bySubtype<ButtonStyleButton>(),
         ),
       );
-      expect(desktopSubmitRect.width, closeTo(448.0, 1.0));
-      expect(desktopSubmitRect.center.dx, closeTo(600.0, 1.0));
-      expect(desktopAddRect.right, closeTo(desktopSubmitRect.right, 1.0));
+      expect(desktopAddRect.width, closeTo(448.0, 1.0));
+      expect(desktopAddRect.center.dx, closeTo(600.0, 1.0));
 
       tester.view.physicalSize = const Size(360, 800);
       await tester.pumpAndSettle();
-      final mobileSubmitRect = tester.getRect(
-        find.ancestor(
-          of: find.text('Finish & Submit'),
-          matching: find.bySubtype<ButtonStyleButton>(),
-        ),
-      );
       final mobileAddRect = tester.getRect(
         find.ancestor(
           of: find.text('Add Member'),
           matching: find.bySubtype<ButtonStyleButton>(),
         ),
       );
-      expect(mobileSubmitRect.width, closeTo(328.0, 1.0));
-      expect(mobileAddRect.right, closeTo(mobileSubmitRect.right, 1.0));
+      expect(mobileAddRect.width, closeTo(328.0, 1.0));
       expect(tester.takeException(), isNull);
-
-      tester.view.physicalSize = const Size(800, 1400);
-      await tester.pumpAndSettle();
-
-      // Tap Finish & Submit
-      await tester.tap(find.text('Finish & Submit'));
-      await tester.pumpAndSettle();
-
-      // Confirmation dialog appears with exact required wording
-      expect(find.text('Submit Household Details?'), findsOneWidget);
-      expect(
-        find.textContaining(
-          'Have you added all the members of your household? Once submitted, your information will be sent to the Mahall Committee.',
-        ),
-        findsOneWidget,
-      );
-      expect(find.text('Cancel'), findsOneWidget);
-      expect(find.text('Submit Now'), findsOneWidget);
-
-      // Tap Cancel - dismisses dialog without submitting
-      await tester.tap(find.text('Cancel'));
-      await tester.pumpAndSettle();
-
-      expect(find.text('Submit Household Details?'), findsNothing);
-      expect(find.text('Finish & Submit'), findsOneWidget);
     },
   );
 
   testWidgets(
-    'Family Member List: Successful submission calls RPC, displays friendly confirmation, and removes "Finish & Submit"',
+    'Family Member List: Deleting a member uses safe delete hook and refreshes live completion status',
     (tester) async {
       tester.view.physicalSize = const Size(800, 1400);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       addTearDown(() {
-        HomePage.testFetchStatusHandler = null;
-        HomePage.testFetchHouseDetailsHandler = null;
-        HomePage.testFetchMemberCountHandler = null;
         MembersListPage.testFetchMembersHandler = null;
         MembersListPage.testFetchStatusHandler = null;
         MembersListPage.testFetchHouseDetailsHandler = null;
+        MembersListPage.testDeleteMemberHandler = null;
+        MembersListPage.testFetchCompletionHandler = null;
         MembersListPage.testSubmitHandler = null;
       });
 
-      String currentStatus = 'draft';
-      bool submitCalled = false;
-
-      MembersListPage.testFetchMembersHandler = (id) async => [
+      var members = <Map<String, dynamic>>[
         {
           'id': 'm1',
           'full_name': 'Sulaiman',
-          'relation_with_head': 'Self',
+          'relation': 'Head',
           'gender': 'Male',
+          'row_version': 2,
+        },
+        {
+          'id': 'm2',
+          'full_name': 'Fathima',
+          'relation': 'Wife',
+          'gender': 'Female',
+          'row_version': 1,
         },
       ];
-      MembersListPage.testFetchStatusHandler = (id) async => currentStatus;
+      String? deletedId;
+      int? deletedVersion;
+
+      MembersListPage.testFetchMembersHandler = (id) async =>
+          members.map((e) => Map<String, dynamic>.from(e)).toList();
+      MembersListPage.testFetchStatusHandler = (id) async => 'draft';
       MembersListPage.testFetchHouseDetailsHandler = (id) async => {
         'head_name': 'Sulaiman',
-        'father_name': 'Ali',
         'house_name': 'Baitul Noor',
         'phone_number': '9876543210',
+        'expected_member_count': 2,
       };
-      MembersListPage.testSubmitHandler = (id) async {
-        submitCalled = true;
-        currentStatus = 'pending';
-        return {'success': true};
+      MembersListPage.testFetchCompletionHandler = (id) async => {
+        'household_status': 'draft',
+        'completeness': {
+          'expected_member_count': 2,
+          'actual_member_count': members.length,
+          'head_member_count': 1,
+          'has_head_member': true,
+          'head_member_valid': true,
+          'head_name_matches': true,
+          'all_members_entered': members.length == 2,
+          'members_valid': true,
+          'incomplete_member_count': 0,
+          'household_complete': true,
+          'is_complete': members.length == 2,
+        },
       };
+      MembersListPage.testDeleteMemberHandler =
+          (houseId, memberId, expectedRowVersion) async {
+            deletedId = memberId;
+            deletedVersion = expectedRowVersion;
+            members.removeWhere((m) => m['id'] == memberId);
+            return {
+              'deleted_member_id': memberId,
+              'household_status': 'draft',
+              'completeness': {
+                'expected_member_count': 2,
+                'actual_member_count': members.length,
+                'head_member_count': 1,
+                'has_head_member': true,
+                'head_member_valid': true,
+                'head_name_matches': true,
+                'all_members_entered': false,
+                'members_valid': true,
+                'incomplete_member_count': 0,
+                'household_complete': true,
+                'is_complete': false,
+              },
+            };
+          };
 
       await tester.pumpWidget(
         const MaterialApp(home: MembersListPage(houseId: 'house-123')),
       );
       await tester.pumpAndSettle();
 
-      // Tap Finish & Submit
-      await tester.tap(find.text('Finish & Submit'));
+      expect(find.text('All household members entered'), findsOneWidget);
+      await tester.tap(find.byTooltip('Delete Member').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete'));
       await tester.pumpAndSettle();
 
-      // Confirm submission
-      await tester.tap(find.text('Submit Now'));
-      await tester.pumpAndSettle();
-
-      expect(submitCalled, isTrue);
-
-      // Friendly confirmation displayed
+      expect(deletedId, 'm2');
+      expect(deletedVersion, 1);
+      expect(find.text('Fathima'), findsNothing);
+      expect(find.text('Incomplete — missing information'), findsOneWidget);
       expect(
-        find.text(
-          'Your household details have been submitted successfully. Thank you!',
-        ),
-        findsWidgets,
+        find.textContaining('1 of 2 expected members entered'),
+        findsOneWidget,
       );
-
-      // Duplicate submission protection: Finish & Submit is removed
-      expect(find.text('Finish & Submit'), findsNothing);
-
-      // Add Member remains available
-      expect(find.text('Add Member'), findsOneWidget);
-
-      // Technical status words are hidden from resident
-      expect(find.text('Pending'), findsNothing);
-      expect(find.text('Pending Approval'), findsNothing);
-      expect(find.text('Draft'), findsNothing);
-      expect(find.text('Approved'), findsNothing);
     },
   );
 
-  testWidgets('Family Member List: Incomplete house details prevent submission', (
-    tester,
-  ) async {
-    tester.view.physicalSize = const Size(800, 1400);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    addTearDown(() {
-      HomePage.testFetchStatusHandler = null;
-      HomePage.testFetchHouseDetailsHandler = null;
-      HomePage.testFetchMemberCountHandler = null;
-      MembersListPage.testFetchMembersHandler = null;
-      MembersListPage.testFetchStatusHandler = null;
-      MembersListPage.testFetchHouseDetailsHandler = null;
-      MembersListPage.testSubmitHandler = null;
-    });
-
-    MembersListPage.testFetchMembersHandler = (id) async => [
-      {
-        'id': 'm1',
-        'full_name': 'Sulaiman',
-        'relation_with_head': 'Self',
-        'gender': 'Male',
-      },
-    ];
-    MembersListPage.testFetchStatusHandler = (id) async => 'draft';
-    // Missing phone number -> incomplete
-    MembersListPage.testFetchHouseDetailsHandler = (id) async => {
-      'head_name': 'Sulaiman',
-      'father_name': 'Ali',
-      'house_name': 'Baitul Noor',
-      'phone_number': '',
-    };
-
-    await tester.pumpWidget(
-      const MaterialApp(home: MembersListPage(houseId: 'house-123')),
-    );
-    await tester.pumpAndSettle();
-
-    // Incomplete house details prevent submission: Finish & Submit is not shown
-    expect(find.text('Finish & Submit'), findsNothing);
-    expect(find.text('Add Member'), findsOneWidget);
-  });
-
   testWidgets(
-    'Family Member List: Failed submission shows error message and remains retryable',
+    'Family Member List shows member count shortfall cleanly when expected count exceeds entered members',
     (tester) async {
       tester.view.physicalSize = const Size(800, 1400);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       addTearDown(() {
-        HomePage.testFetchStatusHandler = null;
-        HomePage.testFetchHouseDetailsHandler = null;
-        HomePage.testFetchMemberCountHandler = null;
         MembersListPage.testFetchMembersHandler = null;
         MembersListPage.testFetchStatusHandler = null;
         MembersListPage.testFetchHouseDetailsHandler = null;
+        MembersListPage.testDeleteMemberHandler = null;
+        MembersListPage.testFetchCompletionHandler = null;
         MembersListPage.testSubmitHandler = null;
       });
 
@@ -1150,7 +1123,7 @@ void main() {
         {
           'id': 'm1',
           'full_name': 'Sulaiman',
-          'relation_with_head': 'Self',
+          'relation': 'Head',
           'gender': 'Male',
         },
       ];
@@ -1159,11 +1132,24 @@ void main() {
         'head_name': 'Sulaiman',
         'father_name': 'Ali',
         'house_name': 'Baitul Noor',
-        'phone_number': '9876543210',
+        'phone_number': '',
+        'expected_member_count': 3,
       };
-      MembersListPage.testSubmitHandler = (id) async => {
-        'success': false,
-        'message': 'Failed to submit. Please verify details.',
+      MembersListPage.testFetchCompletionHandler = (id) async => {
+        'household_status': 'draft',
+        'completeness': {
+          'expected_member_count': 3,
+          'actual_member_count': 1,
+          'head_member_count': 1,
+          'has_head_member': true,
+          'head_member_valid': true,
+          'head_name_matches': true,
+          'all_members_entered': false,
+          'members_valid': true,
+          'incomplete_member_count': 0,
+          'household_complete': true,
+          'is_complete': false,
+        },
       };
 
       await tester.pumpWidget(
@@ -1171,19 +1157,10 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Finish & Submit'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Submit Now'));
-      await tester.pumpAndSettle();
-
-      // Error message is displayed
-      expect(
-        find.text('Failed to submit. Please verify details.'),
-        findsOneWidget,
-      );
-
-      // Finish & Submit remains retryable
-      expect(find.text('Finish & Submit'), findsOneWidget);
+      expect(find.text('Finish & Submit'), findsNothing);
+      expect(find.text('1 / 3 Members Entered'), findsOneWidget);
+      expect(find.text('Incomplete — missing information'), findsOneWidget);
+      expect(find.text('Add Member'), findsOneWidget);
     },
   );
 
@@ -1365,21 +1342,33 @@ void main() {
       await tester.tap(find.text('Sulaiman').last);
       await tester.pumpAndSettle();
 
+      expect(find.text('BASIC DETAILS'), findsOneWidget);
       expect(find.text('Has Physical Handicap'), findsNothing);
       expect(find.textContaining('Handicap'), findsNothing);
       expect(find.text('Disease / Chronic Illness'), findsNothing);
-      expect(find.text('Health Conditions & Special Needs'), findsOneWidget);
+      expect(find.text('HEALTH CONDITIONS & SPECIAL NEEDS'), findsOneWidget);
       expect(find.text('Bedridden person'), findsOneWidget);
       expect(find.text('Disability above 40%'), findsOneWidget);
       expect(find.text('Other health condition'), findsOneWidget);
       expect(find.text('None of these (All marked No)'), findsOneWidget);
-      expect(find.text('Remarks'), findsWidgets);
       expect(find.text('Education'), findsOneWidget);
       expect(find.text('Occupation'), findsOneWidget);
       expect(find.text('Madrasa education'), findsOneWidget);
       expect(find.text('Save Member'), findsNothing);
       expect(find.text('Update Member'), findsNothing);
       expect(find.byType(TextFormField), findsNothing);
+
+      await tester.scrollUntilVisible(
+        find.text('Remarks'),
+        300,
+        scrollable: find
+            .descendant(
+              of: find.byType(ListView).last,
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      expect(find.text('Remarks'), findsWidgets);
     },
   );
 
@@ -1601,7 +1590,7 @@ void main() {
   );
 
   testWidgets(
-    'Staff household detail view is read-only for details and members while preserving approval and removal workflows',
+    'Staff household detail view shows household Edit for eligible statuses, keeps members read-only, and preserves approval and removal workflows',
     (tester) async {
       tester.view.physicalSize = const Size(800, 1400);
       tester.view.devicePixelRatio = 1;
@@ -1630,6 +1619,7 @@ void main() {
               'whatsapp_number': '9876501234',
               'house_type': 'Terrace',
               'ration_card_type': 'Blue (APL)',
+              'row_version': 1,
             },
             'members': [
               {
@@ -1646,7 +1636,9 @@ void main() {
             ],
           };
         }
-        return {'household': {'id': 'house-staff-1', 'status': 'approved'}};
+        return {
+          'household': {'id': 'house-staff-1', 'status': 'approved'},
+        };
       };
       addTearDown(() => StaffHouseholdManagementPage.testApiHandler = null);
 
@@ -1659,11 +1651,15 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // 1. No Add/Edit/Delete controls for household details or members
+      // 1. Household Edit control is available for eligible status; member add/edit controls remain absent
+      expect(
+        find.byKey(const ValueKey('staff_edit_household_details_button')),
+        findsOneWidget,
+      );
+      expect(find.text('Edit'), findsOneWidget);
       expect(find.text('Add member'), findsNothing);
       expect(find.byIcon(Icons.person_add_alt_1), findsNothing);
       expect(find.text('Add details'), findsNothing);
-      expect(find.text('Edit'), findsNothing);
       expect(find.text('Add'), findsNothing);
 
       // 2. Household details and approval/removal controls remain visible
@@ -1690,11 +1686,176 @@ void main() {
 
       expect(find.text('Dialysis care'), findsOneWidget);
       expect(find.text('Legacy asthma note'), findsOneWidget);
+      expect(find.text('Edit'), findsNothing);
+      expect(find.text('Edit Member'), findsNothing);
       expect(find.text('Save Member'), findsNothing);
       expect(find.text('Update Member'), findsNothing);
       expect(find.byType(TextFormField), findsNothing);
       expect(calledActions.contains('save_member'), isFalse);
       expect(calledActions.contains('save_house_details'), isFalse);
+    },
+  );
+
+  testWidgets(
+    'Staff household editor supports incomplete draft partial saves, official ward/locality precedence with mismatch detection, and hides Edit for ineligible statuses',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      // 1. Ineligible status ('archived') hides household Edit control
+      StaffHouseholdManagementPage.testApiHandler = (action, values) async {
+        return {
+          'household': {
+            'id': 'house-archived-1',
+            'mahall_house_number': 'M-501',
+            'status': 'archived',
+            'is_approved': false,
+          },
+          'details': {
+            'head_name': 'Archived Head',
+            'house_name': 'Old House',
+            'phone_number': '9876543210',
+            'row_version': 1,
+          },
+          'members': const [],
+        };
+      };
+      addTearDown(() => StaffHouseholdManagementPage.testApiHandler = null);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StaffHouseholdManagementPage.buildStaffHouseholdDetailPage(
+            household: const {
+              'id': 'house-archived-1',
+              'mahall_house_number': 'M-501',
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('staff_edit_household_details_button')),
+        findsNothing,
+      );
+
+      // 2. Incomplete draft allows saving optional field without required core fields and detects official ward mismatch
+      Map<String, dynamic>? savedPayload;
+      String? currentHouseType;
+      String? currentDetailsWard = '1';
+      int rowVersion = 2;
+
+      StaffHouseholdManagementPage.testApiHandler = (action, values) async {
+        if (action == 'save_house_details') {
+          savedPayload = Map<String, dynamic>.from(values);
+          final updates = Map<String, dynamic>.from(values['updates'] as Map);
+          currentHouseType =
+              updates['house_type'] as String? ?? currentHouseType;
+          currentDetailsWard =
+              updates['mahall_ward_number'] as String? ?? currentDetailsWard;
+          rowVersion++;
+          return {
+            'household': {
+              'id': 'house-draft-1',
+              'mahall_house_number': 'M-502',
+              'status': 'draft',
+              'is_approved': false,
+              'mahall_ward_number': '2',
+              'locality': 'Konganpara',
+            },
+            'details': {
+              'head_name': null,
+              'house_name': null,
+              'phone_number': null,
+              'mahall_ward_number': currentDetailsWard,
+              'locality': 'Konganpara',
+              'house_type': currentHouseType,
+              'row_version': rowVersion,
+            },
+          };
+        }
+        return {
+          'household': {
+            'id': 'house-draft-1',
+            'mahall_house_number': 'M-502',
+            'status': 'draft',
+            'is_approved': false,
+            'mahall_ward_number': '2',
+            'locality': 'Konganpara',
+          },
+          'details': {
+            'head_name': null,
+            'house_name': null,
+            'phone_number': null,
+            'mahall_ward_number': currentDetailsWard,
+            'locality': 'Konganpara',
+            'house_type': currentHouseType,
+            'row_version': rowVersion,
+          },
+          'members': const [],
+        };
+      };
+
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('draft-edit-app'),
+          home: StaffHouseholdManagementPage.buildStaffHouseholdDetailPage(
+            household: const {
+              'id': 'house-draft-1',
+              'mahall_house_number': 'M-502',
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.byKey(const ValueKey('staff_edit_household_details_button')),
+      );
+      await tester.pumpAndSettle();
+
+      // Official ward ('2') shown even though house_details had '1', with mismatch banner
+      expect(
+        find.byKey(const ValueKey('staff_house_ward_locality_mismatch_banner')),
+        findsOneWidget,
+      );
+      expect(find.text('2'), findsWidgets);
+
+      // Reconcile official mismatch and update House Type while leaving null core fields untouched
+      await tester.tap(
+        find.byKey(const ValueKey('staff_house_reconcile_mismatch_checkbox')),
+      );
+      await tester.pumpAndSettle();
+
+      final houseTypeDropdown = find
+          .byType(DropdownButtonFormField<String?>)
+          .at(3);
+      await tester.ensureVisible(houseTypeDropdown);
+      await tester.tap(houseTypeDropdown);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Terrace').last);
+      await tester.pumpAndSettle();
+
+      final saveButton = find.ancestor(
+        of: find.text('Save'),
+        matching: find.byWidgetPredicate((widget) => widget is FilledButton),
+      );
+      expect(saveButton, findsOneWidget);
+      await tester.ensureVisible(saveButton);
+      await tester.tap(saveButton);
+      await tester.pumpAndSettle();
+
+      expect(savedPayload, isNotNull);
+      expect(savedPayload!['expected_row_version'], 2);
+      final sentUpdates = Map<String, dynamic>.from(
+        savedPayload!['updates'] as Map,
+      );
+      expect(sentUpdates['house_type'], 'Terrace');
+      expect(sentUpdates['mahall_ward_number'], '2');
+      expect(sentUpdates.containsKey('head_name'), isFalse);
+      expect(sentUpdates.containsKey('house_name'), isFalse);
+      expect(sentUpdates.containsKey('phone_number'), isFalse);
     },
   );
 
@@ -2020,11 +2181,11 @@ void main() {
 
       // Enter name and phone starting with 5 (e.g. 5412345678)
       await tester.enterText(
-        find.widgetWithText(TextFormField, 'Full name *'),
+        committeeDialogInput(0),
         'Test Member',
       );
       await tester.enterText(
-        find.widgetWithText(TextFormField, 'Phone number *'),
+        committeeDialogInput(1),
         '5412345678',
       );
       await tester.tap(find.widgetWithText(FilledButton, 'Create account'));
@@ -2036,7 +2197,7 @@ void main() {
 
       // Try phone with letters
       await tester.enterText(
-        find.widgetWithText(TextFormField, 'Phone number *'),
+        committeeDialogInput(1),
         '98765abcde',
       );
       await tester.tap(find.widgetWithText(FilledButton, 'Create account'));
@@ -2047,7 +2208,7 @@ void main() {
 
       // Now enter valid 10-digit Indian mobile number
       await tester.enterText(
-        find.widgetWithText(TextFormField, 'Phone number *'),
+        committeeDialogInput(1),
         '9876543210',
       );
       await tester.tap(find.widgetWithText(FilledButton, 'Create account'));
@@ -2087,11 +2248,11 @@ void main() {
       await tester.pumpAndSettle();
 
       await tester.enterText(
-        find.widgetWithText(TextFormField, 'Full name *'),
+        committeeDialogInput(0),
         'Test Member',
       );
       await tester.enterText(
-        find.widgetWithText(TextFormField, 'Phone number *'),
+        committeeDialogInput(1),
         '9876543210',
       );
       await tester.tap(find.widgetWithText(FilledButton, 'Create account'));
@@ -2180,51 +2341,52 @@ void main() {
     },
   );
 
-  testWidgets('Admin sees Remove button on committee member cards without Deactivate button', (
-    tester,
-  ) async {
-    tester.view.physicalSize = const Size(1200, 900);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    addTearDown(() => StaffCommitteeAccountsPage.testApiHandler = null);
+  testWidgets(
+    'Admin sees Remove button on committee member cards without Deactivate button',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() => StaffCommitteeAccountsPage.testApiHandler = null);
 
-    StaffCommitteeAccountsPage.testApiHandler = (action, values) async {
-      if (action == 'list') {
-        return {
-          'members': [
-            {
-              'id': 'cm-1',
-              'user_id': 'user-1',
-              'name': 'Ali Member',
-              'phone_number': '9876543210',
-              'role': 'committee',
-              'is_active': true,
-              'created_at': '2026-01-01T00:00:00Z',
-              'has_household_account': true,
-            },
-          ],
-          'total': 1,
-        };
-      }
-      return {};
-    };
+      StaffCommitteeAccountsPage.testApiHandler = (action, values) async {
+        if (action == 'list') {
+          return {
+            'members': [
+              {
+                'id': 'cm-1',
+                'user_id': 'user-1',
+                'name': 'Ali Member',
+                'phone_number': '9876543210',
+                'role': 'committee',
+                'is_active': true,
+                'created_at': '2026-01-01T00:00:00Z',
+                'has_household_account': true,
+              },
+            ],
+            'total': 1,
+          };
+        }
+        return {};
+      };
 
-    await tester.pumpWidget(
-      MaterialApp(
-        home: StaffCommitteeAccountsPage(isAdmin: true, onBack: () {}),
-      ),
-    );
-    await tester.pumpAndSettle();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StaffCommitteeAccountsPage(isAdmin: true, onBack: () {}),
+        ),
+      );
+      await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Ali Member'));
-    await tester.pumpAndSettle();
+      await tester.tap(find.text('Ali Member'));
+      await tester.pumpAndSettle();
 
-    // Remove button IS visible for Admin, Deactivate/Reactivate is NOT
-    expect(find.text('Remove'), findsOneWidget);
-    expect(find.text('Deactivate'), findsNothing);
-    expect(find.text('Reactivate'), findsNothing);
-  });
+      // Remove button IS visible for Admin, Deactivate/Reactivate is NOT
+      expect(find.text('Remove'), findsOneWidget);
+      expect(find.text('Deactivate'), findsNothing);
+      expect(find.text('Reactivate'), findsNothing);
+    },
+  );
 
   testWidgets(
     'Reset password confirmation shows shared identity warning when member has linked household account',
@@ -2369,11 +2531,11 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.enterText(
-      find.widgetWithText(TextFormField, 'Full name *'),
+      committeeDialogInput(0),
       'Zubair Committee',
     );
     await tester.enterText(
-      find.widgetWithText(TextFormField, 'Phone number *'),
+      committeeDialogInput(1),
       '9876543215',
     );
     await tester.tap(find.widgetWithText(FilledButton, 'Create account'));
@@ -2444,11 +2606,11 @@ void main() {
 
       expect(find.text('Edit committee account'), findsOneWidget);
       await tester.enterText(
-        find.widgetWithText(TextFormField, 'Name *'),
+        committeeDialogInput(0),
         'Ali Updated',
       );
       await tester.enterText(
-        find.widgetWithText(TextFormField, 'Phone number *'),
+        committeeDialogInput(1),
         '9876543299',
       );
       await tester.tap(find.widgetWithText(FilledButton, 'Save'));
@@ -2577,7 +2739,9 @@ void main() {
       expect(find.text('Remove committee access'), findsOneWidget);
 
       // Confirm removal
-      await tester.tap(find.widgetWithText(FilledButton, 'Remove committee access'));
+      await tester.tap(
+        find.widgetWithText(FilledButton, 'Remove committee access'),
+      );
       await tester.pumpAndSettle();
 
       expect(removePayload, isNotNull);
@@ -2641,10 +2805,7 @@ void main() {
 
       // Verify contextual dialog for committee-only account
       expect(find.text('Permanently Remove Committee Member?'), findsOneWidget);
-      expect(
-        find.textContaining('permanently deleted'),
-        findsOneWidget,
-      );
+      expect(find.textContaining('permanently deleted'), findsOneWidget);
       expect(
         find.textContaining('authentication account will also be deleted'),
         findsOneWidget,
@@ -2700,7 +2861,10 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.textContaining('Pending Authentication Cleanups'), findsNothing);
+      expect(
+        find.textContaining('Pending Authentication Cleanups'),
+        findsNothing,
+      );
       expect(find.text('Retry Cleanup'), findsNothing);
     },
   );
@@ -2811,8 +2975,14 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(retriedMemberId, 'cm-orphan-1');
-      expect(find.text('Committee account permanently removed'), findsOneWidget);
-      expect(find.textContaining('Pending Authentication Cleanups'), findsNothing);
+      expect(
+        find.text('Committee account permanently removed'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('Pending Authentication Cleanups'),
+        findsNothing,
+      );
     },
   );
 
@@ -2863,7 +3033,9 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(
-        find.text('Auth cleanup is actively processing or no claimable job exists.'),
+        find.text(
+          'Auth cleanup is actively processing or no claimable job exists.',
+        ),
         findsOneWidget,
       );
       // List was refreshed after error in finally block
@@ -2926,7 +3098,10 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Fail Member'), findsOneWidget);
-      expect(find.textContaining('Pending Authentication Cleanups'), findsNothing);
+      expect(
+        find.textContaining('Pending Authentication Cleanups'),
+        findsNothing,
+      );
 
       await tester.tap(find.text('Fail Member'));
       await tester.pumpAndSettle();
@@ -2950,7 +3125,10 @@ void main() {
 
       // Pending cleanup section appears immediately on refreshed list
       expect(find.text('Pending Authentication Cleanups (1)'), findsOneWidget);
-      expect(find.textContaining('Status: failed • Attempts: 1'), findsOneWidget);
+      expect(
+        find.textContaining('Status: failed • Attempts: 1'),
+        findsOneWidget,
+      );
       expect(find.text('Retry Cleanup'), findsOneWidget);
     },
   );
@@ -2978,11 +3156,7 @@ void main() {
       StaffCommitteeAccountsPage.testApiHandler = (action, values) async {
         if (action == 'list') {
           listCount++;
-          return {
-            'members': [],
-            'total': 0,
-            'pending_cleanups': pendingJobs,
-          };
+          return {'members': [], 'total': 0, 'pending_cleanups': pendingJobs};
         }
         if (action == 'retry_auth_cleanup') {
           retriedMemberId = values['committee_member_id']?.toString();
@@ -3023,7 +3197,10 @@ void main() {
 
       // Step 7 & 8: Refreshed list still contains the cleanup job, section and button remain visible
       expect(find.text('Pending Authentication Cleanups (1)'), findsOneWidget);
-      expect(find.textContaining('Job #1 • Status: failed • Attempts: 1'), findsOneWidget);
+      expect(
+        find.textContaining('Job #1 • Status: failed • Attempts: 1'),
+        findsOneWidget,
+      );
       expect(find.text('Retry Cleanup'), findsOneWidget);
     },
   );
@@ -3049,9 +3226,9 @@ void main() {
             home: Scaffold(
               body: Builder(
                 builder: (context) => ElevatedButton(
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => page),
-                  ),
+                  onPressed: () => Navigator.of(
+                    context,
+                  ).push(MaterialPageRoute(builder: (_) => page)),
                   child: const Text('Open Form'),
                 ),
               ),
@@ -3084,8 +3261,9 @@ void main() {
       }
       // Verify ordering: Disability above 40% is after Serious illness and before Other health condition
       final seriousY = tester.getTopLeft(find.text('Serious illness')).dy;
-      final disabilityY =
-          tester.getTopLeft(find.text('Disability above 40%')).dy;
+      final disabilityY = tester
+          .getTopLeft(find.text('Disability above 40%'))
+          .dy;
       final otherY = tester.getTopLeft(find.text('Other health condition')).dy;
       expect(seriousY < disabilityY, isTrue);
       expect(disabilityY < otherY, isTrue);
@@ -3202,7 +3380,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.ensureVisible(find.byKey(const ValueKey('health_none_of_these')));
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('health_none_of_these')),
+      );
       await tester.tap(find.byKey(const ValueKey('health_none_of_these')));
       await tester.pumpAndSettle();
 
@@ -3393,9 +3573,9 @@ void main() {
             home: Scaffold(
               body: Builder(
                 builder: (context) => ElevatedButton(
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => page),
-                  ),
+                  onPressed: () => Navigator.of(
+                    context,
+                  ).push(MaterialPageRoute(builder: (_) => page)),
                   child: const Text('Open Form'),
                 ),
               ),
@@ -3437,10 +3617,7 @@ void main() {
       addTearDown(() => MemberFormPage.testSaveHandler = null);
 
       await openPushedForm(
-        MemberFormPage(
-          houseId: 'house-123',
-          existingMember: memberRecord,
-        ),
+        MemberFormPage(houseId: 'house-123', existingMember: memberRecord),
         const ValueKey('household-edit-flow'),
       );
 
@@ -3471,7 +3648,9 @@ void main() {
         containsSemantics(isSelected: true),
       );
       expect(
-        tester.getSemantics(find.bySemanticsLabel('Other health condition: Yes')),
+        tester.getSemantics(
+          find.bySemanticsLabel('Other health condition: Yes'),
+        ),
         containsSemantics(isSelected: true),
       );
       expect(find.text('Hypertension medication'), findsOneWidget);
@@ -3532,7 +3711,9 @@ void main() {
         containsSemantics(isSelected: true),
       );
       expect(
-        tester.getSemantics(find.bySemanticsLabel('Other health condition: Yes')),
+        tester.getSemantics(
+          find.bySemanticsLabel('Other health condition: Yes'),
+        ),
         containsSemantics(isSelected: true),
       );
       expect(find.text('Hypertension medication'), findsOneWidget);
@@ -3743,9 +3924,7 @@ void main() {
         return ['committee', 'household'];
       };
 
-      await tester.pumpWidget(
-        const MaterialApp(home: SetUpOwnHouseholdPage()),
-      );
+      await tester.pumpWidget(const MaterialApp(home: SetUpOwnHouseholdPage()));
       await tester.pumpAndSettle();
 
       // Identity rules: no password or login mobile inputs exist
@@ -3861,7 +4040,8 @@ void main() {
         callCount++;
         if (callCount == 1) {
           throw const PostgrestException(
-            message: 'House is not in unclaimed state (current status: approved)',
+            message:
+                'House is not in unclaimed state (current status: approved)',
           );
         }
         if (callCount == 2) {
@@ -3871,7 +4051,8 @@ void main() {
           );
         }
         throw const PostgrestException(
-          message: 'Conflict: authenticated user is already linked to a household',
+          message:
+              'Conflict: authenticated user is already linked to a household',
         );
       };
       SetUpOwnHouseholdPage.testRefreshModulesHandler = () async {
@@ -3935,12 +4116,11 @@ void main() {
 
       expect(callCount, 1);
       expect(refreshedModules, isFalse);
+      expect(app_session.Session.instance.authorizedModules, ['committee']);
       expect(
-        app_session.Session.instance.authorizedModules,
-        ['committee'],
-      );
-      expect(
-        find.text('This Mahall house number is already registered or occupied.'),
+        find.text(
+          'This Mahall house number is already registered or occupied.',
+        ),
         findsOneWidget,
       );
 
@@ -4080,10 +4260,10 @@ void main() {
 
       // Returned to StaffDashboardPage with active staff module preserved
       expect(app_session.Session.instance.activeModule, 'committee');
-      expect(
-        app_session.Session.instance.authorizedModules,
-        ['committee', 'household'],
-      );
+      expect(app_session.Session.instance.authorizedModules, [
+        'committee',
+        'household',
+      ]);
       expect(
         find.byKey(const ValueKey('nav_setup_my_household')),
         findsNothing,
@@ -4126,7 +4306,6 @@ void main() {
             'mahall_house_number': 'M-10$i',
             'status': 'draft',
             'is_approved': false,
-            'is_committee_managed': false,
             'member_count': 0,
             'details': {'head_name': 'Head $i'},
           },
@@ -4164,63 +4343,61 @@ void main() {
       await tester.pumpAndSettle();
 
       // Dashboard shows Total households = 4 while Pending and Approved remain 0
-      final totalCard = find.ancestor(
-        of: find.text('Total households'),
-        matching: find.byType(Card),
+      final summaryGrid = find.byType(GridView);
+      expect(summaryGrid, findsOneWidget);
+      Finder summaryLabel(String label) => find.descendant(
+        of: summaryGrid,
+        matching: find.text(label),
       );
+      Finder summaryCard(String label) {
+        final card = find.ancestor(
+          of: summaryLabel(label),
+          matching: find.byType(InkWell),
+        );
+        expect(card, findsOneWidget);
+        return card;
+      }
+
+      final totalCard = summaryCard('Total households');
       expect(
         find.descendant(of: totalCard, matching: find.text('4')),
         findsOneWidget,
       );
-      final pendingCard = find.ancestor(
-        of: find.text('Pending households'),
-        matching: find.byType(Card),
-      );
+      final pendingCard = summaryCard('Pending households');
       expect(
         find.descendant(of: pendingCard, matching: find.text('0')),
         findsOneWidget,
       );
-      final approvedCard = find.ancestor(
-        of: find.text('Approved'),
-        matching: find.byType(Card),
-      );
-      final committeeCard = find.ancestor(
-        of: find.text('Committee accounts'),
-        matching: find.byType(Card),
-      );
+      final approvedCard = summaryCard('Approved');
+      final committeeCard = summaryCard('Committee accounts');
 
       // All 4 clickable summary cards appear above Additional Statistics / Total members
-      final membersCard = find.ancestor(
-        of: find.text('Total members'),
-        matching: find.byType(Card),
-      );
       expect(find.text('Additional Statistics'), findsOneWidget);
+      final membersLabel = find.text('Total members');
+      expect(membersLabel, findsOneWidget);
+      expect(find.widgetWithText(InkWell, 'Total members'), findsNothing);
       expect(
-        find.descendant(of: membersCard, matching: find.byType(InkWell)),
-        findsNothing,
-      );
-      expect(
-        tester.getTopLeft(pendingCard).dy < tester.getTopLeft(membersCard).dy,
+        tester.getTopLeft(pendingCard).dy < tester.getTopLeft(membersLabel).dy,
         isTrue,
       );
       expect(
-        tester.getTopLeft(totalCard).dy < tester.getTopLeft(membersCard).dy,
+        tester.getTopLeft(totalCard).dy < tester.getTopLeft(membersLabel).dy,
         isTrue,
       );
       expect(
-        tester.getTopLeft(approvedCard).dy < tester.getTopLeft(membersCard).dy,
+        tester.getTopLeft(approvedCard).dy < tester.getTopLeft(membersLabel).dy,
         isTrue,
       );
       expect(
         tester.getTopLeft(committeeCard).dy <
-            tester.getTopLeft(membersCard).dy,
+            tester.getTopLeft(membersLabel).dy,
         isTrue,
       );
 
-      // Workspace sections and duplicate cards are removed, while sidebar & Dashboard data stay
+      // Workspace sections and duplicate cards are removed while Overview stays visible
       expect(find.text('Workspace sections'), findsNothing);
       expect(find.text('Open section'), findsNothing);
-      expect(find.text('Dashboard data'), findsOneWidget);
+      expect(find.text('Overview'), findsOneWidget);
       expect(find.text('Households & members'), findsOneWidget);
       expect(find.text('My password'), findsOneWidget);
 
@@ -4258,7 +4435,7 @@ void main() {
           .getTopLeft(find.text('Health Conditions & Special Needs'))
           .dy;
       final additionalY = tester
-          .getTopLeft(find.text('Additional Information'))
+          .getTopLeft(find.text('ADDITIONAL INFORMATION'))
           .dy;
       final remarksY = tester.getTopLeft(find.text('REMARKS')).dy;
       expect(healthY < additionalY, isTrue);
@@ -4312,12 +4489,41 @@ void main() {
         find.byKey(const ValueKey('additional_blood_group_dropdown')),
       );
       await tester.pumpAndSettle();
-      for (final bg in const ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-']) {
+      final bloodGroupPopupScrollable = find.byType(Scrollable).last;
+      expect(
+        find.descendant(
+          of: bloodGroupPopupScrollable,
+          matching: find.text('A+'),
+        ),
+        findsOneWidget,
+      );
+      for (final bg in const [
+        'A+',
+        'A-',
+        'B+',
+        'B-',
+        'AB+',
+        'AB-',
+        'O+',
+        'O-',
+      ]) {
+        await tester.scrollUntilVisible(
+          find.text(bg),
+          100,
+          scrollable: bloodGroupPopupScrollable,
+        );
         expect(find.text(bg), findsWidgets);
       }
       expect(find.text('Unknown'), findsNothing);
 
-      await tester.tap(find.text('O+').last);
+      await tester.scrollUntilVisible(
+        find.text('O+'),
+        100,
+        scrollable: bloodGroupPopupScrollable,
+      );
+      final oPlusOption = find.text('O+').last;
+      await tester.ensureVisible(oPlusOption);
+      await tester.tap(oPlusOption);
       await tester.pumpAndSettle();
       expect(find.byTooltip('Clear Blood Group'), findsOneWidget);
 
@@ -4534,14 +4740,12 @@ void main() {
       await tester.pumpAndSettle();
 
       final staffHealthY = tester
-          .getTopLeft(find.text('Health Conditions & Special Needs'))
+          .getTopLeft(find.text('HEALTH CONDITIONS & SPECIAL NEEDS'))
           .dy;
       final staffAdditionalY = tester
-          .getTopLeft(find.text('Additional Information'))
+          .getTopLeft(find.text('ADDITIONAL INFORMATION'))
           .dy;
-      final staffRemarksY = tester
-          .getTopLeft(find.text('Remarks').first)
-          .dy;
+      final staffRemarksY = tester.getTopLeft(find.text('Remarks').first).dy;
       expect(staffHealthY < staffAdditionalY, isTrue);
       expect(staffAdditionalY < staffRemarksY, isTrue);
 
@@ -4564,7 +4768,7 @@ void main() {
       await tester.tap(find.text('Unanswered Member').last);
       await tester.pumpAndSettle();
 
-      expect(find.text('Additional Information'), findsOneWidget);
+      expect(find.text('ADDITIONAL INFORMATION'), findsOneWidget);
       expect(find.text('Not answered'), findsWidgets);
       expect(find.text('Not provided'), findsWidgets);
     },
@@ -4680,7 +4884,6 @@ void main() {
             'phone_number': i == 5 ? null : '987650000$i',
             'is_approved': statuses[i] == 'approved',
             'status': statuses[i],
-            'is_committee_managed': i == 6,
             'claimed_at': i == 5 ? null : '2026-11-01T10:00:00Z',
             'mahall_ward_number': 'W-1',
             'locality': i == 0 ? 'രാമപുരം, "നോർത്ത്"\nവാർഡ് 1' : 'West',
@@ -4704,6 +4907,7 @@ void main() {
           'house_type': 'Terrace',
           'ration_card_type': 'Blue (APL)',
           'created_at': '2026-10-25T08:05:00Z',
+          'expected_member_count': 4,
         },
         {
           'id': 'hd-uuid-2',
@@ -4720,6 +4924,7 @@ void main() {
           'house_type': 'Rented',
           'ration_card_type': null,
           'created_at': '2026-10-26T08:05:00Z',
+          'expected_member_count': null,
         },
       ];
 
@@ -4730,9 +4935,7 @@ void main() {
           {
             'id': 'member-uuid-$i',
             'house_id': 'house-uuid-${i % 6}',
-            'full_name': i == 0
-                ? 'മുഹമ്മദ് "അലി", ജൂനിയർ\nലൈൻ 2'
-                : 'Member $i',
+            'full_name': i == 0 ? 'മുഹമ്മദ് "അലി", ജൂനിയർ\nലൈൻ 2' : 'Member $i',
             'gender': i % 2 == 0 ? 'Male' : 'Female',
             'date_of_birth': i == 0 ? '1990-05-14' : null,
             'age': i == 0 ? 36 : (20 + (i % 40)),
@@ -4852,10 +5055,11 @@ void main() {
 
       String? downloadedName;
       Uint8List? downloadedBytes;
-      StaffHouseholdManagementPage.testBackupDownloadHandler = (name, bytes) async {
-        downloadedName = name;
-        downloadedBytes = bytes;
-      };
+      StaffHouseholdManagementPage.testBackupDownloadHandler =
+          (name, bytes) async {
+            downloadedName = name;
+            downloadedBytes = bytes;
+          };
       addTearDown(
         () => StaffHouseholdManagementPage.testBackupDownloadHandler = null,
       );
@@ -4900,9 +5104,7 @@ void main() {
       expect(abortCalled, isFalse);
 
       // Verify bounded pagination fetched all 3 member pages (500 + 500 + 150)
-      final memberPages = fetchCalls
-          .where((c) => c.$1 == 'members')
-          .toList();
+      final memberPages = fetchCalls.where((c) => c.$1 == 'members').toList();
       expect(memberPages, hasLength(3));
       expect(memberPages[0], ('members', 0, 500));
       expect(memberPages[1], ('members', 500, 500));
@@ -4911,7 +5113,9 @@ void main() {
       // Decode ZIP bytes and inspect every archive file
       expect(downloadedBytes, isNotNull);
       final archive = ZipDecoder().decodeBytes(downloadedBytes!);
-      final byName = {for (final f in archive.files) f.name: f.content as List<int>};
+      final byName = {
+        for (final f in archive.files) f.name: f.content as List<int>,
+      };
       expect(
         byName.keys,
         containsAll([
@@ -4939,31 +5143,47 @@ void main() {
         ];
       }
 
-      // Check houses.csv excludes pin and includes all 7 statuses + empty household + Malayalam/multiline
+      // Check houses.csv excludes pin and is_committee_managed and includes all 7 statuses + empty household + Malayalam/multiline
       final housesCsv = parseCsv('houses.csv');
       expect(housesCsv.first.contains('pin'), isFalse);
+      expect(housesCsv.first.contains('is_committee_managed'), isFalse);
+      expect(housesCsv.first, hasLength(9));
       expect(housesCsv, hasLength(8)); // header + 7
       expect(
-        BackupExportService.decodeCsvCell(housesCsv[1][8]),
+        BackupExportService.decodeCsvCell(housesCsv[1][7]),
         'രാമപുരം, "നോർത്ത്"\nവാർഡ് 1',
       );
       expect(BackupExportService.decodeCsvCell(housesCsv[6][2]), isNull);
       expect(housesCsv[5][4], 'archived');
-      expect(housesCsv[7][5], 'true'); // committee-managed empty household
+      expect(housesCsv[7][4], 'approved'); // empty approved household
 
-      // Check house_details.csv preserves both rows + empty string vs NULL vs escaped NULL marker and excludes ration_card_no
+      // Check house_details.csv preserves both rows + empty string vs NULL vs escaped NULL marker, excludes ration_card_no, and includes expected_member_count
       final detailsCsv = parseCsv('house_details.csv');
       expect(detailsCsv, hasLength(3)); // header + 2
-      expect(detailsCsv.first, hasLength(14));
+      expect(detailsCsv.first, hasLength(15));
       expect(detailsCsv.first.contains('ration_card_no'), isFalse);
       expect(detailsCsv.first[11], 'house_type');
       expect(detailsCsv.first[12], 'ration_card_type');
-      expect(BackupExportService.decodeCsvCell(detailsCsv[1][3]), 'അബ്ദുല്ല, "ഹെഡ്"');
-      expect(BackupExportService.decodeCsvCell(detailsCsv[1][4]), ''); // empty text
-      expect(BackupExportService.decodeCsvCell(detailsCsv[1][8]), '=LEADING_ZERO_001');
-      expect(BackupExportService.decodeCsvCell(detailsCsv[1][10]), isNull); // SQL NULL
+      expect(detailsCsv.first[14], 'expected_member_count');
+      expect(
+        BackupExportService.decodeCsvCell(detailsCsv[1][3]),
+        'അബ്ദുല്ല, "ഹെഡ്"',
+      );
+      expect(
+        BackupExportService.decodeCsvCell(detailsCsv[1][4]),
+        '',
+      ); // empty text
+      expect(
+        BackupExportService.decodeCsvCell(detailsCsv[1][8]),
+        '=LEADING_ZERO_001',
+      );
+      expect(
+        BackupExportService.decodeCsvCell(detailsCsv[1][10]),
+        isNull,
+      ); // SQL NULL
       expect(detailsCsv[1][11], 'Terrace');
       expect(detailsCsv[1][12], 'Blue (APL)');
+      expect(detailsCsv[1][14], '4');
       expect(
         BackupExportService.decodeCsvCell(detailsCsv[2][3]),
         BackupExportService.nullMarker,
@@ -4974,6 +5194,7 @@ void main() {
       );
       expect(BackupExportService.decodeCsvCell(detailsCsv[2][10]), '');
       expect(BackupExportService.decodeCsvCell(detailsCsv[2][12]), isNull);
+      expect(BackupExportService.decodeCsvCell(detailsCsv[2][14]), isNull);
 
       // Check members.csv has all 24 columns + all 1,150 members + health/additional fields
       final membersCsv = parseCsv('members.csv');
@@ -5002,13 +5223,25 @@ void main() {
         BackupExportService.decodeCsvCell(membersCsv[1][2]),
         'മുഹമ്മദ് "അലി", ജൂനിയർ\nലൈൻ 2',
       );
-      expect(BackupExportService.decodeCsvCell(membersCsv[1][18]), 'പരിചരണം ആവശ്യമുണ്ട്, 2x');
+      expect(
+        BackupExportService.decodeCsvCell(membersCsv[1][18]),
+        'പരിചരണം ആവശ്യമുണ്ട്, 2x',
+      );
       expect(membersCsv[1][19], 'false'); // is_orphan_under_18
       expect(membersCsv[1][20], 'AB+'); // blood_group
       expect(membersCsv[1][21], 'true'); // interested_in_blood_donation
-      expect(BackupExportService.decodeCsvCell(membersCsv[1][22]), '=TEXT("test")');
-      expect(BackupExportService.decodeCsvCell(membersCsv[1][8]), ''); // education ''
-      expect(BackupExportService.decodeCsvCell(membersCsv[1][9]), isNull); // occupation NULL
+      expect(
+        BackupExportService.decodeCsvCell(membersCsv[1][22]),
+        '=TEXT("test")',
+      );
+      expect(
+        BackupExportService.decodeCsvCell(membersCsv[1][8]),
+        '',
+      ); // education ''
+      expect(
+        BackupExportService.decodeCsvCell(membersCsv[1][9]),
+        isNull,
+      ); // occupation NULL
 
       // Check household_users.csv & approvals.csv
       final huCsv = parseCsv('household_users.csv');
@@ -5022,8 +5255,9 @@ void main() {
       expect(approvalsCsv[1][5], 'approved');
 
       // Check manifest.json & README.txt
-      final manifestJson = jsonDecode(utf8.decode(byName['manifest.json']!))
-          as Map<String, dynamic>;
+      final manifestJson =
+          jsonDecode(utf8.decode(byName['manifest.json']!))
+              as Map<String, dynamic>;
       expect(manifestJson['completion_status'], 'verified_complete');
       final detailsManifestFields =
           (manifestJson['tables']['house_details']['fields'] as List)
@@ -5031,10 +5265,8 @@ void main() {
               .toList();
       expect(detailsManifestFields.contains('ration_card_no'), isFalse);
       expect(detailsManifestFields, contains('ration_card_type'));
-      expect(
-        manifestJson['excluded_sensitive_fields'],
-        contains('houses.pin'),
-      );
+      expect(detailsManifestFields, contains('expected_member_count'));
+      expect(manifestJson['excluded_sensitive_fields'], contains('houses.pin'));
       expect(manifestJson['tables']['members']['expected_count'], 1150);
       expect(manifestJson['tables']['members']['csv_row_count'], 1150);
       expect(manifestJson['tables']['members']['unique_id_count'], 1150);
@@ -5208,7 +5440,12 @@ void main() {
                 ],
               };
             }
-            return {'table': t, 'has_more': false, 'next_after_seq': 0, 'rows': const []};
+            return {
+              'table': t,
+              'has_more': false,
+              'next_after_seq': 0,
+              'rows': const [],
+            };
           }
           if (values['operation'] == 'abort') abortFkCount++;
           return {};
@@ -5331,7 +5568,10 @@ void main() {
 
       // First attempt failed -> error dialog, abort called, no download
       expect(find.text('Backup Export Failed'), findsOneWidget);
-      expect(find.textContaining('Backup snapshot has expired.'), findsOneWidget);
+      expect(
+        find.textContaining('Backup snapshot has expired.'),
+        findsOneWidget,
+      );
       expect(abortedJobs, ['job-fail-1']);
       expect(downloadedOnRetry, isFalse);
 
@@ -5357,25 +5597,21 @@ void main() {
         'mahall_ward_number': '1',
         'locality': 'Naranath',
       };
-      HouseDetailsPage.testVersionedSaveHandler = (
-        payload, {
-        required isEdit,
-        recordId,
-        expectedRowVersion,
-      }) async {
-        calls.add({
-          'isEdit': isEdit,
-          'recordId': recordId,
-          'expectedRowVersion': expectedRowVersion,
-          'payload': Map<String, dynamic>.from(payload),
-        });
-        return {
-          'id': recordId ?? 'hd-draft-1',
-          'row_version': isEdit ? (expectedRowVersion ?? 1) + 1 : 1,
-          'mahall_ward_number': '1',
-          'locality': 'Naranath',
-        };
-      };
+      HouseDetailsPage.testVersionedSaveHandler =
+          (payload, {required isEdit, recordId, expectedRowVersion}) async {
+            calls.add({
+              'isEdit': isEdit,
+              'recordId': recordId,
+              'expectedRowVersion': expectedRowVersion,
+              'payload': Map<String, dynamic>.from(payload),
+            });
+            return {
+              'id': recordId ?? 'hd-draft-1',
+              'row_version': isEdit ? (expectedRowVersion ?? 1) + 1 : 1,
+              'mahall_ward_number': '1',
+              'locality': 'Naranath',
+            };
+          };
       addTearDown(() {
         HouseDetailsPage.testLoadHouseDefaultsHandler = null;
         HouseDetailsPage.testVersionedSaveHandler = null;
@@ -5393,7 +5629,10 @@ void main() {
 
       // Opening page and loading parent defaults must trigger ZERO writes
       expect(calls, isEmpty);
-      expect(find.text('Changes save automatically as a draft'), findsOneWidget);
+      expect(
+        find.text('Changes save automatically'),
+        findsOneWidget,
+      );
       expect(find.text('1'), findsOneWidget);
       expect(find.text('Naranath'), findsOneWidget);
 
@@ -5424,7 +5663,7 @@ void main() {
       expect(firstPayload.containsKey('phone_number'), isFalse);
       expect(firstPayload.containsKey('updated_at'), isFalse);
       expect(firstPayload.containsKey('row_version'), isFalse);
-      expect(find.text('All changes saved'), findsOneWidget);
+      expect(find.text('Saved'), findsOneWidget);
 
       // Dropdown selection triggers immediate save with ONLY changed fields
       await tester.ensureVisible(
@@ -5482,30 +5721,26 @@ void main() {
       var activeCount = 0;
       var maxConcurrent = 0;
 
-      HouseDetailsPage.testVersionedSaveHandler = (
-        payload, {
-        required isEdit,
-        recordId,
-        expectedRowVersion,
-      }) async {
-        activeCount++;
-        if (activeCount > maxConcurrent) maxConcurrent = activeCount;
-        try {
-          writes.add({
-            'expectedRowVersion': expectedRowVersion,
-            'payload': Map<String, dynamic>.from(payload),
-          });
-          if (writes.length == 1) {
-            return await firstWriteCompleter.future;
-          }
-          return {
-            'id': 'hd-serial-1',
-            'row_version': (expectedRowVersion ?? 1) + 1,
+      HouseDetailsPage.testVersionedSaveHandler =
+          (payload, {required isEdit, recordId, expectedRowVersion}) async {
+            activeCount++;
+            if (activeCount > maxConcurrent) maxConcurrent = activeCount;
+            try {
+              writes.add({
+                'expectedRowVersion': expectedRowVersion,
+                'payload': Map<String, dynamic>.from(payload),
+              });
+              if (writes.length == 1) {
+                return await firstWriteCompleter.future;
+              }
+              return {
+                'id': 'hd-serial-1',
+                'row_version': (expectedRowVersion ?? 1) + 1,
+              };
+            } finally {
+              activeCount--;
+            }
           };
-        } finally {
-          activeCount--;
-        }
-      };
       addTearDown(() => HouseDetailsPage.testVersionedSaveHandler = null);
 
       await tester.pumpWidget(
@@ -5560,7 +5795,7 @@ void main() {
       expect(writes, hasLength(2));
       expect(writes[1]['expectedRowVersion'], 6);
       expect(writes[1]['payload'], {'house_type': 'Oodu'});
-      expect(find.text('All changes saved'), findsOneWidget);
+      expect(find.text('Saved'), findsOneWidget);
     },
   );
 
@@ -5575,33 +5810,30 @@ void main() {
       // Part A: Lost-response insert retry recovery
       var insertAttempts = 0;
       var updateCalledAfterRecovery = false;
-      HouseDetailsPage.testVersionedSaveHandler = (
-        payload, {
-        required isEdit,
-        recordId,
-        expectedRowVersion,
-      }) async {
-        if (!isEdit) {
-          insertAttempts++;
-          if (insertAttempts == 1) {
-            // Simulate network drop right after DB inserted Attempt 1
-            throw Exception('Network timeout');
-          }
-          if (insertAttempts == 2) {
-            throw const PostgrestException(
-              message: 'duplicate key value violates unique constraint "house_details_house_id_key"',
-              code: '23505',
-            );
-          }
-        } else {
-          updateCalledAfterRecovery = true;
-          expect(recordId, 'hd-lost-1');
-          expect(expectedRowVersion, 1);
-          expect(payload, {'house_name': 'Recovered House'});
-          return {'id': 'hd-lost-1', 'row_version': 2};
-        }
-        return null;
-      };
+      HouseDetailsPage.testVersionedSaveHandler =
+          (payload, {required isEdit, recordId, expectedRowVersion}) async {
+            if (!isEdit) {
+              insertAttempts++;
+              if (insertAttempts == 1) {
+                // Simulate network drop right after DB inserted Attempt 1
+                throw Exception('Network timeout');
+              }
+              if (insertAttempts == 2) {
+                throw const PostgrestException(
+                  message:
+                      'duplicate key value violates unique constraint "house_details_house_id_key"',
+                  code: '23505',
+                );
+              }
+            } else {
+              updateCalledAfterRecovery = true;
+              expect(recordId, 'hd-lost-1');
+              expect(expectedRowVersion, 1);
+              expect(payload, {'house_name': 'Recovered House'});
+              return {'id': 'hd-lost-1', 'row_version': 2};
+            }
+            return null;
+          };
       HouseDetailsPage.testFetchLatestDetailsHandler = (houseId) async => {
         'id': 'hd-lost-1',
         'house_id': houseId,
@@ -5628,7 +5860,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 750));
       await tester.pumpAndSettle();
 
-      expect(find.text('Save failed / connection problem'), findsOneWidget);
+      expect(find.text('Save failed — retry'), findsOneWidget);
       expect(find.text('Retry'), findsOneWidget);
 
       // User adds House Name before retrying -> recovers row id/version and updates delta cleanly
@@ -5641,19 +5873,17 @@ void main() {
 
       expect(insertAttempts, 2);
       expect(updateCalledAfterRecovery, isTrue);
-      expect(find.text('All changes saved'), findsOneWidget);
+      expect(find.text('Saved'), findsOneWidget);
 
       // Part B: Update version conflict shows clear warning and reloads newer server data
       var serverVersion = 8;
-      HouseDetailsPage.testVersionedSaveHandler = (
-        payload, {
-        required isEdit,
-        recordId,
-        expectedRowVersion,
-      }) async {
-        if (expectedRowVersion != serverVersion) return null; // version conflict!
-        return {'id': recordId, 'row_version': ++serverVersion};
-      };
+      HouseDetailsPage.testVersionedSaveHandler =
+          (payload, {required isEdit, recordId, expectedRowVersion}) async {
+            if (expectedRowVersion != serverVersion) {
+              return null; // version conflict!
+            }
+            return {'id': recordId, 'row_version': ++serverVersion};
+          };
       HouseDetailsPage.testFetchLatestDetailsHandler = (houseId) async => {
         'id': 'hd-conflict-1',
         'house_id': houseId,
@@ -5702,7 +5932,7 @@ void main() {
 
       expect(find.text('Server Updated Name'), findsOneWidget);
       expect(find.text('Server Updated Villa'), findsOneWidget);
-      expect(find.text('All changes saved'), findsOneWidget);
+      expect(find.text('Saved'), findsOneWidget);
 
       // Subsequent edit now succeeds with row_version 8 -> 9
       await tester.enterText(
@@ -5712,7 +5942,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 750));
       await tester.pumpAndSettle();
       expect(serverVersion, 9);
-      expect(find.text('All changes saved'), findsOneWidget);
+      expect(find.text('Saved'), findsOneWidget);
     },
   );
 
@@ -5726,19 +5956,15 @@ void main() {
 
       var writeCount = 0;
       Map<String, dynamic>? lastPayload;
-      HouseDetailsPage.testVersionedSaveHandler = (
-        payload, {
-        required isEdit,
-        recordId,
-        expectedRowVersion,
-      }) async {
-        writeCount++;
-        lastPayload = Map<String, dynamic>.from(payload);
-        return {
-          'id': recordId ?? 'hd-nav-1',
-          'row_version': (expectedRowVersion ?? 0) + 1,
-        };
-      };
+      HouseDetailsPage.testVersionedSaveHandler =
+          (payload, {required isEdit, recordId, expectedRowVersion}) async {
+            writeCount++;
+            lastPayload = Map<String, dynamic>.from(payload);
+            return {
+              'id': recordId ?? 'hd-nav-1',
+              'row_version': (expectedRowVersion ?? 0) + 1,
+            };
+          };
       addTearDown(() => HouseDetailsPage.testVersionedSaveHandler = null);
 
       bool? poppedResult;
@@ -5803,21 +6029,17 @@ void main() {
 
       // 3. Failed flush on back navigation prevents silent data loss and allows Stay & Retry
       var shouldFailNavFlush = true;
-      HouseDetailsPage.testVersionedSaveHandler = (
-        payload, {
-        required isEdit,
-        recordId,
-        expectedRowVersion,
-      }) async {
-        writeCount++;
-        if (shouldFailNavFlush) {
-          throw Exception('Connection lost during navigation flush');
-        }
-        return {
-          'id': recordId ?? 'hd-nav-1',
-          'row_version': (expectedRowVersion ?? 0) + 1,
-        };
-      };
+      HouseDetailsPage.testVersionedSaveHandler =
+          (payload, {required isEdit, recordId, expectedRowVersion}) async {
+            writeCount++;
+            if (shouldFailNavFlush) {
+              throw Exception('Connection lost during navigation flush');
+            }
+            return {
+              'id': recordId ?? 'hd-nav-1',
+              'row_version': (expectedRowVersion ?? 0) + 1,
+            };
+          };
 
       await tester.tap(find.text('Open'));
       await tester.pumpAndSettle();
@@ -5838,7 +6060,7 @@ void main() {
       shouldFailNavFlush = false;
       await tester.tap(find.text('Retry'));
       await tester.pumpAndSettle();
-      expect(find.text('All changes saved'), findsOneWidget);
+      expect(find.text('Saved'), findsOneWidget);
     },
   );
 
@@ -5854,26 +6076,22 @@ void main() {
       var serverVersion = 0;
       String? assignedId;
 
-      MemberFormPage.testVersionedSaveHandler = (
-        payload, {
-        required isEdit,
-        recordId,
-        expectedRowVersion,
-      }) async {
-        calls.add({
-          'isEdit': isEdit,
-          'recordId': recordId,
-          'expectedRowVersion': expectedRowVersion,
-          'payload': Map<String, dynamic>.from(payload),
-        });
-        if (!isEdit) {
-          assignedId = payload['id']?.toString();
-          serverVersion = 1;
-          return {'id': assignedId, 'row_version': serverVersion};
-        }
-        serverVersion++;
-        return {'id': recordId, 'row_version': serverVersion};
-      };
+      MemberFormPage.testVersionedSaveHandler =
+          (payload, {required isEdit, recordId, expectedRowVersion}) async {
+            calls.add({
+              'isEdit': isEdit,
+              'recordId': recordId,
+              'expectedRowVersion': expectedRowVersion,
+              'payload': Map<String, dynamic>.from(payload),
+            });
+            if (!isEdit) {
+              assignedId = payload['id']?.toString();
+              serverVersion = 1;
+              return {'id': assignedId, 'row_version': serverVersion};
+            }
+            serverVersion++;
+            return {'id': recordId, 'row_version': serverVersion};
+          };
       addTearDown(() => MemberFormPage.testVersionedSaveHandler = null);
 
       await tester.pumpWidget(
@@ -5884,7 +6102,7 @@ void main() {
 
       // Opening new form must not insert an empty record or claim already saved
       expect(calls, isEmpty);
-      expect(find.text('All changes saved'), findsNothing);
+      expect(find.text('Saved'), findsNothing);
 
       // Whitespace-only input must not create an empty partial insert
       await tester.enterText(
@@ -5920,7 +6138,7 @@ void main() {
       expect(calls.first['payload'].containsKey('updated_at'), isFalse);
       expect(calls.first['payload'].containsKey('row_version'), isFalse);
       expect(calls.first['payload'].containsKey('disease'), isFalse);
-      expect(find.text('All changes saved'), findsOneWidget);
+      expect(find.text('Saved'), findsOneWidget);
 
       // Dropdown changes (Gender, Marital Status, Blood Group) autosave immediately with delta only
       await tester.ensureVisible(
@@ -6002,7 +6220,9 @@ void main() {
       expect(calls[6]['payload'], {'blood_group': 'O+'});
 
       await tester.ensureVisible(
-        find.byKey(const ValueKey('additional_interested_in_blood_donation_yes')),
+        find.byKey(
+          const ValueKey('additional_interested_in_blood_donation_yes'),
+        ),
       );
       await tester.tap(
         find.byKey(
@@ -6016,10 +6236,16 @@ void main() {
 
       // Debounced Relation and Remarks delta writes
       await tester.ensureVisible(
-        find.widgetWithText(TextFormField, 'e.g. Son, Daughter, Wife, Mother'),
+        find.widgetWithText(
+          TextFormField,
+          'Head, Wife, Son, Daughter, Brother, Nephew, Uncle...',
+        ),
       );
       await tester.enterText(
-        find.widgetWithText(TextFormField, 'e.g. Son, Daughter, Wife, Mother'),
+        find.widgetWithText(
+          TextFormField,
+          'Head, Wife, Son, Daughter, Brother, Nephew, Uncle...',
+        ),
         'Wife',
       );
       await tester.ensureVisible(
@@ -6033,10 +6259,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(calls, hasLength(9));
-      expect(calls[8]['payload'], {
-        'relation': 'Wife',
-        'remarks': 'Homemaker',
-      });
+      expect(calls[8]['payload'], {'relation': 'Wife', 'remarks': 'Homemaker'});
     },
   );
 
@@ -6054,31 +6277,27 @@ void main() {
       var activeCount = 0;
       var maxConcurrent = 0;
 
-      MemberFormPage.testVersionedSaveHandler = (
-        payload, {
-        required isEdit,
-        recordId,
-        expectedRowVersion,
-      }) async {
-        activeCount++;
-        if (activeCount > maxConcurrent) maxConcurrent = activeCount;
-        try {
-          serialWrites.add({
-            'isEdit': isEdit,
-            'expectedRowVersion': expectedRowVersion,
-            'payload': Map<String, dynamic>.from(payload),
-          });
-          if (serialWrites.length == 1) {
-            return await firstWriteCompleter.future;
-          }
-          return {
-            'id': recordId,
-            'row_version': (expectedRowVersion ?? 1) + 1,
+      MemberFormPage.testVersionedSaveHandler =
+          (payload, {required isEdit, recordId, expectedRowVersion}) async {
+            activeCount++;
+            if (activeCount > maxConcurrent) maxConcurrent = activeCount;
+            try {
+              serialWrites.add({
+                'isEdit': isEdit,
+                'expectedRowVersion': expectedRowVersion,
+                'payload': Map<String, dynamic>.from(payload),
+              });
+              if (serialWrites.length == 1) {
+                return await firstWriteCompleter.future;
+              }
+              return {
+                'id': recordId,
+                'row_version': (expectedRowVersion ?? 1) + 1,
+              };
+            } finally {
+              activeCount--;
+            }
           };
-        } finally {
-          activeCount--;
-        }
-      };
       addTearDown(() {
         MemberFormPage.testVersionedSaveHandler = null;
         MemberFormPage.testFetchLatestMemberHandler = null;
@@ -6147,7 +6366,7 @@ void main() {
         'gender': 'Female',
         'blood_group': 'B+',
       });
-      expect(find.text('All changes saved'), findsOneWidget);
+      expect(find.text('Saved'), findsOneWidget);
 
       // Part B: Stable UUID reuse on retry + 23505 lost-response recovery without duplicate rows
       const deterministicUuid = '11111111-2222-4333-8444-555555555555';
@@ -6155,36 +6374,33 @@ void main() {
       final updateCalls = <Map<String, dynamic>>[];
 
       MemberFormPage.testUuidGenerator = () => deterministicUuid;
-      MemberFormPage.testVersionedSaveHandler = (
-        payload, {
-        required isEdit,
-        recordId,
-        expectedRowVersion,
-      }) async {
-        if (!isEdit) {
-          insertIds.add(payload['id']?.toString());
-          if (insertIds.length == 1) {
-            throw Exception('Network response lost');
-          }
-          if (insertIds.length == 2) {
-            throw const PostgrestException(
-              message: 'duplicate key value violates unique constraint "members_pkey"',
-              code: '23505',
-            );
-          }
-        } else {
-          updateCalls.add({
-            'recordId': recordId,
-            'expectedRowVersion': expectedRowVersion,
-            'payload': Map<String, dynamic>.from(payload),
-          });
-          return {
-            'id': recordId,
-            'row_version': (expectedRowVersion ?? 1) + 1,
+      MemberFormPage.testVersionedSaveHandler =
+          (payload, {required isEdit, recordId, expectedRowVersion}) async {
+            if (!isEdit) {
+              insertIds.add(payload['id']?.toString());
+              if (insertIds.length == 1) {
+                throw Exception('Network response lost');
+              }
+              if (insertIds.length == 2) {
+                throw const PostgrestException(
+                  message:
+                      'duplicate key value violates unique constraint "members_pkey"',
+                  code: '23505',
+                );
+              }
+            } else {
+              updateCalls.add({
+                'recordId': recordId,
+                'expectedRowVersion': expectedRowVersion,
+                'payload': Map<String, dynamic>.from(payload),
+              });
+              return {
+                'id': recordId,
+                'row_version': (expectedRowVersion ?? 1) + 1,
+              };
+            }
+            return null;
           };
-        }
-        return null;
-      };
       MemberFormPage.testFetchLatestMemberHandler = (memberId, houseId) async {
         expect(memberId, deterministicUuid);
         expect(houseId, 'house-lost');
@@ -6212,7 +6428,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(insertIds, [deterministicUuid]);
-      expect(find.text('Save failed / connection problem'), findsOneWidget);
+      expect(find.text('Save failed — retry'), findsOneWidget);
       expect(find.text('Retry'), findsOneWidget);
 
       // Tap Retry -> reuses EXACT same UUID, recovers 23505 via fetch without duplicate insert
@@ -6221,14 +6437,20 @@ void main() {
 
       expect(insertIds, [deterministicUuid, deterministicUuid]);
       expect(updateCalls, isEmpty);
-      expect(find.text('All changes saved'), findsOneWidget);
+      expect(find.text('Saved'), findsOneWidget);
 
       // Subsequent edit performs an UPDATE on that recovered UUID (never a 2nd row insert)
       await tester.ensureVisible(
-        find.widgetWithText(TextFormField, 'e.g. Son, Daughter, Wife, Mother'),
+        find.widgetWithText(
+          TextFormField,
+          'Head, Wife, Son, Daughter, Brother, Nephew, Uncle...',
+        ),
       );
       await tester.enterText(
-        find.widgetWithText(TextFormField, 'e.g. Son, Daughter, Wife, Mother'),
+        find.widgetWithText(
+          TextFormField,
+          'Head, Wife, Son, Daughter, Brother, Nephew, Uncle...',
+        ),
         'Son',
       );
       await tester.pump(const Duration(milliseconds: 750));
@@ -6253,18 +6475,14 @@ void main() {
       var serverVersion = 8;
       final attemptVersions = <int?>[];
 
-      MemberFormPage.testVersionedSaveHandler = (
-        payload, {
-        required isEdit,
-        recordId,
-        expectedRowVersion,
-      }) async {
-        attemptVersions.add(expectedRowVersion);
-        if (expectedRowVersion != serverVersion) {
-          return null;
-        }
-        return {'id': recordId, 'row_version': ++serverVersion};
-      };
+      MemberFormPage.testVersionedSaveHandler =
+          (payload, {required isEdit, recordId, expectedRowVersion}) async {
+            attemptVersions.add(expectedRowVersion);
+            if (expectedRowVersion != serverVersion) {
+              return null;
+            }
+            return {'id': recordId, 'row_version': ++serverVersion};
+          };
       MemberFormPage.testFetchLatestMemberHandler = (memberId, houseId) async =>
           {
             'id': 'm-conflict-1',
@@ -6342,7 +6560,7 @@ void main() {
       expect(find.text('Server Updated Name'), findsOneWidget);
       expect(find.text('Server side note'), findsOneWidget);
       expect(find.text('Conflicting Local Name'), findsNothing);
-      expect(find.text('All changes saved'), findsOneWidget);
+      expect(find.text('Saved'), findsOneWidget);
 
       // Subsequent edit now writes with expectedRowVersion 8 -> 9
       await tester.enterText(
@@ -6354,7 +6572,7 @@ void main() {
 
       expect(attemptVersions, [7, 8]);
       expect(serverVersion, 9);
-      expect(find.text('All changes saved'), findsOneWidget);
+      expect(find.text('Saved'), findsOneWidget);
     },
   );
 
@@ -6370,29 +6588,25 @@ void main() {
       var serverVersion = 0;
 
       MemberFormPage.testCurrentTimeProvider = () => DateTime(2026, 6, 15);
-      MemberFormPage.testVersionedSaveHandler = (
-        payload, {
-        required isEdit,
-        recordId,
-        expectedRowVersion,
-      }) async {
-        calls.add(Map<String, dynamic>.from(payload));
-        if (!isEdit) {
-          serverVersion = 1;
-          return {'id': payload['id'], 'row_version': 1};
-        }
-        serverVersion++;
-        if (payload.containsKey('date_of_birth') &&
-            payload['date_of_birth'] != null) {
-          return {
-            'id': recordId,
-            'row_version': serverVersion,
-            // Server authoritative trigger value
-            'age': 21,
+      MemberFormPage.testVersionedSaveHandler =
+          (payload, {required isEdit, recordId, expectedRowVersion}) async {
+            calls.add(Map<String, dynamic>.from(payload));
+            if (!isEdit) {
+              serverVersion = 1;
+              return {'id': payload['id'], 'row_version': 1};
+            }
+            serverVersion++;
+            if (payload.containsKey('date_of_birth') &&
+                payload['date_of_birth'] != null) {
+              return {
+                'id': recordId,
+                'row_version': serverVersion,
+                // Server authoritative trigger value
+                'age': 21,
+              };
+            }
+            return {'id': recordId, 'row_version': serverVersion};
           };
-        }
-        return {'id': recordId, 'row_version': serverVersion};
-      };
       addTearDown(() {
         MemberFormPage.testCurrentTimeProvider = null;
         MemberFormPage.testVersionedSaveHandler = null;
@@ -6455,7 +6669,7 @@ void main() {
 
       expect(calls, hasLength(4));
       expect(calls[3], {'age': 22});
-      expect(find.text('All changes saved'), findsOneWidget);
+      expect(find.text('Saved'), findsOneWidget);
     },
   );
 
@@ -6471,19 +6685,18 @@ void main() {
       var serverVersion = 0;
       var shouldFailWrite = false;
 
-      MemberFormPage.testVersionedSaveHandler = (
-        payload, {
-        required isEdit,
-        recordId,
-        expectedRowVersion,
-      }) async {
-        if (shouldFailWrite) {
-          throw Exception('Simulated offline error');
-        }
-        writes.add(Map<String, dynamic>.from(payload));
-        serverVersion++;
-        return {'id': recordId ?? payload['id'], 'row_version': serverVersion};
-      };
+      MemberFormPage.testVersionedSaveHandler =
+          (payload, {required isEdit, recordId, expectedRowVersion}) async {
+            if (shouldFailWrite) {
+              throw Exception('Simulated offline error');
+            }
+            writes.add(Map<String, dynamic>.from(payload));
+            serverVersion++;
+            return {
+              'id': recordId ?? payload['id'],
+              'row_version': serverVersion,
+            };
+          };
       addTearDown(() => MemberFormPage.testVersionedSaveHandler = null);
 
       bool? poppedResult;
@@ -6654,7 +6867,7 @@ void main() {
   );
 
   testWidgets(
-    'MembersListPage marks incomplete partial drafts, disables Finish & Submit until complete, and preserves Edit, Delete, and complete Submit',
+    'MembersListPage marks incomplete partial drafts, reflects automatic completion readiness, and preserves Edit & Delete',
     (tester) async {
       tester.view.physicalSize = const Size(800, 1400);
       tester.view.devicePixelRatio = 1;
@@ -6678,25 +6891,24 @@ void main() {
           'relation': 'Daughter',
         },
       ];
-      var submitCalls = 0;
+      String currentStatus = 'draft';
 
       MembersListPage.testFetchMembersHandler = (id) async =>
           members.map((e) => Map<String, dynamic>.from(e)).toList();
-      MembersListPage.testFetchStatusHandler = (id) async => 'draft';
+      MembersListPage.testFetchStatusHandler = (id) async => currentStatus;
       MembersListPage.testFetchHouseDetailsHandler = (id) async => {
         'head_name': 'Sulaiman',
         'father_name': 'Ali',
         'house_name': 'Baitul Noor',
         'phone_number': '9876543210',
-      };
-      MembersListPage.testSubmitHandler = (id) async {
-        submitCalls++;
-        return {'success': true, 'message': 'Household submitted for approval.'};
+        'expected_member_count': 2,
       };
       addTearDown(() {
         MembersListPage.testFetchMembersHandler = null;
         MembersListPage.testFetchStatusHandler = null;
         MembersListPage.testFetchHouseDetailsHandler = null;
+        MembersListPage.testDeleteMemberHandler = null;
+        MembersListPage.testFetchCompletionHandler = null;
         MembersListPage.testSubmitHandler = null;
       });
 
@@ -6705,21 +6917,15 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Incomplete member clearly labeled and Finish & Submit blocked
+      // Incomplete member clearly labeled and Finish & Submit gate removed
       expect(find.text('Incomplete'), findsOneWidget);
       expect(find.text('Unnamed Member'), findsOneWidget);
       expect(
         find.text('Full name or gender missing — tap Edit to complete'),
         findsOneWidget,
       );
-      expect(
-        find.text(
-          'Complete Full Name and Gender for all incomplete members before Finish & Submit.',
-        ),
-        findsOneWidget,
-      );
+      expect(find.text('Incomplete — missing information'), findsOneWidget);
       expect(find.text('Finish & Submit'), findsNothing);
-      expect(submitCalls, 0);
 
       // Delete dialog works cleanly on incomplete member
       await tester.tap(find.byTooltip('Delete Member').last);
@@ -6739,7 +6945,8 @@ void main() {
       await tester.tap(find.byIcon(Icons.arrow_back_rounded));
       await tester.pumpAndSettle();
 
-      // Once all members have full_name and gender, Finish & Submit becomes available and submits
+      // Once all expected members have full_name and gender, household automatically reflects Pending review
+      currentStatus = 'pending';
       members = [
         {
           'id': 'm-complete-1',
@@ -6767,19 +6974,9 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Incomplete'), findsNothing);
-      expect(find.text('Finish & Submit'), findsOneWidget);
-      await tester.tap(find.text('Finish & Submit'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Submit Now'));
-      await tester.pumpAndSettle();
-
-      expect(submitCalls, 1);
-      expect(
-        find.text(
-          'Your household details have been submitted successfully. Thank you!',
-        ),
-        findsOneWidget,
-      );
+      expect(find.text('Pending review'), findsOneWidget);
+      expect(find.text('2 / 2 Members Entered'), findsOneWidget);
+      expect(find.text('Finish & Submit'), findsNothing);
     },
   );
 
@@ -6796,8 +6993,8 @@ void main() {
       var shouldFailGetMember = true;
       Completer<Map<String, dynamic>>? pendingGetMember;
 
-      StaffHouseholdManagementPage.testCurrentTimeProvider =
-          () => DateTime(2026, 6, 15);
+      StaffHouseholdManagementPage.testCurrentTimeProvider = () =>
+          DateTime(2026, 6, 15);
       StaffHouseholdManagementPage.testApiHandler = (action, values) async {
         if (action == 'get_household') {
           getHouseholdCalls++;
@@ -7025,7 +7222,11 @@ void main() {
               },
               'details': {'head_name': 'Pending Head'},
               'members': [
-                {'id': 'm-802', 'full_name': 'Pending Member', 'gender': 'Male'},
+                {
+                  'id': 'm-802',
+                  'full_name': 'Pending Member',
+                  'gender': 'Male',
+                },
               ],
             };
           }
@@ -7409,7 +7610,6 @@ void main() {
             'phone_number': '987650000$i',
             'is_approved': false,
             'status': 'draft',
-            'is_committee_managed': false,
             'claimed_at': '2026-11-01T10:00:00Z',
             'mahall_ward_number': '1',
             'locality': 'Naranath',
@@ -7459,7 +7659,9 @@ void main() {
       final detailsFile = archive.files.firstWhere(
         (f) => f.name == 'house_details.csv',
       );
-      final csvText = utf8.decode((detailsFile.content as List<int>).sublist(3));
+      final csvText = utf8.decode(
+        (detailsFile.content as List<int>).sublist(3),
+      );
       final rows = const CsvToListConverter(
         eol: '\r\n',
         shouldParseNumbers: false,
@@ -7469,18 +7671,5419 @@ void main() {
       expect(header.contains('ration_card_no'), isFalse);
       expect(header, contains('ration_card_type'));
       final typeCol = header.indexOf('ration_card_type');
-      expect(
-        [
-          for (int i = 1; i < rows.length; i++)
-            BackupExportService.decodeCsvCell(rows[i][typeCol].toString()),
-        ],
-        allCardTypes,
-      );
+      expect([
+        for (int i = 1; i < rows.length; i++)
+          BackupExportService.decodeCsvCell(rows[i][typeCol].toString()),
+      ], allCardTypes);
       for (final row in rows) {
         for (final cell in row) {
           expect(cell.toString().contains('SHOULD_NOT_EXPORT'), isFalse);
         }
       }
+    },
+  );
+
+  testWidgets(
+    'HouseDetailsPage autosaves expected_member_count, defers invalid 0 cleanly, and updates completion badge from server metadata',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        HouseDetailsPage.testSaveHandler = null;
+        HouseDetailsPage.testVersionedSaveHandler = null;
+        HouseDetailsPage.testFetchCompletionStatusHandler = null;
+      });
+
+      final writes = <Map<String, dynamic>>[];
+      HouseDetailsPage.testFetchCompletionStatusHandler = (id) async => {
+        'household_status': 'draft',
+        'completeness': {
+          'expected_member_count': null,
+          'actual_member_count': 1,
+          'head_member_count': 1,
+          'has_head_member': true,
+          'head_member_valid': true,
+          'head_name_matches': true,
+          'all_members_entered': false,
+          'members_valid': true,
+          'incomplete_member_count': 0,
+          'household_complete': true,
+          'is_complete': false,
+        },
+      };
+      HouseDetailsPage.testVersionedSaveHandler =
+          (
+            payload, {
+            required bool isEdit,
+            String? recordId,
+            int? expectedRowVersion,
+          }) async {
+            writes.add(Map<String, dynamic>.from(payload));
+            return {
+              'id': 'hd-count-1',
+              'row_version': 2,
+              'household_status': 'pending',
+              'completeness': {
+                'expected_member_count': 3,
+                'actual_member_count': 3,
+                'head_member_count': 1,
+                'has_head_member': true,
+                'head_member_valid': true,
+                'head_name_matches': true,
+                'all_members_entered': true,
+                'members_valid': true,
+                'incomplete_member_count': 0,
+                'household_complete': true,
+                'is_complete': true,
+              },
+            };
+          };
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: HouseDetailsPage(
+            houseId: 'house-count-1',
+            houseNumber: '55',
+            existingData: {
+              'id': 'hd-count-1',
+              'head_name': 'Hameed',
+              'house_name': 'Noor Villa',
+              'phone_number': '9876543210',
+              'row_version': 1,
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Incomplete — missing information'), findsOneWidget);
+
+      final countField = find.widgetWithText(
+        TextFormField,
+        'Total members including household head (min 1)',
+      );
+      await tester.enterText(countField, '0');
+      await tester.pump(const Duration(milliseconds: 750));
+      await tester.pumpAndSettle();
+
+      expect(writes, isEmpty);
+      expect(find.text('Waiting for valid value'), findsOneWidget);
+
+      await tester.enterText(countField, '3');
+      await tester.pump(const Duration(milliseconds: 750));
+      await tester.pumpAndSettle();
+
+      expect(writes, [
+        {'expected_member_count': 3},
+      ]);
+      expect(find.text('Saved'), findsOneWidget);
+      expect(find.text('Pending review'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'StaffHouseholdDetailsEditPage edits expected_member_count across draft, pending, and approved households',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      Map<String, dynamic>? savedUpdates;
+      int? savedVersion;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StaffHouseholdDetailsEditPage(
+            houseId: 'house-staff-count',
+            household: const {
+              'id': 'house-staff-count',
+              'mahall_house_number': '77',
+              'status': 'draft',
+            },
+            details: const {
+              'id': 'hd-77',
+              'house_id': 'house-staff-count',
+              'head_name': 'Kareem',
+              'house_name': 'Darul Khair',
+              'phone_number': '9876543210',
+              'row_version': 3,
+              'expected_member_count': null,
+            },
+            onSave:
+                ({
+                  required int expectedRowVersion,
+                  required Map<String, dynamic> updates,
+                }) async {
+                  savedVersion = expectedRowVersion;
+                  savedUpdates = updates;
+                  return {'ok': true};
+                },
+            onReload: () async => <String, dynamic>{},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final draftCountField = find.widgetWithText(
+        TextFormField,
+        'Total members including household head (min 1)',
+      );
+      await tester.enterText(draftCountField, '5');
+      await tester.ensureVisible(find.text('Save'));
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+
+      expect(savedVersion, 3);
+      expect(savedUpdates, {'expected_member_count': 5});
+
+      // Pending household with non-null count allows editing expected_member_count only
+      savedUpdates = null;
+      savedVersion = null;
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('staff-edit-pending'),
+          home: StaffHouseholdDetailsEditPage(
+            houseId: 'house-staff-pending',
+            household: const {
+              'id': 'house-staff-pending',
+              'mahall_house_number': '78',
+              'status': 'pending',
+            },
+            details: const {
+              'id': 'hd-78',
+              'house_id': 'house-staff-pending',
+              'head_name': 'Rashid',
+              'house_name': 'Baitul Salam',
+              'phone_number': '9876543211',
+              'row_version': 4,
+              'expected_member_count': 4,
+            },
+            onSave:
+                ({
+                  required int expectedRowVersion,
+                  required Map<String, dynamic> updates,
+                }) async {
+                  savedVersion = expectedRowVersion;
+                  savedUpdates = updates;
+                  return {'ok': true};
+                },
+            onReload: () async => <String, dynamic>{},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final pendingFinder = find.widgetWithText(
+        TextFormField,
+        'Total members including household head (min 1)',
+      );
+      final pendingWidget = tester.widget<TextFormField>(pendingFinder);
+      expect(pendingWidget.enabled, isTrue);
+      expect(
+        tester
+            .widget<TextField>(
+              find.descendant(
+                of: pendingFinder,
+                matching: find.byType(TextField),
+              ),
+            )
+            .readOnly,
+        isFalse,
+      );
+
+      // Clearing an existing non-null count on Pending fails validation without calling onSave
+      await tester.enterText(
+        find.widgetWithText(
+          TextFormField,
+          'Total members including household head (min 1)',
+        ),
+        '',
+      );
+      await tester.ensureVisible(find.text('Save'));
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Expected Number of Members is required'),
+        findsOneWidget,
+      );
+      expect(savedUpdates, isNull);
+
+      // Updating only expected_member_count on Pending succeeds
+      await tester.enterText(
+        find.widgetWithText(
+          TextFormField,
+          'Total members including household head (min 1)',
+        ),
+        '6',
+      );
+      await tester.ensureVisible(find.text('Save'));
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(savedVersion, 4);
+      expect(savedUpdates, {'expected_member_count': 6});
+
+      // Legacy pending household with null expected_member_count is also editable directly
+      // and leaves unrelated edits working even if count remains unset
+      savedUpdates = null;
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('staff-edit-legacy-pending-null'),
+          home: StaffHouseholdDetailsEditPage(
+            houseId: 'house-staff-legacy-null',
+            household: const {
+              'id': 'house-staff-legacy-null',
+              'mahall_house_number': '79',
+              'status': 'pending',
+            },
+            details: const {
+              'id': 'hd-79',
+              'house_id': 'house-staff-legacy-null',
+              'head_name': 'Rashid',
+              'house_name': 'Baitul Salam',
+              'phone_number': '9876543211',
+              'row_version': 4,
+              'expected_member_count': null,
+            },
+            onSave:
+                ({
+                  required int expectedRowVersion,
+                  required Map<String, dynamic> updates,
+                }) async {
+                  savedUpdates = updates;
+                  return {'ok': true};
+                },
+            onReload: () async => <String, dynamic>{},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final legacyNullField = tester.widget<TextFormField>(
+        find.widgetWithText(
+          TextFormField,
+          'Total members including household head (min 1)',
+        ),
+      );
+      expect(legacyNullField.enabled, isTrue);
+      expect(
+        find.text(
+          'Legacy pending household without expected count. Enter a count (min 1) here or use Reconcile Expected Count on the household detail screen.',
+        ),
+        findsOneWidget,
+      );
+
+      await tester.enterText(
+        find.widgetWithText(
+          TextFormField,
+          'Total members including household head (min 1)',
+        ),
+        '3',
+      );
+      await tester.ensureVisible(find.text('Save'));
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(savedUpdates, {'expected_member_count': 3});
+    },
+  );
+
+  testWidgets(
+    'HomePage and MembersListPage require valid member fields before showing All household members entered',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        HomePage.testFetchStatusHandler = null;
+        HomePage.testFetchHouseDetailsHandler = null;
+        HomePage.testFetchMemberCountHandler = null;
+        HomePage.testFetchCompletionStatusHandler = null;
+        MembersListPage.testFetchMembersHandler = null;
+        MembersListPage.testFetchStatusHandler = null;
+        MembersListPage.testFetchHouseDetailsHandler = null;
+        MembersListPage.testFetchCompletionHandler = null;
+        MembersListPage.testDeleteMemberHandler = null;
+      });
+
+      HomePage.testFetchStatusHandler = (id) async => 'draft';
+      HomePage.testFetchHouseDetailsHandler = (id) async => {
+        'head_name': 'Sulaiman',
+        'house_name': 'Baitul Noor',
+        'phone_number': '9876543210',
+        'expected_member_count': 2,
+      };
+      HomePage.testFetchMemberCountHandler = (id) async => 2;
+      HomePage.testFetchCompletionStatusHandler = (id) async => {
+        'household_status': 'draft',
+        'completeness': {
+          'expected_member_count': 2,
+          'actual_member_count': 2,
+          'head_member_count': 1,
+          'has_head_member': true,
+          'head_member_valid': true,
+          'head_name_matches': true,
+          'all_members_entered': true,
+          'members_valid': false,
+          'incomplete_member_count': 1,
+          'household_complete': true,
+          'is_complete': false,
+        },
+      };
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: HomePage(houseId: 'house-field-invalid', houseNumber: '88'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.textContaining('All household members entered'),
+        findsNothing,
+      );
+      expect(
+        find.textContaining('1 family member missing Full Name or Gender'),
+        findsOneWidget,
+      );
+
+      MembersListPage.testFetchMembersHandler = (id) async => [
+        {
+          'id': 'm1',
+          'full_name': 'Sulaiman',
+          'relation': 'Head',
+          'gender': 'Male',
+        },
+        {'id': 'm2', 'full_name': '', 'gender': null},
+      ];
+      MembersListPage.testFetchStatusHandler = (id) async => 'draft';
+      MembersListPage.testFetchHouseDetailsHandler = (id) async => {
+        'head_name': 'Sulaiman',
+        'house_name': 'Baitul Noor',
+        'phone_number': '9876543210',
+        'expected_member_count': 2,
+      };
+      MembersListPage.testFetchCompletionHandler = (id) async => {
+        'household_status': 'draft',
+        'completeness': {
+          'expected_member_count': 2,
+          'actual_member_count': 2,
+          'head_member_count': 1,
+          'has_head_member': true,
+          'head_member_valid': true,
+          'head_name_matches': true,
+          'all_members_entered': true,
+          'members_valid': false,
+          'incomplete_member_count': 1,
+          'household_complete': true,
+          'is_complete': false,
+        },
+      };
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: MembersListPage(houseId: 'house-field-invalid'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.textContaining('All household members entered'),
+        findsNothing,
+      );
+      expect(find.text('Incomplete — missing information'), findsOneWidget);
+      expect(find.textContaining('1 incomplete member'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Staff household detail supports one-time legacy expected_member_count reconciliation and displays clear autosave copy on RegisterPage',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() => StaffHouseholdManagementPage.testApiHandler = null);
+
+      int? reconciledValue;
+      int? detailsCount;
+
+      StaffHouseholdManagementPage.testApiHandler = (action, values) async {
+        if (action == 'reconcile_expected_member_count') {
+          reconciledValue = values['expected_member_count'] as int?;
+          detailsCount = reconciledValue;
+          return {'ok': true};
+        }
+        return {
+          'household': {
+            'id': 'house-legacy-pending',
+            'mahall_house_number': 'M-909',
+            'status': 'pending',
+            'is_approved': false,
+          },
+          'details': {
+            'id': 'hd-909',
+            'head_name': 'Legacy Head',
+            'house_name': 'Legacy House',
+            'phone_number': '9876543210',
+            'expected_member_count': detailsCount,
+            'row_version': 2,
+          },
+          'members': [
+            {
+              'id': 'm1',
+              'full_name': 'Legacy Head',
+              'relation': 'Head',
+              'gender': 'Male',
+            },
+            {'id': 'm2', 'full_name': 'Legacy Member', 'gender': 'Female'},
+          ],
+          'completeness': {
+            'expected_member_count': detailsCount,
+            'actual_member_count': 2,
+            'head_member_count': 1,
+            'has_head_member': true,
+            'head_member_valid': true,
+            'head_name_matches': true,
+            'all_members_entered': detailsCount == 2,
+            'members_valid': true,
+            'incomplete_member_count': 0,
+            'household_complete': true,
+            'is_complete': detailsCount == 2,
+          },
+        };
+      };
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StaffHouseholdManagementPage.buildStaffHouseholdDetailPage(
+            household: const {
+              'id': 'house-legacy-pending',
+              'mahall_house_number': 'M-909',
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Reconcile Expected Count'), findsOneWidget);
+      await tester.tap(find.text('Reconcile Expected Count'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Reconcile Expected Member Count'), findsOneWidget);
+      await tester.tap(find.text('Save One-Time Count'));
+      await tester.pumpAndSettle();
+
+      expect(reconciledValue, 2);
+      expect(find.text('Reconcile Expected Count'), findsNothing);
+      expect(
+        find.text('Pending review — All household members entered.'),
+        findsOneWidget,
+      );
+
+      await tester.pumpWidget(const MaterialApp(home: RegisterPage()));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Register & Claim House'), findsOneWidget);
+      expect(
+        find.textContaining(
+          'save automatically and move to Pending review automatically',
+        ),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'Home Page rejects contradictory, failed, null, and invalid completeness responses, hides stale success during refresh, and recovers via Retry and AppBar Refresh',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        HomePage.testFetchStatusHandler = null;
+        HomePage.testFetchHouseDetailsHandler = null;
+        HomePage.testFetchMemberCountHandler = null;
+        HomePage.testFetchCompletionStatusHandler = null;
+      });
+
+      var completionCalls = 0;
+      var houseStatus = 'draft';
+      Future<Map<String, dynamic>?> Function(String) modeHandler = (id) async {
+        throw Exception('RPC network failure');
+      };
+
+      HomePage.testFetchStatusHandler = (id) async => houseStatus;
+      HomePage.testFetchHouseDetailsHandler = (id) async => {
+        'head_name': 'Sulaiman',
+        'house_name': 'Baitul Noor',
+        'phone_number': '9876543210',
+        'expected_member_count': 2,
+      };
+      HomePage.testFetchMemberCountHandler = (id) async => 2;
+      HomePage.testFetchCompletionStatusHandler = (id) async {
+        completionCalls++;
+        return modeHandler(id);
+      };
+
+      // 1. Thrown exception -> error/unknown state, never "All household members entered"
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: HomePage(houseId: 'house-fail-1', houseNumber: '12'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(completionCalls, 1);
+      expect(find.text('Verification unavailable'), findsOneWidget);
+      expect(
+        find.text('Could not verify household completion'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('All household members entered'),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('home_completeness_retry_button')),
+        findsOneWidget,
+      );
+
+      // 2. Retry returns null -> remains unknown/error state
+      modeHandler = (id) async => null;
+      await tester.tap(
+        find.byKey(const ValueKey('home_completeness_retry_button')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(completionCalls, 2);
+      expect(
+        find.text('Could not verify household completion'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('All household members entered'),
+        findsNothing,
+      );
+
+      // 3. Retry returns contradictory response (expected 2, actual 1, all_members_entered true) -> invalid
+      modeHandler = (id) async => {
+        'household_status': 'draft',
+        'completeness': {
+          'expected_member_count': 2,
+          'actual_member_count': 1,
+          'all_members_entered': true,
+          'members_valid': true,
+          'incomplete_member_count': 0,
+        },
+      };
+      await tester.tap(
+        find.byKey(const ValueKey('home_completeness_retry_button')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(completionCalls, 3);
+      expect(find.text('Verification unavailable'), findsOneWidget);
+      expect(
+        find.text('Could not verify household completion'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('All household members entered'),
+        findsNothing,
+      );
+
+      // 4. Retry returns contradictory members_valid=true with incomplete_member_count=1 -> invalid
+      modeHandler = (id) async => {
+        'household_status': 'draft',
+        'completeness': {
+          'expected_member_count': 2,
+          'actual_member_count': 2,
+          'all_members_entered': true,
+          'members_valid': true,
+          'incomplete_member_count': 1,
+        },
+      };
+      await tester.tap(
+        find.byKey(const ValueKey('home_completeness_retry_button')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(completionCalls, 4);
+      expect(
+        find.text('Could not verify household completion'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('All household members entered'),
+        findsNothing,
+      );
+
+      // 5. Retry returns valid response with invalid member fields -> distinct field guidance
+      modeHandler = (id) async => {
+        'household_status': 'draft',
+        'completeness': {
+          'expected_member_count': 2,
+          'actual_member_count': 2,
+          'head_member_count': 1,
+          'has_head_member': true,
+          'head_member_valid': true,
+          'head_name_matches': true,
+          'all_members_entered': true,
+          'members_valid': false,
+          'incomplete_member_count': 1,
+          'household_complete': true,
+          'is_complete': false,
+        },
+      };
+      await tester.tap(
+        find.byKey(const ValueKey('home_completeness_retry_button')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(completionCalls, 5);
+      expect(find.text('Incomplete — missing information'), findsOneWidget);
+      expect(
+        find.textContaining('1 family member missing Full Name or Gender'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('All household members entered'),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('home_completeness_retry_button')),
+        findsNothing,
+      );
+
+      // 6. Correct complete response via AppBar Refresh displays "All household members entered"
+      modeHandler = (id) async => {
+        'household_status': 'draft',
+        'completeness': {
+          'expected_member_count': 2,
+          'actual_member_count': 2,
+          'head_member_count': 1,
+          'has_head_member': true,
+          'head_member_valid': true,
+          'head_name_matches': true,
+          'all_members_entered': true,
+          'members_valid': true,
+          'incomplete_member_count': 0,
+          'household_complete': true,
+          'is_complete': true,
+        },
+      };
+      await tester.tap(find.byTooltip('Refresh'));
+      await tester.pumpAndSettle();
+
+      expect(completionCalls, 6);
+      expect(
+        find.textContaining('All household members entered'),
+        findsWidgets,
+      );
+
+      // 7. Pending refresh after previous success hides stale success message while waiting,
+      //    and subsequent failure does not restore stale success
+      final pendingRefresh = Completer<Map<String, dynamic>?>();
+      modeHandler = (id) => pendingRefresh.future;
+
+      await tester.tap(find.byTooltip('Refresh'));
+      await tester.pump();
+      expect(
+        find.textContaining('All household members entered'),
+        findsNothing,
+      );
+
+      await tester.pump();
+      expect(completionCalls, 7);
+      expect(find.text('Checking status'), findsOneWidget);
+      expect(find.text('Checking household completion'), findsOneWidget);
+      expect(
+        find.textContaining('All household members entered'),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('home_completeness_retry_button')),
+        findsNothing,
+      );
+
+      pendingRefresh.completeError(Exception('Transient outage'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Verification unavailable'), findsOneWidget);
+      expect(
+        find.text('Could not verify household completion'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('All household members entered'),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('home_completeness_retry_button')),
+        findsOneWidget,
+      );
+
+      // 8. Pending status with failed completeness shows unverified notice + Retry, not complete
+      houseStatus = 'pending';
+      modeHandler = (id) async {
+        throw Exception('Pending RPC outage');
+      };
+      await tester.tap(
+        find.byKey(const ValueKey('home_completeness_retry_button')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(completionCalls, 8);
+      expect(find.text('Pending review'), findsOneWidget);
+      expect(find.text('Completion check unavailable'), findsOneWidget);
+      expect(
+        find.textContaining('All household members entered'),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('home_completeness_retry_button')),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'Home Page rejects missing expected_member_count key, accepts explicit NULL legacy count, and shows unavailable state when status is unknown',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        HomePage.testFetchStatusHandler = null;
+        HomePage.testFetchHouseDetailsHandler = null;
+        HomePage.testFetchMemberCountHandler = null;
+        HomePage.testFetchCompletionStatusHandler = null;
+      });
+
+      String? fallbackStatus = 'draft';
+      late Map<String, dynamic> completenessPayload;
+
+      HomePage.testFetchStatusHandler = (id) async => fallbackStatus;
+      HomePage.testFetchHouseDetailsHandler = (id) async => {
+        'head_name': 'Sulaiman',
+        'house_name': 'Baitul Noor',
+        'phone_number': '9876543210',
+      };
+      HomePage.testFetchMemberCountHandler = (id) async => 1;
+      HomePage.testFetchCompletionStatusHandler = (id) async =>
+          completenessPayload;
+
+      // 1. Missing expected_member_count key with all_members_entered=false -> malformed
+      completenessPayload = {
+        'household_status': 'draft',
+        'completeness': {
+          'actual_member_count': 0,
+          'all_members_entered': false,
+          'members_valid': false,
+          'incomplete_member_count': 0,
+        },
+      };
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: HomePage(houseId: 'house-key-check', houseNumber: '15'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Verification unavailable'), findsOneWidget);
+      expect(
+        find.text('Could not verify household completion'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('All household members entered'),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('home_completeness_retry_button')),
+        findsOneWidget,
+      );
+
+      // 2. Missing expected_member_count key with all_members_entered=true -> also rejected
+      completenessPayload = {
+        'household_status': 'draft',
+        'completeness': {
+          'actual_member_count': 1,
+          'all_members_entered': true,
+          'members_valid': true,
+          'incomplete_member_count': 0,
+        },
+      };
+      await tester.tap(
+        find.byKey(const ValueKey('home_completeness_retry_button')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Verification unavailable'), findsOneWidget);
+      expect(
+        find.text('Could not verify household completion'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('All household members entered'),
+        findsNothing,
+      );
+
+      // 3. Explicit expected_member_count: null -> accepted as valid legacy household
+      completenessPayload = {
+        'household_status': 'draft',
+        'completeness': {
+          'expected_member_count': null,
+          'actual_member_count': 1,
+          'head_member_count': 1,
+          'has_head_member': true,
+          'head_member_valid': true,
+          'head_name_matches': true,
+          'all_members_entered': false,
+          'members_valid': true,
+          'incomplete_member_count': 0,
+          'household_complete': true,
+          'is_complete': false,
+        },
+      };
+      await tester.tap(
+        find.byKey(const ValueKey('home_completeness_retry_button')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Incomplete'), findsOneWidget);
+      expect(find.text('Incomplete — missing information'), findsOneWidget);
+      expect(
+        find.textContaining(
+          'Set your Expected Number of Members in House Details',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Verification unavailable'), findsNothing);
+      expect(
+        find.textContaining('All household members entered'),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('home_completeness_retry_button')),
+        findsNothing,
+      );
+
+      // 4. Unknown status from both sources -> unavailable state, never silently 'draft'
+      fallbackStatus = 'unexpected_status';
+      completenessPayload = {
+        'household_status': '',
+        'completeness': {
+          'actual_member_count': 1,
+          'all_members_entered': false,
+          'members_valid': true,
+          'incomplete_member_count': 0,
+        },
+      };
+      await tester.tap(find.byTooltip('Refresh'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Incomplete'), findsNothing);
+      expect(find.text('Incomplete — missing information'), findsNothing);
+      expect(find.text('Verification unavailable'), findsOneWidget);
+      expect(
+        find.text('Could not verify household completion'),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('home_completeness_retry_button')),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'Home Page synchronizes refresh generations, honors authoritative completeness status, and hides stale success/status while loading',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        HomePage.testFetchStatusHandler = null;
+        HomePage.testFetchHouseDetailsHandler = null;
+        HomePage.testFetchMemberCountHandler = null;
+        HomePage.testFetchCompletionStatusHandler = null;
+      });
+
+      late Future<String?> Function(String) statusHandler;
+      late Future<Map<String, dynamic>?> Function(String) completionHandler;
+
+      HomePage.testFetchStatusHandler = (id) => statusHandler(id);
+      HomePage.testFetchHouseDetailsHandler = (id) async => {
+        'head_name': 'Sulaiman',
+        'house_name': 'Baitul Noor',
+        'phone_number': '9876543210',
+        'expected_member_count': 2,
+      };
+      HomePage.testFetchMemberCountHandler = (id) async => 2;
+      HomePage.testFetchCompletionStatusHandler = (id) => completionHandler(id);
+
+      // 1. Overlapping generations: Gen 1 in flight -> Gen 2 finishes -> Gen 1 resolves late
+      final gen1Status = Completer<String?>();
+      final gen1Comp = Completer<Map<String, dynamic>?>();
+      statusHandler = (id) => gen1Status.future;
+      completionHandler = (id) => gen1Comp.future;
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: HomePage(houseId: 'house-gen-sync', houseNumber: '22'),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('Checking household completion'), findsOneWidget);
+
+      final gen2Status = Completer<String?>();
+      final gen2Comp = Completer<Map<String, dynamic>?>();
+      statusHandler = (id) => gen2Status.future;
+      completionHandler = (id) => gen2Comp.future;
+
+      await tester.tap(find.byTooltip('Refresh'));
+      await tester.pump();
+
+      gen2Status.complete('draft');
+      gen2Comp.complete({
+        'household_status': 'draft',
+        'completeness': {
+          'expected_member_count': 2,
+          'actual_member_count': 1,
+          'head_member_count': 1,
+          'has_head_member': true,
+          'head_member_valid': true,
+          'head_name_matches': true,
+          'all_members_entered': false,
+          'members_valid': true,
+          'incomplete_member_count': 0,
+          'household_complete': true,
+          'is_complete': false,
+        },
+      });
+      await tester.pumpAndSettle();
+
+      expect(find.text('Incomplete — missing information'), findsOneWidget);
+      expect(
+        find.textContaining('1 of 2 expected household members entered'),
+        findsOneWidget,
+      );
+
+      // Older Gen 1 arrives late with 'approved' and 'all_members_entered: true' -> ignored
+      gen1Status.complete('approved');
+      gen1Comp.complete({
+        'household_status': 'approved',
+        'completeness': {
+          'expected_member_count': 2,
+          'actual_member_count': 2,
+          'head_member_count': 1,
+          'has_head_member': true,
+          'head_member_valid': true,
+          'head_name_matches': true,
+          'all_members_entered': true,
+          'members_valid': true,
+          'incomplete_member_count': 0,
+          'household_complete': true,
+          'is_complete': true,
+        },
+      });
+      await tester.pumpAndSettle();
+
+      expect(find.text('Approved'), findsNothing);
+      expect(
+        find.textContaining('All household members entered'),
+        findsNothing,
+      );
+      expect(find.text('Incomplete — missing information'), findsOneWidget);
+      expect(
+        find.textContaining('1 of 2 expected household members entered'),
+        findsOneWidget,
+      );
+
+      // 2. Previous 'pending' + 'All household members entered' hidden while Gen 3 is loading,
+      //    and authoritative Gen 3 RPC status cannot be overwritten by later fallback _fetchStatus
+      statusHandler = (id) async => 'pending';
+      completionHandler = (id) async => {
+        'household_status': 'pending',
+        'completeness': {
+          'expected_member_count': 2,
+          'actual_member_count': 2,
+          'head_member_count': 1,
+          'has_head_member': true,
+          'head_member_valid': true,
+          'head_name_matches': true,
+          'all_members_entered': true,
+          'members_valid': true,
+          'incomplete_member_count': 0,
+          'household_complete': true,
+          'is_complete': true,
+        },
+      };
+      await tester.tap(find.byTooltip('Refresh'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Pending review'), findsOneWidget);
+      expect(
+        find.textContaining('All household members entered'),
+        findsOneWidget,
+      );
+
+      final gen3Status = Completer<String?>();
+      final gen3Comp = Completer<Map<String, dynamic>?>();
+      statusHandler = (id) => gen3Status.future;
+      completionHandler = (id) => gen3Comp.future;
+
+      await tester.tap(find.byTooltip('Refresh'));
+      await tester.pump();
+      await tester
+          .pump(); // house details settled; status & completeness still waiting
+
+      expect(find.text('Pending review'), findsNothing);
+      expect(
+        find.textContaining('All household members entered'),
+        findsNothing,
+      );
+      expect(find.text('Checking status'), findsOneWidget);
+      expect(find.text('Checking household completion'), findsOneWidget);
+
+      // Completeness RPC finishes first with authoritative 'pending' (or 'approved')
+      gen3Comp.complete({
+        'household_status': 'approved',
+        'completeness': {
+          'expected_member_count': 2,
+          'actual_member_count': 2,
+          'head_member_count': 1,
+          'has_head_member': true,
+          'head_member_valid': true,
+          'head_name_matches': true,
+          'all_members_entered': true,
+          'members_valid': true,
+          'incomplete_member_count': 0,
+          'household_complete': true,
+          'is_complete': true,
+        },
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('Approved'), findsWidgets);
+
+      // Later fallback _fetchStatus returns stale 'draft' -> must NOT overwrite 'approved'
+      gen3Status.complete('draft');
+      await tester.pumpAndSettle();
+      expect(find.text('Approved'), findsWidgets);
+      expect(find.text('Incomplete — missing information'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Home Page does not throw when disposed while refresh requests remain pending',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        HomePage.testFetchStatusHandler = null;
+        HomePage.testFetchHouseDetailsHandler = null;
+        HomePage.testFetchMemberCountHandler = null;
+        HomePage.testFetchCompletionStatusHandler = null;
+      });
+
+      final statusCompleter1 = Completer<String?>();
+      final detailsCompleter1 = Completer<Map<String, dynamic>?>();
+      final countCompleter1 = Completer<int>();
+      final compCompleter1 = Completer<Map<String, dynamic>?>();
+
+      HomePage.testFetchStatusHandler = (id) => statusCompleter1.future;
+      HomePage.testFetchHouseDetailsHandler = (id) => detailsCompleter1.future;
+      HomePage.testFetchMemberCountHandler = (id) => countCompleter1.future;
+      HomePage.testFetchCompletionStatusHandler = (id) => compCompleter1.future;
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: HomePage(houseId: 'house-dispose-1', houseNumber: '31'),
+        ),
+      );
+      await tester.pump();
+
+      // Dispose HomePage before any request completes
+      await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+      await tester.pump();
+
+      statusCompleter1.complete('draft');
+      detailsCompleter1.complete({
+        'head_name': 'Late Head',
+        'house_name': 'Late House',
+        'phone_number': '9876543210',
+      });
+      countCompleter1.complete(2);
+      compCompleter1.complete({
+        'household_status': 'draft',
+        'completeness': {
+          'expected_member_count': 2,
+          'actual_member_count': 2,
+          'head_member_count': 1,
+          'has_head_member': true,
+          'head_member_valid': true,
+          'head_name_matches': true,
+          'all_members_entered': true,
+          'members_valid': true,
+          'incomplete_member_count': 0,
+          'household_complete': true,
+          'is_complete': true,
+        },
+      });
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      // Verify late errors after disposal also do not trigger setState or SnackBar calls
+      final statusCompleter2 = Completer<String?>();
+      final detailsCompleter2 = Completer<Map<String, dynamic>?>();
+      final countCompleter2 = Completer<int>();
+      final compCompleter2 = Completer<Map<String, dynamic>?>();
+
+      HomePage.testFetchStatusHandler = (id) => statusCompleter2.future;
+      HomePage.testFetchHouseDetailsHandler = (id) => detailsCompleter2.future;
+      HomePage.testFetchMemberCountHandler = (id) => countCompleter2.future;
+      HomePage.testFetchCompletionStatusHandler = (id) => compCompleter2.future;
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: HomePage(houseId: 'house-dispose-2', houseNumber: '32'),
+        ),
+      );
+      await tester.pump();
+      await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+      await tester.pump();
+
+      statusCompleter2.completeError(Exception('late status error'));
+      detailsCompleter2.complete(null);
+      countCompleter2.completeError(Exception('late count error'));
+      compCompleter2.completeError(Exception('late completion error'));
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Unified Head Model: MemberFormPage supports Add Household Head prefill, zero insert on open, locked existing Head, and duplicate Head guard',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final calls = <Map<String, dynamic>>[];
+      MemberFormPage.testVersionedSaveHandler =
+          (payload, {required isEdit, recordId, expectedRowVersion}) async {
+            calls.add({
+              'isEdit': isEdit,
+              'recordId': recordId,
+              'payload': Map<String, dynamic>.from(payload),
+            });
+            return {'id': recordId ?? 'm-head-new', 'row_version': 1};
+          };
+      MemberFormPage.testFetchHouseCompletionHandler = (_) async => {
+        'household_status': 'draft',
+      };
+      addTearDown(() {
+        MemberFormPage.testVersionedSaveHandler = null;
+        MemberFormPage.testFetchHouseCompletionHandler = null;
+      });
+
+      // 1. Add Household Head prefill + zero write on open
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: MemberFormPage(
+            houseId: 'house-head-1',
+            initialHouseStatus: 'draft',
+            isAddingHead: true,
+            initialHeadName: 'Sulaiman',
+            initialHouseHasHead: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Add Household Head'), findsOneWidget);
+      expect(calls, isEmpty);
+      expect(find.text('Sulaiman'), findsWidgets);
+      expect(find.text('Head'), findsOneWidget);
+      expect(find.byType(ChoiceChip), findsNothing);
+      expect(
+        find.byKey(const ValueKey('select_head_relation_chip')),
+        findsNothing,
+      );
+      expect(
+        find.text(
+          'Enter Head for the household head. For other members, enter their actual relationship to the household head.',
+        ),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byType(DropdownButtonFormField<String>).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Male').last);
+      await tester.pumpAndSettle();
+
+      expect(calls, hasLength(1));
+      expect(calls.first['payload']['full_name'], 'Sulaiman');
+      expect(calls.first['payload']['relation'], 'Head');
+      expect(calls.first['payload']['gender'], 'Male');
+
+      // 2. Existing Head is locked cleanly and cannot be demoted
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('existing-head-form'),
+          home: MemberFormPage(
+            houseId: 'house-head-1',
+            initialHouseStatus: 'draft',
+            existingMember: {
+              'id': 'm-head-1',
+              'full_name': 'Sulaiman',
+              'relation': '  head ',
+              'gender': 'Male',
+              'row_version': 2,
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Edit Household Head'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('member_head_locked_card')),
+        findsOneWidget,
+      );
+      expect(find.text('Relation to Head: Head (Locked)'), findsOneWidget);
+
+      // 3. Household already having Head has no Household Head chip, blocks duplicate Head, and accepts custom relations
+      calls.clear();
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('duplicate-head-guard-form'),
+          home: MemberFormPage(
+            houseId: 'house-head-2',
+            initialHouseStatus: 'draft',
+            initialHouseHasHead: true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(ChoiceChip), findsNothing);
+      expect(
+        find.text(
+          'Select Household Head above or enter Wife, Son, Daughter, Mother, etc.',
+        ),
+        findsNothing,
+      );
+
+      await tester.enterText(
+        find.widgetWithText(
+          TextFormField,
+          'Head, Wife, Son, Daughter, Brother, Nephew, Uncle...',
+        ),
+        '  head  ',
+      );
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('duplicate_head_error_banner')),
+        findsOneWidget,
+      );
+      expect(calls, isEmpty);
+
+      await tester.enterText(
+        find.widgetWithText(
+          TextFormField,
+          'Head, Wife, Son, Daughter, Brother, Nephew, Uncle...',
+        ),
+        'Grandmother',
+      );
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('duplicate_head_error_banner')),
+        findsNothing,
+      );
+      expect(calls, hasLength(1));
+      expect(calls.first['payload']['relation'], 'Grandmother');
+    },
+  );
+
+  testWidgets(
+    'Unified Head Model: Progress card handles 1-person complete, 3/4 pinning + Head delete block, missing Head at 2/2, Over-by, and NULL count',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        MembersListPage.testFetchMembersHandler = null;
+        MembersListPage.testFetchStatusHandler = null;
+        MembersListPage.testFetchHouseDetailsHandler = null;
+        MembersListPage.testFetchCompletionHandler = null;
+        MembersListPage.testDeleteMemberHandler = null;
+      });
+
+      // 1. 1-person complete household (Head only, expected = 1)
+      MembersListPage.testFetchMembersHandler = (id) async => [
+        {
+          'id': 'm1',
+          'full_name': 'Sulaiman',
+          'relation': 'Head',
+          'gender': 'Male',
+          'row_version': 1,
+        },
+      ];
+      MembersListPage.testFetchStatusHandler = (id) async => 'pending';
+      MembersListPage.testFetchHouseDetailsHandler = (id) async => {
+        'head_name': 'Sulaiman',
+        'house_name': 'Baitul Noor',
+        'phone_number': '9876543210',
+        'expected_member_count': 1,
+      };
+      MembersListPage.testFetchCompletionHandler = (id) async => {
+        'household_status': 'pending',
+        'completeness': {
+          'expected_member_count': 1,
+          'actual_member_count': 1,
+          'head_member_count': 1,
+          'has_head_member': true,
+          'head_member_valid': true,
+          'head_name_matches': true,
+          'all_members_entered': true,
+          'incomplete_member_count': 0,
+          'members_valid': true,
+          'household_complete': true,
+          'is_complete': true,
+        },
+      };
+
+      await tester.pumpWidget(
+        const MaterialApp(home: MembersListPage(houseId: 'h-single')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('100%'), findsOneWidget);
+      expect(find.text('1 / 1'), findsOneWidget);
+      expect(find.text('Head: Registered'), findsOneWidget);
+      expect(
+        find.text('All 1 of 1 member complete (Household Head registered).'),
+        findsOneWidget,
+      );
+
+      // 2. Unsorted 3/4 roster: pins Head first, blocks Head delete, shows 75% and Remaining 1
+      var deleteCalls = 0;
+      MembersListPage.testDeleteMemberHandler = (_, __, ___) async {
+        deleteCalls++;
+        return {'ok': true};
+      };
+      MembersListPage.testFetchMembersHandler = (id) async => [
+        {
+          'id': 'm-dau',
+          'full_name': 'Nadia',
+          'relation': 'Daughter',
+          'gender': 'Female',
+          'row_version': 1,
+        },
+        {
+          'id': 'm-head',
+          'full_name': 'Sulaiman',
+          'relation': 'Head',
+          'gender': 'Male',
+          'row_version': 1,
+        },
+        {
+          'id': 'm-wife',
+          'full_name': 'Fathima',
+          'relation': 'Wife',
+          'gender': 'Female',
+          'row_version': 1,
+        },
+      ];
+      MembersListPage.testFetchStatusHandler = (id) async => 'draft';
+      MembersListPage.testFetchHouseDetailsHandler = (id) async => {
+        'head_name': 'Sulaiman',
+        'house_name': 'Baitul Noor',
+        'phone_number': '9876543210',
+        'expected_member_count': 4,
+      };
+      MembersListPage.testFetchCompletionHandler = (id) async => {
+        'household_status': 'draft',
+        'completeness': {
+          'expected_member_count': 4,
+          'actual_member_count': 3,
+          'head_member_count': 1,
+          'has_head_member': true,
+          'head_member_valid': true,
+          'head_name_matches': true,
+          'all_members_entered': false,
+          'incomplete_member_count': 0,
+          'members_valid': true,
+          'household_complete': true,
+          'is_complete': false,
+        },
+      };
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('pinned-list'),
+          home: MembersListPage(houseId: 'h-3-of-4'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('75%'), findsOneWidget);
+      expect(find.text('3 / 4'), findsOneWidget);
+      expect(find.text('Household Head'), findsOneWidget);
+
+      final headY = tester.getTopLeft(find.text('Sulaiman')).dy;
+      final daughterY = tester.getTopLeft(find.text('Nadia')).dy;
+      expect(headY < daughterY, isTrue);
+
+      final lockedDelete = tester.widget<IconButton>(
+        find.byWidgetPredicate(
+          (w) =>
+              w is IconButton &&
+              w.tooltip == 'Household Head record cannot be deleted',
+        ),
+      );
+      expect(lockedDelete.onPressed, isNull);
+      expect(deleteCalls, 0);
+
+      // 3. Missing Head even when actual == expected (2/2): not complete, Add Household Head shown
+      MembersListPage.testFetchMembersHandler = (id) async => [
+        {
+          'id': 'm-w1',
+          'full_name': 'Wife One',
+          'relation': 'Wife',
+          'gender': 'Female',
+        },
+        {
+          'id': 'm-s1',
+          'full_name': 'Son One',
+          'relation': 'Son',
+          'gender': 'Male',
+        },
+      ];
+      MembersListPage.testFetchHouseDetailsHandler = (id) async => {
+        'head_name': 'Sulaiman',
+        'house_name': 'Baitul Noor',
+        'phone_number': '9876543210',
+        'expected_member_count': 2,
+      };
+      MembersListPage.testFetchCompletionHandler = (id) async => {
+        'household_status': 'draft',
+        'completeness': {
+          'expected_member_count': 2,
+          'actual_member_count': 2,
+          'head_member_count': 0,
+          'has_head_member': false,
+          'head_member_valid': false,
+          'head_name_matches': false,
+          'all_members_entered': true,
+          'incomplete_member_count': 0,
+          'members_valid': true,
+          'household_complete': true,
+          'is_complete': false,
+        },
+      };
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('missing-head-2of2'),
+          home: MembersListPage(houseId: 'h-missing-head'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('All household members entered'), findsNothing);
+      expect(find.text('Head: Missing'), findsOneWidget);
+      expect(find.text('Add Household Head'), findsOneWidget);
+
+      // 4. Standalone progress card for NULL expected count (never 100%) and Over-by count
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: Column(
+              children: [
+                HouseholdPopulationProgressCard(
+                  householdStatus: 'approved',
+                  summary: HouseholdProgressSummary(
+                    isVerified: true,
+                    actualCount: 3,
+                    expectedCount: null,
+                    hasHeadMember: true,
+                    headMemberValid: true,
+                    headNameMatches: true,
+                    allMembersEntered: false,
+                    membersValid: true,
+                    householdComplete: true,
+                    isComplete: false,
+                  ),
+                ),
+                HouseholdPopulationProgressCard(
+                  householdStatus: 'draft',
+                  summary: HouseholdProgressSummary(
+                    isVerified: true,
+                    actualCount: 5,
+                    expectedCount: 4,
+                    hasHeadMember: true,
+                    headMemberValid: true,
+                    headNameMatches: true,
+                    allMembersEntered: false,
+                    membersValid: true,
+                    householdComplete: true,
+                    isComplete: false,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Not set'), findsWidgets);
+      expect(find.text('Over'), findsOneWidget);
+      expect(find.text('100%'), findsNothing);
+      expect(find.text('Over by 1'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Unified Head Model: HomePage syncs authoritative member count, rejects invalid Head completeness payloads, and exposes Add Household Head CTA',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        HomePage.testFetchStatusHandler = null;
+        HomePage.testFetchHouseDetailsHandler = null;
+        HomePage.testFetchMemberCountHandler = null;
+        HomePage.testFetchCompletionStatusHandler = null;
+      });
+
+      // Invalid contradictory head_member_count (> actual) must be rejected
+      HomePage.testFetchStatusHandler = (id) async => 'draft';
+      HomePage.testFetchHouseDetailsHandler = (id) async => {
+        'head_name': 'Sulaiman',
+        'house_name': 'Baitul Noor',
+        'phone_number': '9876543210',
+        'expected_member_count': 3,
+      };
+      HomePage.testFetchMemberCountHandler = (id) async => 1;
+      HomePage.testFetchCompletionStatusHandler = (id) async => {
+        'household_status': 'draft',
+        'completeness': {
+          'expected_member_count': 3,
+          'actual_member_count': 1,
+          'head_member_count': 2, // impossible > actualCount
+          'has_head_member': false,
+          'all_members_entered': false,
+          'incomplete_member_count': 0,
+          'members_valid': true,
+        },
+      };
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: HomePage(houseId: 'h-home-bad', houseNumber: '9'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Could not verify household completion'),
+        findsOneWidget,
+      );
+
+      // Authoritative count 2 overrides stale _memberCount = 1 across hero, info row, CTA badge, & progress card
+      HomePage.testFetchCompletionStatusHandler = (id) async => {
+        'household_status': 'draft',
+        'completeness': {
+          'expected_member_count': 3,
+          'actual_member_count': 2,
+          'head_member_count': 0,
+          'has_head_member': false,
+          'head_member_valid': false,
+          'head_name_matches': false,
+          'all_members_entered': false,
+          'incomplete_member_count': 0,
+          'members_valid': true,
+          'household_complete': true,
+          'is_complete': false,
+        },
+      };
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('home-unified-consistent'),
+          home: HomePage(houseId: 'h-home-good', houseNumber: '10'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('2 members'), findsOneWidget);
+      expect(find.text('2 / 3'), findsOneWidget);
+      expect(find.text('67%'), findsOneWidget);
+      expect(find.text('Head: Missing'), findsOneWidget);
+      expect(find.text('Pending'), findsNothing);
+      expect(find.text('Approved'), findsNothing);
+      expect(find.text('Draft'), findsNothing);
+
+      await tester.tap(find.text('Add Household Head'));
+      await tester.pumpAndSettle();
+      expect(find.text('Add Household Head'), findsOneWidget);
+      expect(find.byType(MemberFormPage), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Unified Head Model: HouseDetailsPage and StaffHouseholdDetailsEditPage enforce 2147483647 max limit and Legacy Approved hint',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      var houseDetailSaves = 0;
+      HouseDetailsPage.testVersionedSaveHandler =
+          (payload, {required isEdit, recordId, expectedRowVersion}) async {
+            houseDetailSaves++;
+            return {'id': 'hd-1', 'row_version': 2};
+          };
+      addTearDown(() => HouseDetailsPage.testVersionedSaveHandler = null);
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: HouseDetailsPage(
+            houseId: 'h-limit',
+            houseNumber: '55',
+            initialHouseStatus: 'draft',
+            existingData: {
+              'id': 'hd-1',
+              'head_name': 'Sulaiman',
+              'house_name': 'Darul Aman',
+              'phone_number': '9876543210',
+              'expected_member_count': 4,
+              'row_version': 1,
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final residentCountField = find.widgetWithText(
+        TextFormField,
+        'Total members including household head (min 1)',
+      );
+      await tester.ensureVisible(residentCountField);
+      await tester.enterText(residentCountField, '2147483648');
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Expected member count cannot exceed 2147483647.'),
+        findsOneWidget,
+      );
+      expect(houseDetailSaves, 0);
+
+      // StaffHouseholdDetailsEditPage rejects 2147483648 & shows Reconcile hint for legacy Approved NULL count
+      var staffSaves = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StaffHouseholdDetailsEditPage(
+            houseId: 'h-staff-limit',
+            household: const {
+              'id': 'h-staff-limit',
+              'mahall_house_number': '56',
+              'status': 'draft',
+            },
+            details: const {
+              'id': 'hd-56',
+              'head_name': 'Kareem',
+              'house_name': 'Darul Aman',
+              'phone_number': '9876543210',
+              'expected_member_count': null,
+              'row_version': 1,
+            },
+            onSave: ({required expectedRowVersion, required updates}) async {
+              staffSaves++;
+              return {'ok': true};
+            },
+            onReload: () async => <String, dynamic>{},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final staffCountField = find.widgetWithText(
+        TextFormField,
+        'Total members including household head (min 1)',
+      );
+      await tester.ensureVisible(staffCountField);
+      await tester.enterText(staffCountField, '2147483648');
+      final saveBtn = find.text('Save');
+      await tester.ensureVisible(saveBtn);
+      await tester.tap(saveBtn);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Cannot exceed 2147483647'), findsOneWidget);
+      expect(staffSaves, 0);
+
+      // Legacy Approved NULL count edit page keeps field editable and guides reconciliation or direct entry
+      Map<String, dynamic>? approvedUpdates;
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('legacy-approved-edit'),
+          home: StaffHouseholdDetailsEditPage(
+            houseId: 'h-staff-app-legacy',
+            household: const {
+              'id': 'h-staff-app-legacy',
+              'mahall_house_number': '57',
+              'status': 'approved',
+              'is_approved': true,
+            },
+            details: const {
+              'id': 'hd-57',
+              'head_name': 'Hameed',
+              'house_name': 'Darul Aman',
+              'phone_number': '9876543210',
+              'expected_member_count': null,
+              'row_version': 2,
+            },
+            onSave: ({required expectedRowVersion, required updates}) async {
+              approvedUpdates = updates;
+              return {'ok': true};
+            },
+            onReload: () async => <String, dynamic>{},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final approvedField = tester.widget<TextFormField>(
+        find.widgetWithText(
+          TextFormField,
+          'Total members including household head (min 1)',
+        ),
+      );
+      expect(approvedField.enabled, isTrue);
+      expect(
+        find.text(
+          'Legacy approved household without expected count. Enter a count (min 1) here or use Reconcile Expected Count on the household detail screen.',
+        ),
+        findsOneWidget,
+      );
+
+      await tester.enterText(
+        find.widgetWithText(
+          TextFormField,
+          'Total members including household head (min 1)',
+        ),
+        '4',
+      );
+      await tester.ensureVisible(find.text('Save'));
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(approvedUpdates, {'expected_member_count': 4});
+    },
+  );
+
+  testWidgets(
+    'Unified Head Model: Staff legacy Approved household adds verified Head without touching Daughters/Sons or approval, then reconciles count',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() => StaffHouseholdManagementPage.testApiHandler = null);
+
+      bool headAdded = false;
+      int? reconciledCount;
+      Map<String, dynamic>? capturedHeadPayload;
+      int detailsVersion = 4;
+
+      StaffHouseholdManagementPage.testApiHandler = (action, values) async {
+        if (action == 'add_legacy_approved_head') {
+          capturedHeadPayload = Map<String, dynamic>.from(
+            values['member'] as Map,
+          );
+          expect(values['expected_row_version'], 4);
+          headAdded = true;
+          detailsVersion = 5;
+          return {'ok': true};
+        }
+        if (action == 'reconcile_expected_member_count') {
+          reconciledCount = values['expected_member_count'] as int?;
+          expect(values['expected_row_version'], 5);
+          detailsVersion = 6;
+          return {'ok': true};
+        }
+        final currentMembers = [
+          {
+            'id': 'm-dau',
+            'full_name': 'Ayesha',
+            'relation': 'Daughter',
+            'gender': 'Female',
+          },
+          {
+            'id': 'm-son',
+            'full_name': 'Bilal',
+            'relation': 'Son',
+            'gender': 'Male',
+          },
+          if (headAdded)
+            {
+              'id': 'm-head',
+              'full_name': 'Hameed',
+              'relation': 'Head',
+              'gender': 'Male',
+            },
+        ];
+        return {
+          'household': {
+            'id': 'house-leg-app',
+            'mahall_house_number': 'L-101',
+            'status': 'approved',
+            'is_approved': true,
+          },
+          'details': {
+            'id': 'hd-leg-app',
+            'head_name': 'Hameed',
+            'house_name': 'Noor Manzil',
+            'phone_number': '9876543210',
+            'expected_member_count': reconciledCount,
+            'row_version': detailsVersion,
+          },
+          'members': currentMembers,
+          'completeness': {
+            'expected_member_count': reconciledCount,
+            'actual_member_count': currentMembers.length,
+            'head_member_count': headAdded ? 1 : 0,
+            'has_head_member': headAdded,
+            'head_member_valid': headAdded,
+            'head_name_matches': headAdded,
+            'all_members_entered': reconciledCount == currentMembers.length,
+            'members_valid': true,
+            'incomplete_member_count': 0,
+            'household_complete': headAdded,
+            'is_complete':
+                headAdded && reconciledCount == currentMembers.length,
+          },
+        };
+      };
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StaffHouseholdManagementPage.buildStaffHouseholdDetailPage(
+            household: const {
+              'id': 'house-leg-app',
+              'mahall_house_number': 'L-101',
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Reconcile is disabled until Head is added; Add Household Head is available; Remove is NOT shown on Approved
+      expect(find.text('Add Household Head'), findsOneWidget);
+      expect(find.text('Remove'), findsNothing);
+      final reconcileBtnBefore = tester.widget<ButtonStyleButton>(
+        find.ancestor(
+          of: find.text('Reconcile Expected Count'),
+          matching: find.byWidgetPredicate((w) => w is ButtonStyleButton),
+        ),
+      );
+      expect(reconcileBtnBefore.onPressed, isNull);
+
+      // Open verified Head dialog
+      await tester.tap(find.text('Add Household Head'));
+      await tester.pumpAndSettle();
+      expect(find.text('Add Verified Household Head'), findsOneWidget);
+
+      await tester.tap(find.byType(DropdownButtonFormField<String>).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Male').last);
+      await tester.pumpAndSettle();
+
+      // Test Other health condition validation inside dialog
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('health_has_other_health_condition_yes')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('health_has_other_health_condition_yes')),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Save Household Head'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Please specify the other health condition'),
+        findsOneWidget,
+      );
+      expect(capturedHeadPayload, isNull);
+
+      await tester.enterText(
+        find.byKey(const ValueKey('health_other_details_field')),
+        'Diabetes',
+      );
+      await tester.tap(find.text('Save Household Head'));
+      await tester.pumpAndSettle();
+
+      expect(capturedHeadPayload, isNotNull);
+      expect(capturedHeadPayload!['full_name'], 'Hameed');
+      expect(capturedHeadPayload!['relation'], 'Head');
+      expect(capturedHeadPayload!['gender'], 'Male');
+      expect(capturedHeadPayload!['has_other_health_condition'], isTrue);
+      expect(
+        capturedHeadPayload!['other_health_condition_details'],
+        'Diabetes',
+      );
+
+      // Daughter & Son remain intact; Head badge shown; Reconcile Expected Count now enabled
+      expect(find.text('Ayesha'), findsOneWidget);
+      expect(find.text('Bilal'), findsOneWidget);
+      expect(find.text('Household Head'), findsOneWidget);
+      expect(find.text('Add Household Head'), findsNothing);
+
+      final reconcileBtnAfter = tester.widget<ButtonStyleButton>(
+        find.ancestor(
+          of: find.text('Reconcile Expected Count'),
+          matching: find.byWidgetPredicate((w) => w is ButtonStyleButton),
+        ),
+      );
+      expect(reconcileBtnAfter.onPressed, isNotNull);
+
+      // Now reconcile count to 3
+      await tester.tap(find.text('Reconcile Expected Count'));
+      await tester.pumpAndSettle();
+      expect(find.text('Reconcile Expected Member Count'), findsOneWidget);
+
+      await tester.tap(find.text('Save One-Time Count'));
+      await tester.pumpAndSettle();
+
+      expect(reconciledCount, 3);
+      expect(find.text('3 / 3'), findsOneWidget);
+      expect(find.text('100%'), findsOneWidget);
+      expect(find.text('Household complete'), findsOneWidget);
+      expect(find.text('Overall: Complete'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Unified Head Model: Canonical completeness rejects missing/null/contradictory fields, shows unverified state, and distinguishes Count matched from Overall Complete',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 1400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        MembersListPage.testFetchMembersHandler = null;
+        MembersListPage.testFetchStatusHandler = null;
+        MembersListPage.testFetchHouseDetailsHandler = null;
+        MembersListPage.testFetchCompletionHandler = null;
+      });
+
+      // Null / missing / non-bool / contradictory payloads never coerce true
+      final invalidPayloads = <Map<String, dynamic>?>[
+        null,
+        {
+          'expected_member_count': 2,
+          'actual_member_count': 2,
+          'head_member_count': 1,
+          'has_head_member': true,
+          'head_member_valid': null,
+          'head_name_matches': true,
+          'all_members_entered': true,
+          'members_valid': true,
+          'incomplete_member_count': 0,
+          'household_complete': true,
+          'is_complete': true,
+        },
+        {
+          'expected_member_count': 2,
+          'actual_member_count': 2,
+          'head_member_count': 1,
+          'has_head_member': true,
+          'head_member_valid': true,
+          'head_name_matches': null,
+          'all_members_entered': true,
+          'members_valid': true,
+          'incomplete_member_count': 0,
+          'household_complete': true,
+          'is_complete': true,
+        },
+        {
+          'expected_member_count': 2,
+          'actual_member_count': 2,
+          'head_member_count': 1,
+          'has_head_member': true,
+          'head_member_valid': true,
+          'head_name_matches': true,
+          'all_members_entered': true,
+          'members_valid': true,
+          'incomplete_member_count': 0,
+          // missing household_complete & is_complete
+        },
+        {
+          'expected_member_count': 2,
+          'actual_member_count': 2,
+          'head_member_count': 1,
+          'has_head_member': true,
+          'head_member_valid': true,
+          'head_name_matches': true,
+          'all_members_entered': true,
+          'members_valid': true,
+          'incomplete_member_count': 0,
+          'household_complete': false,
+          'is_complete': true, // contradictory
+        },
+      ];
+
+      for (final raw in invalidPayloads) {
+        final summary = HouseholdProgressSummary.fromCompleteness(raw);
+        expect(summary.isVerified, isFalse);
+        expect(summary.isComplete, isFalse);
+      }
+
+      // Count-matched (2/2) but household_complete == false must NOT report Overall: Complete
+      final countMatchedIncomplete = HouseholdProgressSummary.fromCompleteness({
+        'expected_member_count': 2,
+        'actual_member_count': 2,
+        'head_member_count': 1,
+        'has_head_member': true,
+        'head_member_valid': true,
+        'head_name_matches': true,
+        'all_members_entered': true,
+        'members_valid': true,
+        'incomplete_member_count': 0,
+        'household_complete': false,
+        'is_complete': false,
+      });
+      expect(countMatchedIncomplete.isVerified, isTrue);
+      expect(countMatchedIncomplete.allMembersEntered, isTrue);
+      expect(countMatchedIncomplete.householdComplete, isFalse);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Column(
+              children: [
+                HouseholdPopulationProgressCard(
+                  householdStatus: 'draft',
+                  summary: HouseholdProgressSummary.fromCompleteness(
+                    invalidPayloads[1],
+                  ),
+                ),
+                HouseholdPopulationProgressCard(
+                  householdStatus: 'draft',
+                  summary: countMatchedIncomplete,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Completeness unverified'), findsOneWidget);
+      expect(find.text('Overall: Unverified'), findsOneWidget);
+      expect(find.text('Count matched — incomplete'), findsOneWidget);
+      expect(find.text('Overall: Incomplete'), findsOneWidget);
+      expect(find.text('Household complete'), findsNothing);
+      expect(find.text('Overall: Complete'), findsNothing);
+      expect(
+        find.text('100%'),
+        findsOneWidget,
+      ); // only count-matched bar, never unverified card
+
+      // MembersListPage with null head_member_valid must stay unverified rather than guessing local completion
+      MembersListPage.testFetchMembersHandler = (id) async => [
+        {
+          'id': 'm1',
+          'full_name': 'Sulaiman',
+          'relation': 'Head',
+          'gender': 'Male',
+        },
+        {
+          'id': 'm2',
+          'full_name': 'Fathima',
+          'relation': 'Wife',
+          'gender': 'Female',
+        },
+      ];
+      MembersListPage.testFetchStatusHandler = (id) async => 'draft';
+      MembersListPage.testFetchHouseDetailsHandler = (id) async => {
+        'head_name': 'Sulaiman',
+        'house_name': 'Baitul Noor',
+        'phone_number': '9876543210',
+        'expected_member_count': 2,
+      };
+      MembersListPage.testFetchCompletionHandler = (id) async => {
+        'household_status': 'draft',
+        'completeness': invalidPayloads[1],
+      };
+
+      await tester.pumpWidget(
+        const MaterialApp(home: MembersListPage(houseId: 'h-unverified')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Completeness unverified'), findsOneWidget);
+      expect(find.text('All household members entered'), findsNothing);
+      expect(find.text('100%'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Unified Head Model: Staff legacy Approved household adds family member safely (rejecting Head relation) and enforces exact expected count equality on reconcile',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() => StaffHouseholdManagementPage.testApiHandler = null);
+
+      final addedFamilyPayloads = <Map<String, dynamic>>[];
+      var familyAdded = false;
+      var hasIncompleteMember = false;
+      int? reconciledCount;
+      var detailsVersion = 4;
+
+      StaffHouseholdManagementPage.testApiHandler = (action, values) async {
+        if (action == 'add_legacy_approved_family_member') {
+          addedFamilyPayloads.add(Map<String, dynamic>.from(values));
+          familyAdded = true;
+          detailsVersion = 5;
+          return {'ok': true};
+        }
+        if (action == 'reconcile_expected_member_count') {
+          reconciledCount = values['expected_member_count'] as int?;
+          expect(values['expected_row_version'], 5);
+          detailsVersion = 6;
+          return {'ok': true};
+        }
+        final members = [
+          {
+            'id': 'm-head',
+            'full_name': 'Hameed',
+            'relation': 'Head',
+            'gender': 'Male',
+          },
+          {
+            'id': 'm-dau',
+            'full_name': hasIncompleteMember ? '' : 'Ayesha',
+            'relation': 'Daughter',
+            'gender': 'Female',
+          },
+          if (familyAdded)
+            {
+              'id': 'm-son',
+              'full_name': 'Bilal',
+              'relation': 'Son',
+              'gender': 'Male',
+            },
+        ];
+        return {
+          'household': {
+            'id': 'house-leg-fam',
+            'mahall_house_number': 'L-202',
+            'status': 'approved',
+            'is_approved': true,
+          },
+          'details': {
+            'id': 'hd-leg-fam',
+            'head_name': 'Hameed',
+            'house_name': 'Noor Manzil',
+            'phone_number': '9876543210',
+            'expected_member_count': reconciledCount,
+            'row_version': detailsVersion,
+          },
+          'members': members,
+          'completeness': {
+            'expected_member_count': reconciledCount,
+            'actual_member_count': members.length,
+            'head_member_count': 1,
+            'has_head_member': true,
+            'head_member_valid': true,
+            'head_name_matches': true,
+            'all_members_entered': reconciledCount == members.length,
+            'members_valid': !hasIncompleteMember,
+            'incomplete_member_count': hasIncompleteMember ? 1 : 0,
+            'household_complete': true,
+            'is_complete':
+                !hasIncompleteMember && reconciledCount == members.length,
+          },
+        };
+      };
+
+      // First verify Reconcile is disabled while incomplete_member_count > 0
+      hasIncompleteMember = true;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StaffHouseholdManagementPage.buildStaffHouseholdDetailPage(
+            household: const {
+              'id': 'house-leg-fam',
+              'mahall_house_number': 'L-202',
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final reconcileDisabledBtn = tester.widget<ButtonStyleButton>(
+        find.ancestor(
+          of: find.text('Reconcile Expected Count'),
+          matching: find.byWidgetPredicate((w) => w is ButtonStyleButton),
+        ),
+      );
+      expect(reconcileDisabledBtn.onPressed, isNull);
+
+      // Reload with all members valid
+      hasIncompleteMember = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('legacy-family-valid'),
+          home: StaffHouseholdManagementPage.buildStaffHouseholdDetailPage(
+            household: const {
+              'id': 'house-leg-fam',
+              'mahall_house_number': 'L-202',
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Add Household Head'), findsNothing);
+      expect(find.text('Add Family Member'), findsOneWidget);
+
+      await tester.tap(find.text('Add Family Member'));
+      await tester.pumpAndSettle();
+      expect(find.text('Add Legacy Family Member'), findsOneWidget);
+
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Full Name *'),
+        'Bilal',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Relation to Head *'),
+        '  head ',
+      );
+      await tester.tap(find.byType(DropdownButtonFormField<String>).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Male').last);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Save Family Member'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text(
+          'Relation cannot be Head here. Use Add Household Head instead.',
+        ),
+        findsOneWidget,
+      );
+      expect(addedFamilyPayloads, isEmpty);
+
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Relation to Head *'),
+        'Son',
+      );
+      await tester.tap(find.text('Save Family Member'));
+      await tester.pumpAndSettle();
+
+      expect(addedFamilyPayloads.length, 1);
+      expect(addedFamilyPayloads.single['expected_row_version'], 4);
+      expect(addedFamilyPayloads.single['member']['full_name'], 'Bilal');
+      expect(addedFamilyPayloads.single['member']['relation'], 'Son');
+      expect(addedFamilyPayloads.single['member']['gender'], 'Male');
+      expect(find.text('Bilal'), findsOneWidget);
+      expect(find.text('Ayesha'), findsOneWidget);
+      expect(find.text('Hameed'), findsNWidgets(2));
+
+      // Open Reconcile dialog and enforce exact equality (actual == 3)
+      await tester.tap(find.text('Reconcile Expected Count'));
+      await tester.pumpAndSettle();
+
+      final countInput = find.widgetWithText(
+        TextFormField,
+        'Expected Number of Members *',
+      );
+      await tester.enterText(countInput, '2');
+      await tester.tap(find.text('Save One-Time Count'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Cannot be fewer than 3 registered member(s)'),
+        findsOneWidget,
+      );
+      expect(reconciledCount, isNull);
+
+      await tester.enterText(countInput, '4');
+      await tester.tap(find.text('Save One-Time Count'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text(
+          '1 member record(s) still missing — add missing members first before reconciling.',
+        ),
+        findsOneWidget,
+      );
+      expect(reconciledCount, isNull);
+
+      await tester.enterText(countInput, '3');
+      await tester.tap(find.text('Save One-Time Count'));
+      await tester.pumpAndSettle();
+
+      expect(reconciledCount, 3);
+      expect(find.text('3 / 3'), findsOneWidget);
+      expect(find.text('100%'), findsOneWidget);
+      expect(find.text('Household complete'), findsOneWidget);
+      expect(find.text('Overall: Complete'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Unified Head Model: Reconciliation requires positive row_version, reloads on unavailable version or conflict, and never omits expected_row_version',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() => StaffHouseholdManagementPage.testApiHandler = null);
+
+      var getHouseholdCalls = 0;
+      final reconcileVersionsSent = <Object?>[];
+      var serverRowVersion = 7;
+      var simulateConflictOnce = true;
+      int? reconciledCount;
+
+      StaffHouseholdManagementPage.testApiHandler = (action, values) async {
+        if (action == 'reconcile_expected_member_count') {
+          reconcileVersionsSent.add(values['expected_row_version']);
+          if (simulateConflictOnce) {
+            simulateConflictOnce = false;
+            serverRowVersion = 8;
+            throw Exception(
+              'This household record was modified by someone else. Reload the latest details before reconciling.',
+            );
+          }
+          reconciledCount = values['expected_member_count'] as int?;
+          serverRowVersion = 9;
+          return {'ok': true};
+        }
+
+        getHouseholdCalls++;
+        // First initial load intentionally returns missing row_version (null)
+        final exposedVersion = getHouseholdCalls == 1 ? null : serverRowVersion;
+        return {
+          'household': {
+            'id': 'house-leg-rv',
+            'mahall_house_number': 'L-303',
+            'status': 'approved',
+            'is_approved': true,
+          },
+          'details': {
+            'id': 'hd-leg-rv',
+            'head_name': 'Hameed',
+            'house_name': 'Noor Manzil',
+            'phone_number': '9876543210',
+            'expected_member_count': reconciledCount,
+            'row_version': exposedVersion,
+          },
+          'members': [
+            {
+              'id': 'm-head',
+              'full_name': 'Hameed',
+              'relation': 'Head',
+              'gender': 'Male',
+            },
+            {
+              'id': 'm-son',
+              'full_name': 'Bilal',
+              'relation': 'Son',
+              'gender': 'Male',
+            },
+          ],
+          'completeness': {
+            'expected_member_count': reconciledCount,
+            'actual_member_count': 2,
+            'head_member_count': 1,
+            'has_head_member': true,
+            'head_member_valid': true,
+            'head_name_matches': true,
+            'all_members_entered': reconciledCount == 2,
+            'members_valid': true,
+            'incomplete_member_count': 0,
+            'household_complete': true,
+            'is_complete': reconciledCount == 2,
+          },
+        };
+      };
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StaffHouseholdManagementPage.buildStaffHouseholdDetailPage(
+            household: const {
+              'id': 'house-leg-rv',
+              'mahall_house_number': 'L-303',
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(getHouseholdCalls, 1);
+
+      // 1. Unavailable row_version triggers reload & asks user to retry without opening dialog or mutating
+      await tester.tap(find.text('Reconcile Expected Count'));
+      await tester.pumpAndSettle();
+
+      expect(getHouseholdCalls, 2);
+      expect(reconcileVersionsSent, isEmpty);
+      expect(find.text('Reconcile Expected Member Count'), findsNothing);
+      expect(
+        find.text(
+          'Household version metadata was unavailable and has now been reloaded. Please retry your action.',
+        ),
+        findsOneWidget,
+      );
+
+      // 2. Retry with reloaded row_version (7) hits conflict -> shows error and reloads fresh version (8)
+      await tester.tap(find.text('Reconcile Expected Count'));
+      await tester.pumpAndSettle();
+      expect(find.text('Reconcile Expected Member Count'), findsOneWidget);
+
+      await tester.tap(find.text('Save One-Time Count'));
+      await tester.pumpAndSettle();
+
+      expect(reconcileVersionsSent, [7]);
+      expect(getHouseholdCalls, 3);
+      expect(
+        find.textContaining(
+          'This household record was modified by someone else',
+        ),
+        findsOneWidget,
+      );
+      expect(reconciledCount, isNull);
+
+      // 3. Final retry uses updated row_version (8) and succeeds
+      await tester.tap(find.text('Reconcile Expected Count'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save One-Time Count'));
+      await tester.pumpAndSettle();
+
+      expect(reconcileVersionsSent, [7, 8]);
+      expect(reconciledCount, 2);
+      expect(find.text('2 / 2'), findsOneWidget);
+      expect(find.text('100%'), findsOneWidget);
+      expect(find.text('Household complete'), findsOneWidget);
+      expect(find.text('Overall: Complete'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'HouseDetailsPage edits expected_member_count in Pending Review and Approved statuses, validates bounds/blank, and updates status metadata without locking',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        HouseDetailsPage.testSaveHandler = null;
+        HouseDetailsPage.testVersionedSaveHandler = null;
+        HouseDetailsPage.testFetchCompletionStatusHandler = null;
+      });
+
+      final writes = <Map<String, dynamic>>[];
+      HouseDetailsPage.testFetchCompletionStatusHandler = (id) async => {
+        'household_status': id == 'house-pend-any' ? 'pending' : 'approved',
+        'completeness': {
+          'expected_member_count': 4,
+          'actual_member_count': 4,
+          'head_member_count': 1,
+          'has_head_member': true,
+          'head_member_valid': true,
+          'head_name_matches': true,
+          'all_members_entered': true,
+          'members_valid': true,
+          'incomplete_member_count': 0,
+          'household_complete': true,
+          'is_complete': true,
+        },
+      };
+      HouseDetailsPage.testVersionedSaveHandler =
+          (
+            payload, {
+            required bool isEdit,
+            String? recordId,
+            int? expectedRowVersion,
+          }) async {
+            writes.add({
+              'isEdit': isEdit,
+              'recordId': recordId,
+              'expectedRowVersion': expectedRowVersion,
+              'payload': Map<String, dynamic>.from(payload),
+            });
+            final nextCount = payload['expected_member_count'] as int;
+            final isApproved = recordId == 'hd-appr-1';
+            return {
+              'id': recordId,
+              'row_version': (expectedRowVersion ?? 1) + 1,
+              'household_status': isApproved ? 'approved' : 'pending',
+              'completeness': {
+                'expected_member_count': nextCount,
+                'actual_member_count': 4,
+                'head_member_count': 1,
+                'has_head_member': true,
+                'head_member_valid': true,
+                'head_name_matches': true,
+                'all_members_entered': nextCount == 4,
+                'members_valid': true,
+                'incomplete_member_count': 0,
+                'household_complete': true,
+                'is_complete': nextCount == 4,
+              },
+            };
+          };
+
+      // 1. Pending Review household allows raising expected_member_count (> actual)
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: HouseDetailsPage(
+            houseId: 'house-pend-any',
+            houseNumber: '88',
+            initialHouseStatus: 'pending',
+            existingData: {
+              'id': 'hd-pend-1',
+              'head_name': 'Nazar',
+              'house_name': 'Green House',
+              'phone_number': '9876543210',
+              'expected_member_count': 4,
+              'row_version': 5,
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final pendingField = find.widgetWithText(
+        TextFormField,
+        'Total members including household head (min 1)',
+      );
+      expect(tester.widget<TextFormField>(pendingField).enabled, isTrue);
+      expect(
+        tester
+            .widget<TextField>(
+              find.descendant(
+                of: pendingField,
+                matching: find.byType(TextField),
+              ),
+            )
+            .readOnly,
+        isFalse,
+      );
+
+      // Clearing to blank on Pending shows validation warning and writes nothing
+      await tester.ensureVisible(pendingField);
+      await tester.enterText(pendingField, '');
+      await tester.pump(const Duration(milliseconds: 750));
+      await tester.pumpAndSettle();
+      expect(
+        find.text(
+          'Expected Number of Members cannot be left blank once in Pending review or Approved.',
+        ),
+        findsOneWidget,
+      );
+      expect(writes, isEmpty);
+
+      // Bound checks: 0 and 2147483648 rejected
+      await tester.enterText(pendingField, '0');
+      await tester.pump(const Duration(milliseconds: 750));
+      await tester.pumpAndSettle();
+      expect(writes, isEmpty);
+
+      await tester.enterText(pendingField, '2147483648');
+      await tester.pump(const Duration(milliseconds: 750));
+      await tester.pumpAndSettle();
+      expect(writes, isEmpty);
+
+      // Valid under-target update (4 -> 6) autosaves cleanly and preserves Pending review
+      await tester.enterText(pendingField, '6');
+      await tester.pump(const Duration(milliseconds: 750));
+      await tester.pumpAndSettle();
+
+      expect(writes.length, 1);
+      expect(writes.single['expectedRowVersion'], 5);
+      expect(writes.single['payload'], {'expected_member_count': 6});
+      expect(find.text('Saved'), findsOneWidget);
+      expect(find.text('Pending review'), findsOneWidget);
+
+      // 2. Approved household allows lowering expected_member_count (< actual -> over-target)
+      writes.clear();
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('approved-house-details-any'),
+          home: HouseDetailsPage(
+            houseId: 'house-appr-any',
+            houseNumber: '89',
+            initialHouseStatus: 'approved',
+            existingData: {
+              'id': 'hd-appr-1',
+              'head_name': 'Basheer',
+              'house_name': 'Safa Manzil',
+              'phone_number': '9876543211',
+              'expected_member_count': 4,
+              'row_version': 9,
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final approvedField = find.widgetWithText(
+        TextFormField,
+        'Total members including household head (min 1)',
+      );
+      expect(tester.widget<TextFormField>(approvedField).enabled, isTrue);
+      await tester.ensureVisible(approvedField);
+      await tester.enterText(approvedField, '2');
+      await tester.pump(const Duration(milliseconds: 750));
+      await tester.pumpAndSettle();
+
+      expect(writes.length, 1);
+      expect(writes.single['expectedRowVersion'], 9);
+      expect(writes.single['payload'], {'expected_member_count': 2});
+      expect(find.text('Saved'), findsOneWidget);
+      expect(find.text('Approved'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'StaffHouseholdManagementPage lets Admin and Committee members edit only expected_member_count on Approved and Pending households, preserves status/members, handles conflicts, and updates progress',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() => StaffHouseholdManagementPage.testApiHandler = null);
+
+      for (final isAdmin in [true, false]) {
+        var currentExpected = 3;
+        var currentVersion = 10;
+        var currentStatus = isAdmin ? 'approved' : 'pending';
+        var currentApproved = isAdmin;
+        var triggerFirstConflict = isAdmin;
+        final savedCalls = <Map<String, dynamic>>[];
+
+        Map<String, dynamic> buildPayload() => {
+          'household': {
+            'id': 'house-role-$isAdmin',
+            'mahall_house_number': isAdmin ? 'A-101' : 'C-202',
+            'status': currentStatus,
+            'is_approved': currentApproved,
+            'mahall_ward_number': '1',
+            'locality': 'Naranath',
+          },
+          'details': {
+            'id': 'hd-role-$isAdmin',
+            'house_id': 'house-role-$isAdmin',
+            'head_name': 'Hameed',
+            'house_name': 'Rose Villa',
+            'phone_number': '9876543210',
+            'mahall_ward_number': '1',
+            'locality': 'Naranath',
+            'expected_member_count': currentExpected,
+            'row_version': currentVersion,
+          },
+          'members': [
+            {
+              'id': 'm-1',
+              'full_name': 'Hameed',
+              'relation': 'Head',
+              'gender': 'Male',
+            },
+            {
+              'id': 'm-2',
+              'full_name': 'Fathima',
+              'relation': 'Wife',
+              'gender': 'Female',
+            },
+            {
+              'id': 'm-3',
+              'full_name': 'Bilal',
+              'relation': 'Son',
+              'gender': 'Male',
+            },
+          ],
+          'completeness': {
+            'expected_member_count': currentExpected,
+            'actual_member_count': 3,
+            'head_member_count': 1,
+            'has_head_member': true,
+            'head_member_valid': true,
+            'head_name_matches': true,
+            'all_members_entered': currentExpected == 3,
+            'members_valid': true,
+            'incomplete_member_count': 0,
+            'household_complete': true,
+            'is_complete': currentExpected == 3,
+          },
+        };
+
+        StaffHouseholdManagementPage.testApiHandler = (action, values) async {
+          if (action == 'get_household') {
+            return buildPayload();
+          }
+          if (action == 'save_house_details') {
+            savedCalls.add(Map<String, dynamic>.from(values));
+            if (triggerFirstConflict) {
+              triggerFirstConflict = false;
+              currentVersion = 11;
+              throw Exception(
+                'This household record was modified by someone else. Reload the latest details before saving again.',
+              );
+            }
+            final updates = Map<String, dynamic>.from(values['updates'] as Map);
+            currentExpected = updates['expected_member_count'] as int;
+            currentVersion++;
+            return buildPayload();
+          }
+          return {'ok': true};
+        };
+
+        await tester.pumpWidget(
+          MaterialApp(
+            key: ValueKey('staff-detail-role-$isAdmin'),
+            home: StaffHouseholdManagementPage.buildStaffHouseholdDetailPage(
+              household: {
+                'id': 'house-role-$isAdmin',
+                'mahall_house_number': isAdmin ? 'A-101' : 'C-202',
+                'status': currentStatus,
+                'is_approved': currentApproved,
+              },
+              isAdmin: isAdmin,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('3 / 3'), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const ValueKey('staff_edit_household_details_button')),
+        );
+        await tester.pumpAndSettle();
+
+        final countField = find.widgetWithText(
+          TextFormField,
+          'Total members including household head (min 1)',
+        );
+        // Official ward & locality stay locked while Expected Number of Members is editable
+        expect(
+          find.text('Locked to official assigned house ward (1).'),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Locked to official assigned house locality (Naranath).'),
+          findsOneWidget,
+        );
+
+        final targetCount = isAdmin ? '2' : '5';
+        await tester.ensureVisible(countField);
+        await tester.enterText(countField, targetCount);
+
+        await tester.ensureVisible(find.text('Save'));
+        await tester.tap(find.text('Save'));
+        await tester.pumpAndSettle();
+
+        if (isAdmin) {
+          // Stale row_version conflict prompts reload, reloads v11, and succeeds on retry
+          await tester.ensureVisible(find.text('Reload latest'));
+          expect(find.text('Reload latest'), findsOneWidget);
+          await tester.tap(find.text('Reload latest'));
+          await tester.pumpAndSettle();
+
+          await tester.ensureVisible(countField);
+          await tester.enterText(countField, targetCount);
+          await tester.ensureVisible(find.text('Save'));
+          await tester.tap(find.text('Save'));
+          await tester.pumpAndSettle();
+        }
+
+        final lastSave = savedCalls.last;
+        expect(lastSave['updates'], {'expected_member_count': isAdmin ? 2 : 5});
+        expect(lastSave['expected_row_version'], isAdmin ? 11 : 10);
+
+        // Back on household detail screen: status & member count preserved; progress updated
+        if (isAdmin) {
+          expect(find.text('Over by 1'), findsOneWidget);
+          expect(find.text('3 / 2'), findsOneWidget);
+        } else {
+          expect(find.text('2 remaining'), findsOneWidget);
+          expect(find.text('3 / 5'), findsOneWidget);
+        }
+        expect(find.text('Members (3)'), findsOneWidget);
+      }
+    },
+  );
+
+  testWidgets(
+    'Headless households (without relation=Head) render completion status, update expected_member_count across Approved/Pending/Draft without fabrication or status change, and handle row_version conflicts',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        HomePage.testFetchStatusHandler = null;
+        HomePage.testFetchHouseDetailsHandler = null;
+        HomePage.testFetchMemberCountHandler = null;
+        HomePage.testFetchCompletionStatusHandler = null;
+        HouseDetailsPage.testVersionedSaveHandler = null;
+        HouseDetailsPage.testFetchCompletionStatusHandler = null;
+        StaffHouseholdManagementPage.testApiHandler = null;
+      });
+
+      // 1. Approved legacy #100 without Head member: HomePage renders headless completion status cleanly
+      HomePage.testFetchStatusHandler = (id) async => 'approved';
+      HomePage.testFetchHouseDetailsHandler = (id) async => {
+        'id': 'hd-100',
+        'head_name': 'hamsa',
+        'father_name': 'abubacker',
+        'father_alive': true,
+        'house_name': 'machingal',
+        'mahall_ward_number': '3',
+        'locality': 'Poolamanna',
+        'phone_number': '9876543210',
+        'expected_member_count': 2,
+        'row_version': 1,
+      };
+      HomePage.testFetchMemberCountHandler = (id) async => 2;
+      HomePage.testFetchCompletionStatusHandler = (id) async => {
+        'household_status': 'approved',
+        'is_approved': true,
+        'completeness': {
+          'expected_member_count': 2,
+          'actual_member_count': 2,
+          'head_member_count': 0,
+          'has_head_member': false,
+          'head_member_valid': false,
+          'head_name_matches': false,
+          'head_member_id': null,
+          'head_member_name': null,
+          'all_members_entered': true,
+          'members_valid': true,
+          'incomplete_member_count': 0,
+          'household_complete': true,
+          'is_complete': false,
+        },
+      };
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: HomePage(houseId: 'house-100-headless', houseNumber: '100'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Head: Missing'), findsOneWidget);
+      expect(
+        find.text('Count reached 2 / 2, but Household Head record is missing.'),
+        findsOneWidget,
+      );
+      expect(find.text('Verification unavailable'), findsNothing);
+
+      // 2. Approved #100 without Head edits expected_member_count & preserves Approved status
+      final writes = <Map<String, dynamic>>[];
+      HouseDetailsPage.testFetchCompletionStatusHandler = (id) async => {
+        'household_status': 'approved',
+        'completeness': {
+          'expected_member_count': 2,
+          'actual_member_count': 2,
+          'head_member_count': 0,
+          'has_head_member': false,
+          'head_member_valid': false,
+          'head_name_matches': false,
+          'head_member_id': null,
+          'head_member_name': null,
+          'all_members_entered': true,
+          'members_valid': true,
+          'incomplete_member_count': 0,
+          'household_complete': true,
+          'is_complete': false,
+        },
+      };
+      HouseDetailsPage.testVersionedSaveHandler =
+          (
+            payload, {
+            required bool isEdit,
+            String? recordId,
+            int? expectedRowVersion,
+          }) async {
+            writes.add(Map<String, dynamic>.from(payload));
+            final nextExpected = payload['expected_member_count'] as int? ?? 2;
+            return {
+              'id': 'hd-100',
+              'row_version': (expectedRowVersion ?? 1) + 1,
+              'household_status': 'approved',
+              'completeness': {
+                'expected_member_count': nextExpected,
+                'actual_member_count': 2,
+                'head_member_count': 0,
+                'has_head_member': false,
+                'head_member_valid': false,
+                'head_name_matches': false,
+                'head_member_id': null,
+                'head_member_name': null,
+                'all_members_entered': nextExpected == 2,
+                'members_valid': true,
+                'incomplete_member_count': 0,
+                'household_complete': true,
+                'is_complete': false,
+              },
+            };
+          };
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('approved-100-headless-details'),
+          home: HouseDetailsPage(
+            houseId: 'house-100-headless',
+            houseNumber: '100',
+            initialHouseStatus: 'approved',
+            existingData: {
+              'id': 'hd-100',
+              'head_name': 'hamsa',
+              'father_name': 'abubacker',
+              'father_alive': true,
+              'house_name': 'machingal',
+              'mahall_ward_number': '3',
+              'locality': 'Poolamanna',
+              'phone_number': '9876543210',
+              'expected_member_count': 2,
+              'row_version': 1,
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final countField100 = find.widgetWithText(
+        TextFormField,
+        'Total members including household head (min 1)',
+      );
+      await tester.ensureVisible(countField100);
+      await tester.enterText(countField100, '4');
+      await tester.pump(const Duration(milliseconds: 750));
+      await tester.pumpAndSettle();
+
+      expect(writes, [
+        {'expected_member_count': 4},
+      ]);
+      expect(find.text('Saved'), findsOneWidget);
+      expect(find.text('Approved'), findsOneWidget);
+
+      // 3. Draft household without Head updates expected_member_count cleanly without promoting status
+      writes.clear();
+      HouseDetailsPage.testFetchCompletionStatusHandler = (id) async => {
+        'household_status': 'draft',
+        'completeness': {
+          'expected_member_count': null,
+          'actual_member_count': 1,
+          'head_member_count': 0,
+          'has_head_member': false,
+          'head_member_valid': false,
+          'head_name_matches': false,
+          'head_member_id': null,
+          'head_member_name': null,
+          'all_members_entered': false,
+          'members_valid': true,
+          'incomplete_member_count': 0,
+          'household_complete': true,
+          'is_complete': false,
+        },
+      };
+      HouseDetailsPage.testVersionedSaveHandler =
+          (
+            payload, {
+            required bool isEdit,
+            String? recordId,
+            int? expectedRowVersion,
+          }) async {
+            writes.add(Map<String, dynamic>.from(payload));
+            return {
+              'id': 'hd-draft-hl',
+              'row_version': 2,
+              'household_status': 'draft',
+              'completeness': {
+                'expected_member_count': 1,
+                'actual_member_count': 1,
+                'head_member_count': 0,
+                'has_head_member': false,
+                'head_member_valid': false,
+                'head_name_matches': false,
+                'head_member_id': null,
+                'head_member_name': null,
+                'all_members_entered': true,
+                'members_valid': true,
+                'incomplete_member_count': 0,
+                'household_complete': true,
+                'is_complete': false,
+              },
+            };
+          };
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('draft-headless-details'),
+          home: HouseDetailsPage(
+            houseId: 'house-draft-headless',
+            houseNumber: '102',
+            initialHouseStatus: 'draft',
+            existingData: {
+              'id': 'hd-draft-hl',
+              'head_name': 'Salim',
+              'house_name': 'Green Villa',
+              'phone_number': '9876543211',
+              'row_version': 1,
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final draftField = find.widgetWithText(
+        TextFormField,
+        'Total members including household head (min 1)',
+      );
+      await tester.ensureVisible(draftField);
+      await tester.enterText(draftField, '1');
+      await tester.pump(const Duration(milliseconds: 750));
+      await tester.pumpAndSettle();
+
+      expect(writes, [
+        {'expected_member_count': 1},
+      ]);
+      expect(find.text('Incomplete — missing information'), findsOneWidget);
+
+      // 4. Staff Pending household without Head updates only expected_member_count,
+      //    preserves Pending status & member list, and handles stale row_version
+      var pendingExpected = 2;
+      var pendingVersion = 5;
+      var failConflictOnce = true;
+      final staffSaves = <Map<String, dynamic>>[];
+
+      Map<String, dynamic> buildPendingHeadless() => {
+        'household': {
+          'id': 'house-pend-headless',
+          'mahall_house_number': '101',
+          'status': 'pending',
+          'is_approved': false,
+          'mahall_ward_number': '1',
+          'locality': 'Naranath',
+        },
+        'details': {
+          'id': 'hd-pend-hl',
+          'house_id': 'house-pend-headless',
+          'head_name': 'Salim',
+          'house_name': 'Green Villa',
+          'phone_number': '9876543211',
+          'mahall_ward_number': '1',
+          'locality': 'Naranath',
+          'expected_member_count': pendingExpected,
+          'row_version': pendingVersion,
+        },
+        'members': [
+          {
+            'id': 'm-wife-1',
+            'full_name': 'Rasiya',
+            'relation': 'Wife',
+            'gender': 'Female',
+          },
+        ],
+        'completeness': {
+          'expected_member_count': pendingExpected,
+          'actual_member_count': 1,
+          'head_member_count': 0,
+          'has_head_member': false,
+          'head_member_valid': false,
+          'head_name_matches': false,
+          'head_member_id': null,
+          'head_member_name': null,
+          'all_members_entered': pendingExpected == 1,
+          'members_valid': true,
+          'incomplete_member_count': 0,
+          'household_complete': true,
+          'is_complete': false,
+        },
+      };
+
+      StaffHouseholdManagementPage.testApiHandler = (action, values) async {
+        if (action == 'get_household') return buildPendingHeadless();
+        if (action == 'save_house_details') {
+          staffSaves.add(Map<String, dynamic>.from(values));
+          if (failConflictOnce) {
+            failConflictOnce = false;
+            pendingVersion = 6;
+            throw Exception(
+              'This household record was modified by someone else. Reload the latest details before saving again.',
+            );
+          }
+          final updates = Map<String, dynamic>.from(values['updates'] as Map);
+          pendingExpected = updates['expected_member_count'] as int;
+          pendingVersion++;
+          return buildPendingHeadless();
+        }
+        return {'ok': true};
+      };
+
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('staff-pending-headless'),
+          home: StaffHouseholdManagementPage.buildStaffHouseholdDetailPage(
+            household: const {
+              'id': 'house-pend-headless',
+              'mahall_house_number': '101',
+              'status': 'pending',
+              'is_approved': false,
+            },
+            isAdmin: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.byKey(const ValueKey('staff_edit_household_details_button')),
+      );
+      await tester.pumpAndSettle();
+
+      final staffField = find.widgetWithText(
+        TextFormField,
+        'Total members including household head (min 1)',
+      );
+      await tester.ensureVisible(staffField);
+      await tester.enterText(staffField, '3');
+      await tester.ensureVisible(find.text('Save'));
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('Reload latest'));
+      await tester.tap(find.text('Reload latest'));
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(staffField);
+      await tester.enterText(staffField, '3');
+      await tester.ensureVisible(find.text('Save'));
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+
+      expect(staffSaves.last['expected_row_version'], 6);
+      expect(staffSaves.last['updates'], {'expected_member_count': 3});
+      expect(find.text('1 / 3'), findsOneWidget);
+      expect(find.text('2 remaining'), findsOneWidget);
+      expect(find.text('Head: Missing'), findsOneWidget);
+      expect(find.text('Members (1)'), findsOneWidget);
+      expect(
+        find.text(
+          'Pending review — Household Head member record is missing and must be registered before approval.',
+        ),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'MemberFormPage serializes single insert for Approved/Pending households, removes Household Head chip, accepts extended relations and manual Head entry, and avoids duplicate Back-nav retries during failing insert',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      const deterministicUuid = '11111111-2222-4333-8444-555555555555';
+      MemberFormPage.testUuidGenerator = () => deterministicUuid;
+      addTearDown(() {
+        MemberFormPage.testUuidGenerator = null;
+        MemberFormPage.testVersionedSaveHandler = null;
+        MemberFormPage.testFetchHouseCompletionHandler = null;
+      });
+
+      MemberFormPage.testFetchHouseCompletionHandler = (houseId) async => {
+        'household_status': switch (houseId) {
+          'house-pend-manual-head' => 'pending',
+          _ => 'approved',
+        },
+      };
+
+      // 1. Approved household: slow pending insert + repeated edits produce 1 insert then serialized UPDATEs
+      final pendingInsertCompleter = Completer<void>();
+      final calls = <Map<String, dynamic>>[];
+
+      MemberFormPage.testVersionedSaveHandler =
+          (
+            payload, {
+            required bool isEdit,
+            String? recordId,
+            int? expectedRowVersion,
+          }) async {
+            calls.add({
+              'isEdit': isEdit,
+              'recordId': recordId,
+              'expectedRowVersion': expectedRowVersion,
+              'payload': Map<String, dynamic>.from(payload),
+            });
+            if (!isEdit) {
+              await pendingInsertCompleter.future;
+              return {
+                'id': deterministicUuid,
+                'row_version': 1,
+                'household_status': 'approved',
+                'completeness': {
+                  'expected_member_count': 5,
+                  'actual_member_count': 4,
+                  'head_member_count': 1,
+                  'has_head_member': true,
+                  'head_member_valid': true,
+                  'head_name_matches': true,
+                  'all_members_entered': false,
+                  'members_valid': true,
+                  'incomplete_member_count': 0,
+                  'household_complete': true,
+                  'is_complete': false,
+                },
+              };
+            }
+            return {
+              'id': deterministicUuid,
+              'row_version': (expectedRowVersion ?? 1) + 1,
+              'household_status': 'approved',
+            };
+          };
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: MemberFormPage(
+            houseId: 'house-appr-member',
+            initialHouseStatus: 'approved',
+            initialHouseHasHead: true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Household Head button/ChoiceChip is absent; new free-text hint & helper are shown
+      expect(find.byType(ChoiceChip), findsNothing);
+      expect(find.text('Household Head'), findsNothing);
+      expect(
+        find.text(
+          'Enter Head for the household head. For other members, enter their actual relationship to the household head.',
+        ),
+        findsOneWidget,
+      );
+
+      // Provide required Approved core fields so initial insert starts & holds on pendingInsertCompleter
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Member full name'),
+        'Shafi',
+      );
+      await tester.tap(find.byType(DropdownButtonFormField<String>).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Male').last);
+      await tester.pump();
+
+      expect(calls.where((c) => c['isEdit'] == false), hasLength(1));
+
+      // While initial insert is pending, type an extended-family relationship & select Marital Status
+      final relationField = find.widgetWithText(
+        TextFormField,
+        'Head, Wife, Son, Daughter, Brother, Nephew, Uncle...',
+      );
+      await tester.ensureVisible(relationField);
+      await tester.enterText(relationField, "Brother's Son");
+      await tester.pump(const Duration(milliseconds: 750));
+
+      final maritalDropdown = find
+          .byType(DropdownButtonFormField<String>)
+          .at(1);
+      await tester.ensureVisible(maritalDropdown);
+      await tester.tap(maritalDropdown);
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text('Single').last);
+      await tester.pump();
+
+      // Still ONLY 1 insert call in flight for the UUID
+      expect(calls.where((c) => c['isEdit'] == false), hasLength(1));
+
+      // Resolve initial insert -> queued edits coalesce into serialized UPDATE with expectedRowVersion=1
+      pendingInsertCompleter.complete();
+      await tester.pumpAndSettle();
+
+      final inserts = calls.where((c) => c['isEdit'] == false).toList();
+      final updates = calls.where((c) => c['isEdit'] == true).toList();
+      expect(inserts, hasLength(1));
+      expect(inserts.single['recordId'], deterministicUuid);
+      expect(updates, isNotEmpty);
+      expect(updates.first['recordId'], deterministicUuid);
+      expect(updates.first['expectedRowVersion'], 1);
+      expect(
+        updates.any(
+          (u) => (u['payload'] as Map)['relation'] == "Brother's Son",
+        ),
+        isTrue,
+      );
+      expect(
+        updates.any((u) => (u['payload'] as Map)['marital_status'] == 'Single'),
+        isTrue,
+      );
+      expect(find.text('Approved'), findsOneWidget);
+      expect(find.text('Saved'), findsOneWidget);
+
+      // 2. Pending household without Head: user types '  head ' manually in Relation field -> canonical 'Head'
+      calls.clear();
+      MemberFormPage.testVersionedSaveHandler =
+          (
+            payload, {
+            required bool isEdit,
+            String? recordId,
+            int? expectedRowVersion,
+          }) async {
+            calls.add({
+              'isEdit': isEdit,
+              'recordId': recordId,
+              'expectedRowVersion': expectedRowVersion,
+              'payload': Map<String, dynamic>.from(payload),
+            });
+            return {
+              'id': deterministicUuid,
+              'row_version': 1,
+              'household_status': 'pending',
+              'completeness': {
+                'expected_member_count': 5,
+                'actual_member_count': 2,
+                'head_member_count': 1,
+                'has_head_member': true,
+                'head_member_valid': true,
+                'head_name_matches': true,
+                'all_members_entered': false,
+                'members_valid': true,
+                'incomplete_member_count': 0,
+                'household_complete': true,
+                'is_complete': false,
+              },
+            };
+          };
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('manual-head-pending-form'),
+          home: MemberFormPage(
+            houseId: 'house-pend-manual-head',
+            initialHouseStatus: 'pending',
+            initialHouseHasHead: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Member full name'),
+        'Yusuf',
+      );
+      await tester.enterText(
+        find.widgetWithText(
+          TextFormField,
+          'Head, Wife, Son, Daughter, Brother, Nephew, Uncle...',
+        ),
+        '  head ',
+      );
+      await tester.tap(find.byType(DropdownButtonFormField<String>).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Male').last);
+      await tester.pumpAndSettle();
+
+      expect(calls, hasLength(1));
+      expect(calls.single['isEdit'], isFalse);
+      expect(calls.single['payload']['relation'], 'Head');
+      expect(find.text('Pending review'), findsOneWidget);
+
+      // 3. Pressing Back while a failing initial insert is in-flight does NOT emit a duplicate insert
+      calls.clear();
+      final failingInsertCompleter = Completer<void>();
+      MemberFormPage.testVersionedSaveHandler =
+          (
+            payload, {
+            required bool isEdit,
+            String? recordId,
+            int? expectedRowVersion,
+          }) async {
+            calls.add({'isEdit': isEdit, 'recordId': recordId});
+            await failingInsertCompleter.future;
+            throw Exception('Simulated DB failure');
+          };
+
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('back-during-failing-insert'),
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => const MemberFormPage(
+                      houseId: 'house-fail-back',
+                      initialHouseStatus: 'approved',
+                    ),
+                  ),
+                ),
+                child: const Text('Push Member Form'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Push Member Form'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Member full name'),
+        'Hussain',
+      );
+      await tester.tap(find.byType(DropdownButtonFormField<String>).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Male').last);
+      await tester.pump();
+
+      expect(calls, hasLength(1));
+
+      // Tap Back while failing insert is still in-flight, then complete it with error
+      await tester.tap(find.byIcon(Icons.arrow_back_rounded));
+      await tester.pump();
+      failingInsertCompleter.complete();
+      await tester.pumpAndSettle();
+
+      expect(calls, hasLength(1));
+      expect(find.text('Unsaved Changes'), findsOneWidget);
+      await tester.tap(find.text('Leave Anyway'));
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'MemberFormPage blocks invalid existing-member Head conversions before RPC while preserving allowed Draft/new Head behavior',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(800, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        MemberFormPage.testVersionedSaveHandler = null;
+        MemberFormPage.testFetchHouseCompletionHandler = null;
+      });
+      final calls = <Map<String, dynamic>>[];
+      const statusByHouse = <String, String>{
+        'house-appr-no-head': 'approved',
+        'house-appr-blank': 'approved',
+        'house-pend-no-head': 'pending',
+        'house-draft-no-head': 'draft',
+        'house-draft-blank-no-head': 'draft',
+        'house-draft-has-head': 'draft',
+        'house-existing-head': 'approved',
+        'house-new-draft-head': 'draft',
+      };
+      MemberFormPage.testFetchHouseCompletionHandler = (houseId) async => {
+        'household_status': statusByHouse[houseId],
+      };
+
+      Finder relationField() => find.widgetWithText(
+        TextFormField,
+        'Head, Wife, Son, Daughter, Brother, Nephew, Uncle...',
+      );
+
+      // 1. Approved existing member with non-blank relation ('Son') and no Head in household:
+      //    entering 'Head' triggers 0 RPCs on debounce, 0 RPCs on Back flush, shows clear validation,
+      //    keeps field editable, and recovers to "Brother's Son" cleanly.
+      calls.clear();
+      MemberFormPage.testVersionedSaveHandler =
+          (
+            payload, {
+            required bool isEdit,
+            String? recordId,
+            int? expectedRowVersion,
+          }) async {
+            calls.add({
+              'isEdit': isEdit,
+              'recordId': recordId,
+              'expectedRowVersion': expectedRowVersion,
+              'payload': Map<String, dynamic>.from(payload),
+            });
+            return {
+              'id': recordId ?? 'member-appr-son',
+              'row_version': (expectedRowVersion ?? 1) + 1,
+              'household_status': 'approved',
+            };
+          };
+
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('appr-non-head-conversion'),
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => const MemberFormPage(
+                      houseId: 'house-appr-no-head',
+                      initialHouseStatus: 'approved',
+                      initialHouseHasHead: false,
+                      existingMember: {
+                        'id': 'member-appr-son',
+                        'row_version': 3,
+                        'full_name': 'Salim',
+                        'gender': 'Male',
+                        'relation': 'Son',
+                      },
+                    ),
+                  ),
+                ),
+                child: const Text('Open Approved Son'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Open Approved Son'));
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(relationField());
+      await tester.enterText(relationField(), '  head ');
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+
+      expect(calls, isEmpty);
+      expect(
+        find.byKey(const ValueKey('invalid_head_conversion_error_banner')),
+        findsOneWidget,
+      );
+      expect(find.byType(ChoiceChip), findsNothing);
+
+      // Back flush must also NOT issue an RPC call for invalid Head conversion
+      await tester.tap(find.byIcon(Icons.arrow_back_rounded));
+      await tester.pumpAndSettle();
+      expect(calls, isEmpty);
+      expect(find.text('Cannot Change Relation to Head'), findsOneWidget);
+
+      await tester.tap(find.text('Stay & Edit'));
+      await tester.pumpAndSettle();
+
+      // Recover with an allowed free-text relation -> saves cleanly
+      await tester.ensureVisible(relationField());
+      await tester.enterText(relationField(), "Brother's Son");
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+
+      expect(calls, hasLength(1));
+      expect(calls.single['isEdit'], isTrue);
+      expect(calls.single['recordId'], 'member-appr-son');
+      expect(calls.single['expectedRowVersion'], 3);
+      expect(calls.single['payload']['relation'], "Brother's Son");
+      expect(
+        find.byKey(const ValueKey('invalid_head_conversion_error_banner')),
+        findsNothing,
+      );
+
+      // 2. Approved existing member with blank (null) relation & Retry guard:
+      //    unconverted valid edit failure + typing 'Head' + tapping Retry NEVER sends relation='Head'.
+      calls.clear();
+      var failNext = true;
+      MemberFormPage.testVersionedSaveHandler =
+          (
+            payload, {
+            required bool isEdit,
+            String? recordId,
+            int? expectedRowVersion,
+          }) async {
+            calls.add({
+              'isEdit': isEdit,
+              'recordId': recordId,
+              'expectedRowVersion': expectedRowVersion,
+              'payload': Map<String, dynamic>.from(payload),
+            });
+            if (failNext) {
+              throw Exception('Transient failure');
+            }
+            return {
+              'id': recordId ?? 'member-appr-blank',
+              'row_version': (expectedRowVersion ?? 1) + 1,
+              'household_status': 'approved',
+            };
+          };
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('appr-blank-retry-guard'),
+          home: MemberFormPage(
+            houseId: 'house-appr-blank',
+            initialHouseStatus: 'approved',
+            initialHouseHasHead: false,
+            existingMember: {
+              'id': 'member-appr-blank',
+              'row_version': 2,
+              'full_name': 'Kareem',
+              'gender': 'Male',
+              'relation': null,
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(relationField());
+      await tester.enterText(relationField(), 'Head');
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+      expect(calls, isEmpty);
+      expect(
+        find.byKey(const ValueKey('invalid_head_conversion_error_banner')),
+        findsOneWidget,
+      );
+
+      // Edit occupation -> fails transiently, showing Retry; Retry must keep withholding relation='Head'
+      final occField = find.widgetWithText(
+        TextFormField,
+        'e.g. Farmer, Teacher, Student',
+      );
+      await tester.ensureVisible(occField);
+      await tester.enterText(occField, 'Driver');
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(calls, hasLength(1));
+      expect(calls.single['payload'].containsKey('relation'), isFalse);
+      expect(calls.single['payload']['occupation'], 'Driver');
+      expect(find.text('Retry'), findsOneWidget);
+
+      failNext = false;
+      await tester.ensureVisible(find.text('Retry'));
+      await tester.tap(find.text('Retry'));
+      await tester.pumpAndSettle();
+      expect(calls, hasLength(2));
+      expect(calls.last['payload'].containsKey('relation'), isFalse);
+      expect(calls.last['payload']['occupation'], 'Driver');
+
+      // 3. Pending review existing non-Head member (both 'Daughter' and blank relation) -> 0 RPCs
+      for (final rel in <String?>['Daughter', null]) {
+        calls.clear();
+        await tester.pumpWidget(
+          MaterialApp(
+            key: ValueKey('pending-non-head-${rel ?? 'blank'}'),
+            home: MemberFormPage(
+              houseId: 'house-pend-no-head',
+              initialHouseStatus: 'pending',
+              initialHouseHasHead: false,
+              existingMember: {
+                'id': 'member-pend-${rel ?? 'blank'}',
+                'row_version': 1,
+                'full_name': 'Amina',
+                'gender': 'Female',
+                'relation': rel,
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.ensureVisible(relationField());
+        await tester.enterText(relationField(), 'Head');
+        await tester.pump(const Duration(seconds: 2));
+        await tester.pumpAndSettle();
+
+        expect(calls, isEmpty);
+        expect(
+          find.byKey(const ValueKey('invalid_head_conversion_error_banner')),
+          findsOneWidget,
+        );
+      }
+
+      // 4. Draft existing member:
+      //    - Non-blank persisted relation ('Son') -> blocked (0 RPCs)
+      calls.clear();
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('draft-son-blocked'),
+          home: MemberFormPage(
+            houseId: 'house-draft-no-head',
+            initialHouseStatus: 'draft',
+            initialHouseHasHead: false,
+            existingMember: {
+              'id': 'member-draft-son',
+              'row_version': 1,
+              'full_name': 'Nisar',
+              'gender': 'Male',
+              'relation': 'Son',
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(relationField());
+      await tester.enterText(relationField(), 'head');
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+      expect(calls, isEmpty);
+      expect(
+        find.byKey(const ValueKey('invalid_head_conversion_error_banner')),
+        findsOneWidget,
+      );
+
+      //    - Draft existing member with blank (null) relation & no Head -> permitted and saves 'Head'
+      calls.clear();
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('draft-blank-allowed'),
+          home: MemberFormPage(
+            houseId: 'house-draft-blank-no-head',
+            initialHouseStatus: 'draft',
+            initialHouseHasHead: false,
+            existingMember: {
+              'id': 'member-draft-blank',
+              'row_version': 1,
+              'full_name': 'Basheer',
+              'gender': 'Male',
+              'relation': null,
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(relationField());
+      await tester.enterText(relationField(), '  head ');
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(calls, hasLength(1));
+      expect(calls.single['isEdit'], isTrue);
+      expect(calls.single['payload']['relation'], 'Head');
+      expect(
+        find.byKey(const ValueKey('invalid_head_conversion_error_banner')),
+        findsNothing,
+      );
+
+      //    - Draft existing member with blank (null) relation when another Head already exists -> blocked
+      calls.clear();
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('draft-blank-dup-blocked'),
+          home: MemberFormPage(
+            houseId: 'house-draft-has-head',
+            initialHouseStatus: 'draft',
+            initialHouseHasHead: true,
+            existingMember: {
+              'id': 'member-draft-blank-dup',
+              'row_version': 1,
+              'full_name': 'Latheef',
+              'gender': 'Male',
+              'relation': null,
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(relationField());
+      await tester.enterText(relationField(), 'Head');
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+      expect(calls, isEmpty);
+      expect(
+        find.byKey(const ValueKey('duplicate_head_error_banner')),
+        findsOneWidget,
+      );
+
+      // 5. Existing Head member still edits Full Name cleanly with locked Head status
+      calls.clear();
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('existing-head-edit'),
+          home: MemberFormPage(
+            houseId: 'house-existing-head',
+            initialHouseStatus: 'approved',
+            initialHouseHasHead: true,
+            existingMember: {
+              'id': 'member-head-1',
+              'row_version': 4,
+              'full_name': 'Hamsa',
+              'gender': 'Male',
+              'relation': 'Head',
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('member_head_locked_card')),
+        findsOneWidget,
+      );
+      expect(find.text('Relation to Head: Head (Locked)'), findsOneWidget);
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Member full name'),
+        'Hamsa K',
+      );
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(calls, hasLength(1));
+      expect(calls.single['isEdit'], isTrue);
+      expect(calls.single['payload']['full_name'], 'Hamsa K');
+
+      // 6. New Draft member without existing Head permits creating 'Head' cleanly (INSERT != UPDATE)
+      calls.clear();
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('new-draft-head-insert'),
+          home: MemberFormPage(
+            houseId: 'house-new-draft-head',
+            initialHouseStatus: 'draft',
+            initialHouseHasHead: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Member full name'),
+        'Sulaiman',
+      );
+      await tester.ensureVisible(relationField());
+      await tester.enterText(relationField(), '  head ');
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(calls, hasLength(1));
+      expect(calls.single['isEdit'], isFalse);
+      expect(calls.single['payload']['full_name'], 'Sulaiman');
+      expect(calls.single['payload']['relation'], 'Head');
+    },
+  );
+
+  testWidgets(
+    'MemberFormPage blocks existing blank-relation Head conversion until household status is confirmed, fails closed on lookup failure, and clarifies mixed save state',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(800, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        MemberFormPage.testVersionedSaveHandler = null;
+        MemberFormPage.testFetchHouseCompletionHandler = null;
+      });
+
+      final calls = <Map<String, dynamic>>[];
+
+      Finder relationField() => find.widgetWithText(
+        TextFormField,
+        'Head, Wife, Son, Daughter, Brother, Nephew, Uncle...',
+      );
+
+      Finder occupationField() =>
+          find.widgetWithText(TextFormField, 'e.g. Farmer, Teacher, Student');
+
+      MemberFormPage.testVersionedSaveHandler =
+          (
+            payload, {
+            required bool isEdit,
+            String? recordId,
+            int? expectedRowVersion,
+          }) async {
+            calls.add({
+              'isEdit': isEdit,
+              'recordId': recordId,
+              'expectedRowVersion': expectedRowVersion,
+              'payload': Map<String, dynamic>.from(payload),
+            });
+            return {
+              'id': recordId ?? 'member-default',
+              'row_version': (expectedRowVersion ?? 1) + 1,
+            };
+          };
+
+      // 1. Blank-relation existing member opens with unconfirmed status (loading Completer) ->
+      //    entering 'Head' triggers 0 RPCs, retains input, shows verification message, then confirms Approved -> still blocked,
+      //    and saving another valid field shows mixed save-state copy (not 'Saved').
+      final approvedStatusCompleter = Completer<Map<String, dynamic>?>();
+      MemberFormPage.testFetchHouseCompletionHandler = (_) =>
+          approvedStatusCompleter.future;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('loading-then-approved'),
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => const MemberFormPage(
+                      houseId: 'house-load-approved',
+                      initialHouseStatus: 'draft',
+                      existingMember: {
+                        'id': 'member-blank-appr',
+                        'row_version': 2,
+                        'full_name': 'Kareem',
+                        'gender': 'Male',
+                        'relation': null,
+                      },
+                    ),
+                  ),
+                ),
+                child: const Text('Open Form'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Open Form'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Verifying household status…'), findsOneWidget);
+
+      await tester.ensureVisible(relationField());
+      await tester.enterText(relationField(), '  head ');
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+
+      expect(calls, isEmpty);
+      expect(
+        find.byKey(const ValueKey('invalid_head_conversion_error_banner')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Verifying household status.'), findsWidgets);
+      expect(find.text('Head relationship not saved'), findsOneWidget);
+      expect(
+        tester.widget<TextFormField>(relationField()).controller?.text,
+        '  head ',
+      );
+
+      // Confirm Approved -> still blocked locally with 0 RPC calls
+      approvedStatusCompleter.complete({
+        'household_status': 'approved',
+        'completeness': {'has_head_member': false},
+      });
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+
+      expect(calls, isEmpty);
+      expect(find.text('Approved'), findsOneWidget);
+      expect(
+        find.textContaining(
+          'Existing member relationship cannot be changed to Head after submission.',
+        ),
+        findsWidgets,
+      );
+      expect(
+        tester.widget<TextFormField>(relationField()).controller?.text,
+        '  head ',
+      );
+
+      // Edit another valid field while invalid 'Head' remains in Relation -> saves Occupation ONLY,
+      // and status banner explicitly states Head relationship was NOT saved.
+      await tester.ensureVisible(occupationField());
+      await tester.enterText(occupationField(), 'Driver');
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+
+      expect(calls, hasLength(1));
+      expect(calls.single['payload'], {'occupation': 'Driver'});
+      expect(
+        find.text('Other changes saved — Head relationship not saved'),
+        findsOneWidget,
+      );
+      expect(find.text('Saved'), findsNothing);
+
+      // Fixing Relation to ordinary free-text relation saves it and restores green 'Saved'
+      await tester.ensureVisible(relationField());
+      await tester.enterText(relationField(), "Brother's Son");
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+
+      expect(calls, hasLength(2));
+      expect(calls.last['payload'], {'relation': "Brother's Son"});
+      expect(find.text('Saved'), findsOneWidget);
+
+      // 2. Status lookup confirms Pending Review -> conversion remains blocked (0 RPCs)
+      calls.clear();
+      final pendingStatusCompleter = Completer<Map<String, dynamic>?>();
+      MemberFormPage.testFetchHouseCompletionHandler = (_) =>
+          pendingStatusCompleter.future;
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('loading-then-pending'),
+          home: MemberFormPage(
+            houseId: 'house-load-pending',
+            initialHouseStatus: 'draft',
+            existingMember: {
+              'id': 'member-blank-pend',
+              'row_version': 1,
+              'full_name': 'Amina',
+              'gender': 'Female',
+              'relation': null,
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(relationField());
+      await tester.enterText(relationField(), 'Head');
+      await tester.pump(const Duration(seconds: 2));
+      expect(calls, isEmpty);
+
+      pendingStatusCompleter.complete({
+        'household_status': 'pending',
+        'completeness': {'has_head_member': false},
+      });
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+
+      expect(calls, isEmpty);
+      expect(find.text('Pending review'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('invalid_head_conversion_error_banner')),
+        findsOneWidget,
+      );
+
+      // 3. Status lookup confirms Draft -> blank-relation member with no Head saves canonical 'Head'
+      calls.clear();
+      final draftStatusCompleter = Completer<Map<String, dynamic>?>();
+      MemberFormPage.testFetchHouseCompletionHandler = (_) =>
+          draftStatusCompleter.future;
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('loading-then-draft'),
+          home: MemberFormPage(
+            houseId: 'house-load-draft',
+            initialHouseStatus: 'draft',
+            existingMember: {
+              'id': 'member-blank-draft',
+              'row_version': 1,
+              'full_name': 'Basheer',
+              'gender': 'Male',
+              'relation': null,
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(relationField());
+      await tester.enterText(relationField(), '  head ');
+      await tester.pump(const Duration(seconds: 2));
+      expect(calls, isEmpty);
+
+      draftStatusCompleter.complete({
+        'household_status': 'draft',
+        'completeness': {'has_head_member': false},
+      });
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+
+      expect(calls, hasLength(1));
+      expect(calls.single['isEdit'], isTrue);
+      expect(calls.single['payload'], {'relation': 'Head'});
+      expect(find.text('Saved'), findsOneWidget);
+
+      // 4. Status lookup fails (throws) -> fail closed for Head conversion, while allowing valid non-Head updates
+      calls.clear();
+      MemberFormPage.testFetchHouseCompletionHandler = (_) async {
+        throw Exception('Lookup offline');
+      };
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('lookup-fails-blank'),
+          home: MemberFormPage(
+            houseId: 'house-lookup-fail',
+            initialHouseStatus: 'draft',
+            existingMember: {
+              'id': 'member-blank-fail',
+              'row_version': 3,
+              'full_name': 'Nisar',
+              'gender': 'Male',
+              'relation': null,
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Household status unconfirmed'), findsOneWidget);
+
+      await tester.ensureVisible(relationField());
+      await tester.enterText(relationField(), 'Head');
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+
+      expect(calls, isEmpty);
+      expect(find.text('Head relationship not saved'), findsOneWidget);
+      expect(
+        find.textContaining('Could not verify household status.'),
+        findsWidgets,
+      );
+
+      await tester.ensureVisible(occupationField());
+      await tester.enterText(occupationField(), 'Teacher');
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+
+      expect(calls, hasLength(1));
+      expect(calls.single['payload'], {'occupation': 'Teacher'});
+      expect(
+        find.text('Other changes saved — Head relationship not saved'),
+        findsOneWidget,
+      );
+
+      // Missing and invalid lookup statuses remain unconfirmed despite an initial Draft hint.
+      for (final response in <Map<String, dynamic>?>[
+        null,
+        {'household_status': 'unknown'},
+      ]) {
+        calls.clear();
+        MemberFormPage.testFetchHouseCompletionHandler = (_) async => response;
+        await tester.pumpWidget(
+          MaterialApp(
+            key: ValueKey(
+              'invalid-status-${response == null ? 'null' : 'value'}',
+            ),
+            home: MemberFormPage(
+              houseId: 'house-invalid-status',
+              initialHouseStatus: 'draft',
+              existingMember: {
+                'id': 'member-invalid-status',
+                'row_version': 4,
+                'full_name': 'Nisar',
+                'gender': 'Male',
+                'relation': null,
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Household status unconfirmed'), findsOneWidget);
+
+        await tester.ensureVisible(relationField());
+        await tester.enterText(relationField(), 'Head');
+        await tester.pump(const Duration(seconds: 2));
+        await tester.pumpAndSettle();
+
+        expect(calls, isEmpty);
+        expect(find.text('Head relationship not saved'), findsOneWidget);
+      }
+
+      // 5. Status lookup failure / pending still permits editing existing Head & ordinary non-Head relations
+      calls.clear();
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('lookup-fails-existing-head'),
+          home: MemberFormPage(
+            houseId: 'house-lookup-fail-head',
+            existingMember: {
+              'id': 'member-head-fail',
+              'row_version': 5,
+              'full_name': 'Hamsa',
+              'gender': 'Male',
+              'relation': 'Head',
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Member full name'),
+        'Hamsa P',
+      );
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+
+      expect(calls, hasLength(1));
+      expect(calls.single['isEdit'], isTrue);
+      expect(calls.single['payload'], {'full_name': 'Hamsa P'});
+      expect(find.text('Saved'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'MemberFormPage waits for its own status lookup before inserting a new Household Head',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        MemberFormPage.testVersionedSaveHandler = null;
+        MemberFormPage.testFetchHouseCompletionHandler = null;
+      });
+
+      final calls = <Map<String, dynamic>>[];
+      MemberFormPage.testVersionedSaveHandler =
+          (
+            payload, {
+            required bool isEdit,
+            String? recordId,
+            int? expectedRowVersion,
+          }) async {
+            calls.add({
+              'isEdit': isEdit,
+              'recordId': recordId,
+              'expectedRowVersion': expectedRowVersion,
+              'payload': Map<String, dynamic>.from(payload),
+            });
+            return {
+              'id': recordId ?? 'new-head',
+              'row_version': (expectedRowVersion ?? 0) + 1,
+            };
+          };
+
+      for (final status in ['draft', 'pending']) {
+        calls.clear();
+        final statusCompleter = Completer<Map<String, dynamic>?>();
+        MemberFormPage.testFetchHouseCompletionHandler = (_) =>
+            statusCompleter.future;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            key: ValueKey('new-head-wait-$status'),
+            home: MemberFormPage(
+              houseId: 'house-new-head-$status',
+              initialHouseStatus: 'draft',
+              isAddingHead: true,
+              initialHeadName: 'Hameed',
+              initialHouseHasHead: false,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byType(DropdownButtonFormField<String>).first);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Male').last);
+        await tester.pump(const Duration(seconds: 1));
+        await tester.pumpAndSettle();
+
+        expect(calls, isEmpty);
+        expect(find.text('Head relationship not saved'), findsOneWidget);
+
+        statusCompleter.complete({
+          'household_status': status,
+          'completeness': {'has_head_member': false},
+        });
+        await tester.pump(const Duration(seconds: 2));
+        await tester.pumpAndSettle();
+
+        expect(calls, hasLength(1));
+        expect(calls.single['isEdit'], isFalse);
+        expect(calls.single['payload']['full_name'], 'Hameed');
+        expect(calls.single['payload']['gender'], 'Male');
+        expect(calls.single['payload']['relation'], 'Head');
+      }
+
+      calls.clear();
+      MemberFormPage.testFetchHouseCompletionHandler = (_) async {
+        throw Exception('Status lookup offline');
+      };
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('new-head-status-failed'),
+          home: MemberFormPage(
+            houseId: 'house-new-head-failed',
+            initialHouseStatus: 'draft',
+            isAddingHead: true,
+            initialHeadName: 'Hameed',
+            initialHouseHasHead: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byType(DropdownButtonFormField<String>).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Male').last);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+
+      expect(calls, isEmpty);
+      expect(find.text('Household status unconfirmed'), findsOneWidget);
+      expect(find.text('Head relationship not saved'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'MembersListPage passes only fetched household status to MemberFormPage',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        MembersListPage.testFetchMembersHandler = null;
+        MembersListPage.testFetchStatusHandler = null;
+        MembersListPage.testFetchHouseDetailsHandler = null;
+        MembersListPage.testFetchCompletionHandler = null;
+        MemberFormPage.testVersionedSaveHandler = null;
+        MemberFormPage.testFetchHouseCompletionHandler = null;
+      });
+
+      final calls = <Map<String, dynamic>>[];
+      MemberFormPage.testVersionedSaveHandler =
+          (
+            payload, {
+            required bool isEdit,
+            String? recordId,
+            int? expectedRowVersion,
+          }) async {
+            calls.add({
+              'isEdit': isEdit,
+              'recordId': recordId,
+              'expectedRowVersion': expectedRowVersion,
+              'payload': Map<String, dynamic>.from(payload),
+            });
+            return {
+              'id': recordId ?? 'member-list-test',
+              'row_version': (expectedRowVersion ?? 0) + 1,
+            };
+          };
+      MembersListPage.testFetchMembersHandler = (_) async => [
+        {
+          'id': 'member-list-test',
+          'row_version': 12,
+          'full_name': 'Salim',
+          'gender': 'Male',
+          'relation': null,
+        },
+      ];
+      MembersListPage.testFetchHouseDetailsHandler = (_) async => {
+        'head_name': 'Salim',
+      };
+      MembersListPage.testFetchCompletionHandler = (_) async => null;
+
+      final listStatusCompleter = Completer<String?>();
+      MembersListPage.testFetchStatusHandler = (_) =>
+          listStatusCompleter.future;
+      final memberFormStatusCompleter = Completer<Map<String, dynamic>?>();
+      MemberFormPage.testFetchHouseCompletionHandler = (_) =>
+          memberFormStatusCompleter.future;
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('members-list-status-pending'),
+          home: MembersListPage(houseId: 'house-list-status'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('Edit Member'));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<MemberFormPage>(find.byType(MemberFormPage))
+            .initialHouseStatus,
+        isNull,
+      );
+      expect(find.text('Verifying household status…'), findsOneWidget);
+
+      final relationField = find.widgetWithText(
+        TextFormField,
+        'Head, Wife, Son, Daughter, Brother, Nephew, Uncle...',
+      );
+      await tester.ensureVisible(relationField);
+      await tester.enterText(relationField, 'Head');
+      await tester.pump(const Duration(seconds: 1));
+      expect(calls, isEmpty);
+
+      listStatusCompleter.complete('approved');
+      memberFormStatusCompleter.complete({
+        'household_status': 'approved',
+        'completeness': {'has_head_member': false},
+      });
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+      expect(calls, isEmpty);
+      expect(find.text('Approved'), findsWidgets);
+
+      await tester.enterText(relationField, 'Daughter');
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(calls, hasLength(1));
+      expect(calls.single['recordId'], 'member-list-test');
+      expect(calls.single['expectedRowVersion'], 12);
+      expect(calls.single['payload'], {'relation': 'Daughter'});
+      await tester.tap(find.byIcon(Icons.arrow_back_rounded));
+      await tester.pumpAndSettle();
+
+      for (final status in ['approved', 'pending']) {
+        calls.clear();
+        MembersListPage.testFetchStatusHandler = (_) async => status;
+        MemberFormPage.testFetchHouseCompletionHandler = (_) async => {
+          'household_status': status,
+          'completeness': {'has_head_member': false},
+        };
+
+        await tester.pumpWidget(
+          MaterialApp(
+            key: ValueKey('members-list-confirmed-$status'),
+            home: const MembersListPage(houseId: 'house-list-confirmed'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.text(status == 'approved' ? 'Approved' : 'Pending review'),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.byTooltip('Edit Member'));
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<MemberFormPage>(find.byType(MemberFormPage))
+              .initialHouseStatus,
+          status,
+        );
+
+        await tester.ensureVisible(relationField);
+        await tester.enterText(relationField, 'Head');
+        await tester.pump(const Duration(seconds: 1));
+        await tester.pumpAndSettle();
+        expect(calls, isEmpty);
+
+        await tester.enterText(relationField, 'Brother');
+        await tester.pump(const Duration(seconds: 1));
+        await tester.pumpAndSettle();
+        expect(calls, hasLength(1));
+        expect(calls.single['recordId'], 'member-list-test');
+        expect(calls.single['expectedRowVersion'], 12);
+        expect(calls.single['payload'], {'relation': 'Brother'});
+      }
+    },
+  );
+
+  testWidgets(
+    'Stage 2D: Staff Approved existing Head designation enforces UI eligibility, exact JWT-free Edge contract, confirmation/cancel, duplicate-tap guard, success refresh, and safe error handling',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() => StaffHouseholdManagementPage.testApiHandler = null);
+
+      const houseUuid = 'aaaaaaaa-1111-4222-8333-444444444100';
+      const muhammedUuid = '914348d3-baa6-4f83-a51d-e04b526bb8e4';
+
+      // 1-3. Ineligible scenarios must NOT render 'Designate as Household Head':
+      //      - Draft household
+      //      - Pending household
+      //      - Approved with is_approved=false
+      //      - Approved with existing Head
+      //      - Approved with expected_member_count = null
+      //      - Blank relation with name mismatch or missing row_version
+      final ineligibleConfigs = <Map<String, dynamic>>[
+        {
+          'label': 'draft',
+          'house': {'id': houseUuid, 'mahall_house_number': '#100', 'status': 'draft', 'is_approved': false},
+          'expected_count': 4,
+          'has_head': false,
+          'members': [
+            {'id': muhammedUuid, 'full_name': 'Muhammed', 'gender': 'Male', 'relation': null, 'row_version': 2},
+          ],
+        },
+        {
+          'label': 'pending',
+          'house': {'id': houseUuid, 'mahall_house_number': '#100', 'status': 'pending', 'is_approved': false},
+          'expected_count': 4,
+          'has_head': false,
+          'members': [
+            {'id': muhammedUuid, 'full_name': 'Muhammed', 'gender': 'Male', 'relation': null, 'row_version': 2},
+          ],
+        },
+        {
+          'label': 'approved_flag_false',
+          'house': {'id': houseUuid, 'mahall_house_number': '#100', 'status': 'approved', 'is_approved': false},
+          'expected_count': 4,
+          'has_head': false,
+          'members': [
+            {'id': muhammedUuid, 'full_name': 'Muhammed', 'gender': 'Male', 'relation': null, 'row_version': 2},
+          ],
+        },
+        {
+          'label': 'existing_head',
+          'house': {'id': houseUuid, 'mahall_house_number': '#100', 'status': 'approved', 'is_approved': true},
+          'expected_count': 4,
+          'has_head': true,
+          'members': [
+            {'id': 'existing-head-id', 'full_name': 'Muhammed', 'gender': 'Male', 'relation': 'Head', 'row_version': 1},
+            {'id': muhammedUuid, 'full_name': 'Muhammed', 'gender': 'Male', 'relation': null, 'row_version': 2},
+          ],
+        },
+        {
+          'label': 'null_expected_count',
+          'house': {'id': houseUuid, 'mahall_house_number': '#100', 'status': 'approved', 'is_approved': true},
+          'expected_count': null,
+          'has_head': false,
+          'members': [
+            {'id': muhammedUuid, 'full_name': 'Muhammed', 'gender': 'Male', 'relation': null, 'row_version': 2},
+          ],
+        },
+        {
+          'label': 'name_mismatch_and_missing_version',
+          'house': {'id': houseUuid, 'mahall_house_number': '#100', 'status': 'approved', 'is_approved': true},
+          'expected_count': 4,
+          'has_head': false,
+          'members': [
+            {'id': muhammedUuid, 'full_name': 'Other Name', 'gender': 'Male', 'relation': null, 'row_version': 2},
+            {'id': 'no-ver-id', 'full_name': 'Muhammed', 'gender': 'Male', 'relation': null},
+          ],
+        },
+      ];
+
+      for (final cfg in ineligibleConfigs) {
+        StaffHouseholdManagementPage.testApiHandler = (action, values) async {
+          final hasHead = cfg['has_head'] as bool;
+          final members = cfg['members'] as List<Map<String, dynamic>>;
+          final expCount = cfg['expected_count'] as int?;
+          return {
+            'household': cfg['house'],
+            'details': {
+              'id': 'hd-100',
+              'head_name': 'Muhammed',
+              'house_name': 'Baitul Noor',
+              'expected_member_count': expCount,
+              'row_version': 3,
+            },
+            'members': members,
+            'completeness': {
+              'expected_member_count': expCount,
+              'actual_member_count': members.length,
+              'head_member_count': hasHead ? 1 : 0,
+              'has_head_member': hasHead,
+              'head_member_valid': hasHead,
+              'head_name_matches': hasHead,
+              'all_members_entered': false,
+              'members_valid': true,
+              'incomplete_member_count': 0,
+              'household_complete': false,
+              'is_complete': false,
+            },
+          };
+        };
+
+        await tester.pumpWidget(
+          MaterialApp(
+            key: ValueKey('inelig-${cfg['label']}'),
+            home: StaffHouseholdManagementPage.buildStaffHouseholdDetailPage(
+              household: const {
+                'id': houseUuid,
+                'mahall_house_number': '#100',
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('Designate as Household Head'),
+          findsNothing,
+          reason: 'Should not show button for ${cfg['label']}',
+        );
+      }
+
+      // 4-8 & 11. Eligible Household #100 scenario (3 members, Muhammed blank relation v2 + Son + Daughter),
+      //           cancellation skips API, confirmation sends exact payload w/o staff_user_id,
+      //           duplicate clicks blocked while in flight, success refreshes existing record without inserting.
+      var muhammedRelation = null as String?;
+      var muhammedVersion = 2;
+      final designateCalls = <Map<String, dynamic>>[];
+      var getHouseholdCount = 0;
+      Completer<Map<String, dynamic>>? pendingDesignationCompleter;
+
+      StaffHouseholdManagementPage.testApiHandler = (action, values) async {
+        if (action == 'designate_approved_existing_head') {
+          designateCalls.add(Map<String, dynamic>.from(values));
+          final completer = pendingDesignationCompleter;
+          if (completer != null) {
+            return completer.future;
+          }
+          muhammedRelation = 'Head';
+          muhammedVersion = 3;
+          return {'ok': true};
+        }
+        getHouseholdCount++;
+        final hasHead = muhammedRelation == 'Head';
+        final currentMembers = [
+          {
+            'id': muhammedUuid,
+            'full_name': '  muhammed ',
+            'gender': 'Male',
+            'age': 48,
+            'relation': muhammedRelation,
+            'row_version': muhammedVersion,
+          },
+          {
+            'id': 'son-uuid',
+            'full_name': 'Salim',
+            'gender': 'Male',
+            'relation': 'Son',
+            'row_version': 1,
+          },
+          {
+            'id': 'dau-uuid',
+            'full_name': 'Fathima',
+            'gender': 'Female',
+            'relation': 'Daughter',
+            'row_version': 1,
+          },
+        ];
+        return {
+          'household': const {
+            'id': houseUuid,
+            'mahall_house_number': '#100',
+            'status': 'approved',
+            'is_approved': true,
+          },
+          'details': const {
+            'id': 'hd-100',
+            'head_name': 'Muhammed',
+            'house_name': 'Machingal',
+            'expected_member_count': 4,
+            'row_version': 5,
+          },
+          'members': currentMembers,
+          'completeness': {
+            'expected_member_count': 4,
+            'actual_member_count': 3,
+            'head_member_count': hasHead ? 1 : 0,
+            'has_head_member': hasHead,
+            'head_member_valid': hasHead,
+            'head_name_matches': hasHead,
+            'all_members_entered': false,
+            'members_valid': true,
+            'incomplete_member_count': 0,
+            'household_complete': false,
+            'is_complete': false,
+          },
+        };
+      };
+
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('eligible-house-100'),
+          home: StaffHouseholdManagementPage.buildStaffHouseholdDetailPage(
+            household: const {
+              'id': houseUuid,
+              'mahall_house_number': '#100',
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Only 1 button shown (specifically on Muhammed's card; not on Son or Daughter)
+      expect(find.text('Designate as Household Head'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('designate_existing_head_button_$muhammedUuid')),
+        findsOneWidget,
+      );
+      expect(find.text('Members (3)'), findsOneWidget);
+      expect(find.text('Expected members'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.ancestor(
+            of: find.text('Expected members'),
+            matching: find.byType(Row),
+          ),
+          matching: find.text('4'),
+        ),
+        findsOneWidget,
+      );
+
+      // Tap -> confirmation dialog names member + household + no new member creation; Cancel does NOT invoke Edge action
+      await tester.ensureVisible(find.text('Designate as Household Head'));
+      await tester.tap(find.text('Designate as Household Head'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Designate as Household Head?'), findsOneWidget);
+      expect(find.textContaining('muhammed'), findsWidgets);
+      expect(find.textContaining('#100'), findsWidgets);
+      expect(
+        find.textContaining('Does not create a new member record'),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(designateCalls, isEmpty);
+
+      // Re-open, confirm with pending Completer to verify exact payload & duplicate submission block
+      pendingDesignationCompleter = Completer<Map<String, dynamic>>();
+      await tester.tap(find.text('Designate as Household Head'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Designate as Head'));
+      await tester.pump();
+
+      expect(designateCalls, hasLength(1));
+      expect(designateCalls.single['house_id'], houseUuid);
+      expect(designateCalls.single['member_id'], muhammedUuid);
+      expect(designateCalls.single['expected_member_row_version'], 2);
+      expect(designateCalls.single.containsKey('staff_user_id'), isFalse);
+      expect(designateCalls.single.containsKey('p_staff_user_id'), isFalse);
+
+      // Button disabled while request in flight
+      final busyBtn = tester.widget<ButtonStyleButton>(
+        find.byKey(
+          const ValueKey('designate_existing_head_button_$muhammedUuid'),
+        ),
+      );
+      expect(busyBtn.onPressed, isNull);
+
+      muhammedRelation = 'Head';
+      muhammedVersion = 3;
+      pendingDesignationCompleter.complete({'ok': true});
+      pendingDesignationCompleter = null;
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('designated as Household Head'), findsOneWidget);
+      expect(find.text('Designate as Household Head'), findsNothing);
+      expect(find.text('Members (3)'), findsOneWidget);
+      expect(find.text('Household Head'), findsOneWidget);
+      expect(find.textContaining('Head'), findsWidgets);
+      expect(find.text('approved'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.ancestor(
+            of: find.text('Expected members'),
+            matching: find.byType(Row),
+          ),
+          matching: find.text('4'),
+        ),
+        findsOneWidget,
+      );
+      expect(getHouseholdCount, greaterThanOrEqualTo(2));
+
+      // 9. Stale row version / conflict refreshes household & displays safe conflict message (never success)
+      muhammedRelation = null;
+      muhammedVersion = 2;
+      designateCalls.clear();
+      var conflictTriggered = false;
+
+      StaffHouseholdManagementPage.testApiHandler = (action, values) async {
+        if (action == 'designate_approved_existing_head') {
+          designateCalls.add(Map<String, dynamic>.from(values));
+          conflictTriggered = true;
+          muhammedVersion = 3; // changed concurrently on server
+          throw Exception(
+            'The member record changed. Refresh the household and try again.',
+          );
+        }
+        return {
+          'household': const {
+            'id': houseUuid,
+            'mahall_house_number': '#100',
+            'status': 'approved',
+            'is_approved': true,
+          },
+          'details': const {
+            'id': 'hd-100',
+            'head_name': 'Muhammed',
+            'house_name': 'Machingal',
+            'expected_member_count': 4,
+            'row_version': 5,
+          },
+          'members': [
+            {
+              'id': muhammedUuid,
+              'full_name': 'Muhammed',
+              'gender': 'Male',
+              'relation': null,
+              'row_version': muhammedVersion,
+            },
+          ],
+          'completeness': const {
+            'expected_member_count': 4,
+            'actual_member_count': 1,
+            'head_member_count': 0,
+            'has_head_member': false,
+            'head_member_valid': false,
+            'head_name_matches': false,
+            'all_members_entered': false,
+            'members_valid': true,
+            'incomplete_member_count': 0,
+            'household_complete': false,
+            'is_complete': false,
+          },
+        };
+      };
+
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('stale-row-version-house-100'),
+          home: StaffHouseholdManagementPage.buildStaffHouseholdDetailPage(
+            household: const {
+              'id': houseUuid,
+              'mahall_house_number': '#100',
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Designate as Household Head'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Designate as Head'));
+      await tester.pumpAndSettle();
+
+      expect(conflictTriggered, isTrue);
+      expect(muhammedVersion, 3);
+      expect(
+        find.text(
+          'The member record changed elsewhere. Latest household details have been refreshed — please try again.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.textContaining('designated as Household Head'), findsNothing);
+
+      // 10. Unauthorized & raw internal DB/JWT leaks are sanitized safely
+      for (final errCase in <Map<String, String>>[
+        {
+          'raw': 'Forbidden: only active staff can designate an existing Household Head',
+          'expected': 'Only active Admin or Committee staff members can designate an existing Household Head.',
+        },
+        {
+          'raw': 'PostgrestException(message: sqlstate 42501 p_staff_user_id=abc Bearer eyJhbGciOiJIUzI1NiJ9)',
+          'expected': 'Only active Admin or Committee staff members can designate an existing Household Head.',
+        },
+        {
+          'raw': 'PostgrestException(message: internal leak https://secret.local eyJtoken stacktrace)',
+          'expected': 'Could not designate this member as Household Head. Please try again.',
+        },
+        {
+          'raw': 'Existing member name must match the household Head name',
+          'expected': 'Existing member full name must match the household Head Name.',
+        },
+        {
+          'raw': 'The existing member must have a valid gender before Head designation',
+          'expected': 'The existing member must have a valid gender before Head designation.',
+        },
+      ]) {
+        muhammedVersion = 2;
+        StaffHouseholdManagementPage.testApiHandler = (action, values) async {
+          if (action == 'designate_approved_existing_head') {
+            throw Exception(errCase['raw']!);
+          }
+          return {
+            'household': const {
+              'id': houseUuid,
+              'mahall_house_number': '#100',
+              'status': 'approved',
+              'is_approved': true,
+            },
+            'details': const {
+              'id': 'hd-100',
+              'head_name': 'Muhammed',
+              'house_name': 'Machingal',
+              'expected_member_count': 4,
+              'row_version': 5,
+            },
+            'members': [
+              {
+                'id': muhammedUuid,
+                'full_name': 'Muhammed',
+                'gender': 'Male',
+                'relation': null,
+                'row_version': 2,
+              },
+            ],
+            'completeness': const {
+              'expected_member_count': 4,
+              'actual_member_count': 1,
+              'head_member_count': 0,
+              'has_head_member': false,
+              'head_member_valid': false,
+              'head_name_matches': false,
+              'all_members_entered': false,
+              'members_valid': true,
+              'incomplete_member_count': 0,
+              'household_complete': false,
+              'is_complete': false,
+            },
+          };
+        };
+
+        await tester.pumpWidget(
+          MaterialApp(
+            key: ValueKey('err-${errCase['raw']}'),
+            home: StaffHouseholdManagementPage.buildStaffHouseholdDetailPage(
+              household: const {
+                'id': houseUuid,
+                'mahall_house_number': '#100',
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Designate as Household Head'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Designate as Head'));
+        await tester.pumpAndSettle();
+
+        expect(find.text(errCase['expected']!), findsOneWidget);
+        expect(find.textContaining('eyJ'), findsNothing);
+        expect(find.textContaining('Postgrest'), findsNothing);
+        expect(find.textContaining('designated as Household Head'), findsNothing);
+      }
+
+      // 11. Opening member detail view displays 'Designate as Household Head' and updates member relation in place
+      muhammedRelation = null;
+      muhammedVersion = 2;
+      designateCalls.clear();
+      StaffHouseholdManagementPage.testApiHandler = (action, values) async {
+        if (action == 'designate_approved_existing_head') {
+          designateCalls.add(Map<String, dynamic>.from(values));
+          muhammedRelation = 'Head';
+          muhammedVersion = 3;
+          return {'ok': true};
+        }
+        return {
+          'household': const {
+            'id': houseUuid,
+            'mahall_house_number': '#100',
+            'status': 'approved',
+            'is_approved': true,
+          },
+          'details': const {
+            'id': 'hd-100',
+            'head_name': 'Muhammed',
+            'house_name': 'Machingal',
+            'expected_member_count': 4,
+            'row_version': 5,
+          },
+          'members': [
+            {
+              'id': muhammedUuid,
+              'full_name': 'Muhammed',
+              'gender': 'Male',
+              'relation': muhammedRelation,
+              'row_version': muhammedVersion,
+            },
+          ],
+          'completeness': {
+            'expected_member_count': 4,
+            'actual_member_count': 1,
+            'head_member_count': muhammedRelation == 'Head' ? 1 : 0,
+            'has_head_member': muhammedRelation == 'Head',
+            'head_member_valid': muhammedRelation == 'Head',
+            'head_name_matches': muhammedRelation == 'Head',
+            'all_members_entered': false,
+            'members_valid': true,
+            'incomplete_member_count': 0,
+            'household_complete': false,
+            'is_complete': false,
+          },
+        };
+      };
+
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('member-detail-designate-house-100'),
+          home: StaffHouseholdManagementPage.buildStaffHouseholdDetailPage(
+            household: const {
+              'id': houseUuid,
+              'mahall_house_number': '#100',
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Muhammed').last);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('member_detail_designate_existing_head_button')),
+        findsOneWidget,
+      );
+
+      await tester.tap(
+        find.byKey(const ValueKey('member_detail_designate_existing_head_button')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Designate as Head'));
+      await tester.pumpAndSettle();
+
+      expect(designateCalls, hasLength(1));
+      expect(designateCalls.single['house_id'], houseUuid);
+      expect(designateCalls.single['member_id'], muhammedUuid);
+      expect(designateCalls.single['expected_member_row_version'], 2);
+      expect(
+        find.byKey(const ValueKey('member_detail_designate_existing_head_button')),
+        findsNothing,
+      );
+      expect(find.text('Head'), findsOneWidget);
+
+      await tester.tap(find.byIcon(Icons.arrow_back_rounded));
+      await tester.pumpAndSettle();
+      expect(find.text('Household Head'), findsOneWidget);
+      expect(find.text('Designate as Household Head'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Stage 2D.1 conflict refresh synchronizes member-detail eligibility and stale requests cannot overwrite it',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      const houseId = 'aaaaaaaa-1111-0222-8333-444444444100';
+      const memberId = '914348d3-baa6-0f83-a51d-e04b526bb8e4';
+      var request = 0;
+      StaffHouseholdManagementPage.testApiHandler = (action, values) async {
+        if (action == 'designate_approved_existing_head') {
+          throw Exception('The member record changed concurrently');
+        }
+        request++;
+        // The initial snapshot is eligible; the conflict reload has a Head,
+        // changed status/name, and a newer member row version.
+        final stale = request == 1;
+        return {
+          'household': {
+            'id': houseId,
+            'mahall_house_number': '#201',
+            'status': stale ? 'approved' : 'pending',
+            'is_approved': stale,
+          },
+          'details': {
+            'head_name': stale ? 'Nazeer' : 'Someone Else',
+            'expected_member_count': 2,
+          },
+          'members': [
+            {
+              'id': memberId,
+              'full_name': 'Nazeer',
+              'gender': 'Male',
+              'relation': null,
+              'row_version': stale ? 2 : 3,
+            },
+            if (!stale)
+              const {
+                'id': 'bbbbbbbb-1111-0222-8333-444444444101',
+                'full_name': 'Someone Else',
+                'gender': 'Male',
+                'relation': 'Head',
+                'row_version': 4,
+              },
+          ],
+          'completeness': {
+            'has_head_member': !stale,
+            'head_member_count': stale ? 0 : 1,
+          },
+        };
+      };
+      addTearDown(() => StaffHouseholdManagementPage.testApiHandler = null);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StaffHouseholdManagementPage.buildStaffHouseholdDetailPage(
+            household: const {'id': houseId, 'mahall_house_number': '#201'},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Nazeer').last);
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('member_detail_designate_existing_head_button')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Designate as Head'));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('member_detail_designate_existing_head_button')),
+        findsNothing,
+      );
+      expect(find.text('The member record changed elsewhere. Latest household details have been refreshed — please try again.'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Stage 2D.1 blocks conflicting refresh/designation and rejects non-canonical UUIDs',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      const validHouse = 'aaaaaaaa-1111-0222-8333-444444444100';
+      const validMember = '914348d3-baa6-0f83-a51d-e04b526bb8e4';
+      final refresh = Completer<Map<String, dynamic>>();
+      var householdRequests = 0;
+      var designationRequests = 0;
+      Map<String, dynamic> response(String house, String member) => {
+        'household': {
+          'id': house,
+          'mahall_house_number': '#202',
+          'status': 'approved',
+          'is_approved': true,
+        },
+        'details': {'head_name': 'Rashid', 'expected_member_count': 1},
+        'members': [
+          {
+            'id': member,
+            'full_name': 'Rashid',
+            'gender': 'Male',
+            'relation': null,
+            'row_version': 2,
+          },
+        ],
+        'completeness': const {'has_head_member': false, 'head_member_count': 0},
+      };
+      StaffHouseholdManagementPage.testApiHandler = (action, values) async {
+        if (action == 'designate_approved_existing_head') {
+          designationRequests++;
+          return {'ok': true};
+        }
+        householdRequests++;
+        if (householdRequests == 2) return refresh.future;
+        return response(validHouse, validMember);
+      };
+      addTearDown(() => StaffHouseholdManagementPage.testApiHandler = null);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StaffHouseholdManagementPage.buildStaffHouseholdDetailPage(
+            household: const {'id': validHouse, 'mahall_house_number': '#202'},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Refresh details'));
+      await tester.pump();
+      final blockedButton = tester.widget<ButtonStyleButton>(
+        find.byKey(const ValueKey('designate_existing_head_button_$validMember')),
+      );
+      expect(blockedButton.onPressed, isNull);
+      expect(designationRequests, 0);
+      refresh.complete(response(validHouse, validMember));
+      await tester.pumpAndSettle();
+
+      // UUID version is intentionally unrestricted, but both IDs must be canonical.
+      for (final ids in [
+        ('not-a-uuid', validMember),
+        (validHouse, 'also-not-a-uuid'),
+      ]) {
+        StaffHouseholdManagementPage.testApiHandler = (action, values) async =>
+            response(ids.$1, ids.$2);
+        await tester.pumpWidget(
+          MaterialApp(
+            key: ValueKey(ids),
+            home: StaffHouseholdManagementPage.buildStaffHouseholdDetailPage(
+              household: {'id': ids.$1, 'mahall_house_number': '#202'},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Members (1)'), findsOneWidget);
+        expect(find.text('Rashid'), findsWidgets);
+        expect(find.text('Designate as Household Head'), findsNothing);
+      }
+    },
+  );
+
+  testWidgets(
+    'Stage 2D.1 retains refreshed Head data when dashboard notification fails after success',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      const houseId = 'aaaaaaaa-1111-0222-8333-444444444100';
+      const memberId = '914348d3-baa6-0f83-a51d-e04b526bb8e4';
+      var designated = false;
+      StaffHouseholdManagementPage.testApiHandler = (action, values) async {
+        if (action == 'designate_approved_existing_head') {
+          designated = true;
+          return {'ok': true};
+        }
+        return {
+          'household': const {
+            'id': houseId,
+            'mahall_house_number': '#203',
+            'status': 'approved',
+            'is_approved': true,
+          },
+          'details': const {'head_name': 'Salman', 'expected_member_count': 1},
+          'members': [
+            {
+              'id': memberId,
+              'full_name': 'Salman',
+              'gender': 'Male',
+              'relation': designated ? 'Head' : null,
+              'row_version': designated ? 3 : 2,
+            },
+          ],
+          'completeness': {
+            'has_head_member': designated,
+            'head_member_count': designated ? 1 : 0,
+          },
+        };
+      };
+      addTearDown(() => StaffHouseholdManagementPage.testApiHandler = null);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StaffHouseholdManagementPage.buildStaffHouseholdDetailPage(
+            household: const {'id': houseId, 'mahall_house_number': '#203'},
+            onStatusChanged: () async => throw Exception('dashboard unavailable'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Designate as Household Head'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Designate as Head'));
+      await tester.pumpAndSettle();
+      expect(find.text('Household Head'), findsOneWidget);
+      expect(find.text('Designate as Household Head'), findsNothing);
+      expect(find.textContaining('dashboard could not be refreshed'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Stage 2D.2 maps stable Head-designation error codes without exposing database details',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() => StaffHouseholdManagementPage.testApiHandler = null);
+
+      const houseId = 'aaaaaaaa-1111-0222-8333-444444444100';
+      const memberId = '914348d3-baa6-0f83-a51d-e04b526bb8e4';
+      const generic = 'The Head designation could not be completed.';
+      final cases = <Map<String, String>>[
+        {
+          'code': 'HEAD_NAME_MISMATCH',
+          'expected': 'Existing member full name must match the household Head Name.',
+        },
+        {
+          'code': 'MEMBER_GENDER_INVALID',
+          'expected': 'The existing member must have a valid gender before Head designation.',
+        },
+        {
+          'code': 'STALE_MEMBER_ROW_VERSION',
+          'expected': 'The member record changed elsewhere. Latest household details have been refreshed \u2014 please try again.',
+        },
+        {
+          'code': 'HOUSEHOLD_HEAD_EXISTS',
+          'expected': 'A Household Head already exists for this household.',
+        },
+        {
+          'code': 'HOUSEHOLD_NO_LONGER_ELIGIBLE',
+          'expected': 'Existing Head designation is restricted to eligible Approved households.',
+        },
+        {
+          'code': 'MEMBER_NOT_FOUND_OR_INELIGIBLE',
+          'expected': 'The selected member is no longer eligible for Head designation.',
+        },
+        {
+          'code': 'UNAUTHORIZED_STAFF',
+          'expected': 'Only active Admin or Committee staff members can designate an existing Household Head.',
+        },
+      ];
+
+      Map<String, dynamic> householdResponse() => {
+        'household': const {
+          'id': houseId,
+          'mahall_house_number': '#204',
+          'status': 'approved',
+          'is_approved': true,
+        },
+        'details': const {'head_name': 'Ibrahim', 'expected_member_count': 1},
+        'members': const [
+          {
+            'id': memberId,
+            'full_name': 'Ibrahim',
+            'gender': 'Male',
+            'relation': null,
+            'row_version': 2,
+          },
+        ],
+        'completeness': const {'has_head_member': false, 'head_member_count': 0},
+      };
+
+      for (final errorCase in cases) {
+        StaffHouseholdManagementPage.testApiHandler = (action, values) async {
+          if (action == 'designate_approved_existing_head') {
+            return {'success': false, 'error': generic, 'code': errorCase['code']};
+          }
+          return householdResponse();
+        };
+        await tester.pumpWidget(
+          MaterialApp(
+            key: ValueKey(errorCase['code']),
+            home: StaffHouseholdManagementPage.buildStaffHouseholdDetailPage(
+              household: const {'id': houseId, 'mahall_house_number': '#204'},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Designate as Household Head'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Designate as Head'));
+        await tester.pumpAndSettle();
+        expect(find.text(errorCase['expected']!), findsOneWidget);
+        expect(find.text(generic), findsNothing);
+      }
+
+      StaffHouseholdManagementPage.testApiHandler = (action, values) async {
+        if (action == 'designate_approved_existing_head') {
+          return {
+            'success': false,
+            'error': 'PostgrestException: sqlstate 23514 https://db.internal eyJsecret',
+            'code': 'UNKNOWN_DESIGNATION_ERROR',
+          };
+        }
+        return householdResponse();
+      };
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('unknown-designation-error'),
+          home: StaffHouseholdManagementPage.buildStaffHouseholdDetailPage(
+            household: const {'id': houseId, 'mahall_house_number': '#204'},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Designate as Household Head'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Designate as Head'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Could not designate this member as Household Head. Please try again.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Postgrest'), findsNothing);
+      expect(find.textContaining('eyJsecret'), findsNothing);
     },
   );
 }

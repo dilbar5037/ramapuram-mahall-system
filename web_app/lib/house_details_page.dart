@@ -44,11 +44,19 @@ class HouseDetailsPage extends StatefulWidget {
   static Future<Map<String, dynamic>?> Function(String houseId)?
   testLoadHouseDefaultsHandler;
 
+  /// Visible for testing: mock hook for loading initial completeness/status.
+  @visibleForTesting
+  static Future<Map<String, dynamic>?> Function(String houseId)?
+  testFetchCompletionStatusHandler;
+
+  final String? initialHouseStatus;
+
   const HouseDetailsPage({
     super.key,
     required this.houseId,
     required this.houseNumber,
     this.existingData,
+    this.initialHouseStatus,
   });
 
   @override
@@ -61,7 +69,7 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
       'id, house_id, mahall_house_number, head_name, father_name, '
       'father_alive, house_name, mahall_ward_number, locality, '
       'phone_number, whatsapp_number, house_type, '
-      'ration_card_type, row_version, updated_at';
+      'ration_card_type, expected_member_count, row_version, updated_at';
   static const List<String> _mutableFieldKeys = [
     'head_name',
     'father_name',
@@ -73,6 +81,7 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
     'whatsapp_number',
     'house_type',
     'ration_card_type',
+    'expected_member_count',
   ];
 
   final _formKey = GlobalKey<FormState>();
@@ -83,6 +92,7 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
   final _houseNameController = TextEditingController();
   final _phoneController = TextEditingController();
   final _whatsAppNumberController = TextEditingController();
+  final _expectedMemberCountController = TextEditingController();
 
   // ── Dropdown state ─────────────────────────────────────────
   String? _houseType;
@@ -111,6 +121,9 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
 
   _AutosaveFeedbackState _feedbackState = _AutosaveFeedbackState.idle;
   String? _errorDetail;
+  String _householdStatus = 'draft';
+  Map<String, dynamic>? _completeness;
+  String? _validationWarning;
 
   bool get _isEditMode => widget.existingData != null;
   bool get _isWriting => _activeWriteFuture != null || _reloading;
@@ -177,6 +190,10 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
   @override
   void initState() {
     super.initState();
+    if (widget.initialHouseStatus != null &&
+        widget.initialHouseStatus!.trim().isNotEmpty) {
+      _householdStatus = widget.initialHouseStatus!.trim();
+    }
     final d = widget.existingData;
     if (d != null) {
       _applyRecordToForm(d);
@@ -184,6 +201,7 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
       _lastSyncedValues = _captureCurrentValues();
       _loadParentHouseDefaults();
     }
+    unawaited(_loadCompletionStatus());
 
     _headNameController.addListener(
       () => _onTextFieldChanged('head_name'),
@@ -200,6 +218,9 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
     _whatsAppNumberController.addListener(
       () => _onTextFieldChanged('whatsapp_number'),
     );
+    _expectedMemberCountController.addListener(
+      () => _onTextFieldChanged('expected_member_count'),
+    );
   }
 
   void _applyRecordToForm(Map<String, dynamic> d) {
@@ -214,6 +235,8 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
       _locality = _cleanText(d['locality']);
       _phoneController.text = d['phone_number']?.toString() ?? '';
       _whatsAppNumberController.text = d['whatsapp_number']?.toString() ?? '';
+      final expectedCount = _parsePositiveInt(d['expected_member_count']);
+      _expectedMemberCountController.text = expectedCount?.toString() ?? '';
 
       _houseType = _valid(d['house_type'], _houseTypes);
       _rationCardType = _valid(d['ration_card_type'], _rationCardTypes);
@@ -231,10 +254,55 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
       _attemptedInsertSnapshots.clear();
       _userEditedFields.clear();
       _errorDetail = null;
+      _validationWarning = null;
       _feedbackState = _AutosaveFeedbackState.idle;
     } finally {
       _suppressControllerListeners = false;
     }
+  }
+
+  Future<void> _loadCompletionStatus() async {
+    try {
+      final Map<String, dynamic>? comp;
+      if (HouseDetailsPage.testFetchCompletionStatusHandler != null) {
+        comp = await HouseDetailsPage.testFetchCompletionStatusHandler!(
+          widget.houseId,
+        );
+      } else if (HouseDetailsPage.testSaveHandler != null ||
+          HouseDetailsPage.testVersionedSaveHandler != null) {
+        comp = null;
+      } else {
+        final raw = await Supabase.instance.client.rpc(
+          'get_household_completion_status',
+          params: {'p_house_id': widget.houseId},
+        );
+        comp = raw is Map ? Map<String, dynamic>.from(raw) : null;
+      }
+      if (comp == null || !mounted) return;
+      _applyCompletionPayload(comp);
+    } catch (_) {}
+  }
+
+  void _applyCompletionPayload(Map<String, dynamic> raw) {
+    final nextStatus = _cleanText(raw['household_status'] ?? raw['status']);
+    final nextCompleteness = raw['completeness'] is Map
+        ? Map<String, dynamic>.from(raw['completeness'] as Map)
+        : (raw.containsKey('all_members_entered')
+              ? Map<String, dynamic>.from(raw)
+              : null);
+    if (!mounted) {
+      if (nextStatus != null) _householdStatus = nextStatus;
+      if (nextCompleteness != null) _completeness = nextCompleteness;
+      return;
+    }
+    setState(() {
+      if (nextStatus != null) {
+        _householdStatus = nextStatus;
+      }
+      if (nextCompleteness != null) {
+        _completeness = nextCompleteness;
+      }
+    });
   }
 
   Future<void> _loadParentHouseDefaults() async {
@@ -285,6 +353,65 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
     return null;
   }
 
+  static const int _maxExpectedMemberCount = 2147483647;
+
+  int? _parsePositiveInt(dynamic value) {
+    if (value is int) {
+      return value >= 1 && value <= _maxExpectedMemberCount ? value : null;
+    }
+    if (value is num) {
+      if (value != value.truncateToDouble()) return null;
+      final asInt = value.toInt();
+      return asInt >= 1 && asInt <= _maxExpectedMemberCount ? asInt : null;
+    }
+    if (value is String) {
+      final trimmed = value.trim();
+      if (trimmed.isEmpty) return null;
+      final parsed = int.tryParse(trimmed);
+      return (parsed != null &&
+              parsed >= 1 &&
+              parsed <= _maxExpectedMemberCount)
+          ? parsed
+          : null;
+    }
+    return null;
+  }
+
+  String? _computeValidationWarning() {
+    final rawCount = _expectedMemberCountController.text.trim();
+    final isSubmittedOrApproved =
+        _householdStatus == 'pending' || _householdStatus == 'approved';
+    if (isSubmittedOrApproved &&
+        rawCount.isEmpty &&
+        _parsePositiveInt(_lastSyncedValues['expected_member_count']) != null) {
+      return 'Expected Number of Members cannot be left blank once in Pending review or Approved.';
+    }
+    if (rawCount.isNotEmpty && _parsePositiveInt(rawCount) == null) {
+      final parsedRaw = int.tryParse(rawCount);
+      if (parsedRaw != null && parsedRaw > _maxExpectedMemberCount) {
+        return 'Expected member count cannot exceed $_maxExpectedMemberCount.';
+      }
+      return 'Expected member count must be 1 or more (including the head).';
+    }
+    if (_completeness?['has_head_member'] == true &&
+        _cleanText(_headNameController.text) == null) {
+      return 'Head Name cannot be left blank while a Household Head member is registered.';
+    }
+    if (isSubmittedOrApproved) {
+      if (_cleanText(_headNameController.text) == null) {
+        return 'Head Name cannot be left blank once in Pending review or Approved.';
+      }
+      if (_cleanText(_houseNameController.text) == null) {
+        return 'House Name cannot be left blank once in Pending review or Approved.';
+      }
+      final phone = _cleanText(_phoneController.text);
+      if (phone == null || !RegExp(r'^[6-9]\d{9}$').hasMatch(phone)) {
+        return 'Enter a valid 10-digit Indian mobile number for Household Contact Phone.';
+      }
+    }
+    return null;
+  }
+
   Map<String, dynamic> _captureCurrentValues() {
     return <String, dynamic>{
       'head_name': _cleanText(_headNameController.text),
@@ -297,6 +424,9 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
       'whatsapp_number': _cleanText(_whatsAppNumberController.text),
       'house_type': _houseType,
       'ration_card_type': _rationCardType,
+      'expected_member_count': _parsePositiveInt(
+        _expectedMemberCountController.text,
+      ),
     };
   }
 
@@ -311,7 +441,9 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
     return changes;
   }
 
-  bool _hasUnsavedChanges() => _computeChangedFields().isNotEmpty;
+  bool _hasUnsavedChanges() =>
+      _computeChangedFields().isNotEmpty ||
+      _computeValidationWarning() != null;
 
   bool get _canPopImmediately =>
       _forceAllowPop ||
@@ -339,6 +471,7 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
     _houseNameController.dispose();
     _phoneController.dispose();
     _whatsAppNumberController.dispose();
+    _expectedMemberCountController.dispose();
     super.dispose();
   }
 
@@ -353,6 +486,18 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
   void _onDropdownChanged() {
     if (_hasVersionConflict) return;
     _debounceTimer?.cancel();
+    final warning = _computeValidationWarning();
+    if (warning != null) {
+      if (mounted) {
+        setState(() {
+          _validationWarning = warning;
+        });
+      }
+      return;
+    }
+    if (mounted && _validationWarning != null) {
+      setState(() => _validationWarning = null);
+    }
     if (!_hasUnsavedChanges()) {
       if (!_isWriting && mounted) {
         setState(() {
@@ -369,10 +514,24 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
 
   void _scheduleDebouncedAutosave() {
     _debounceTimer?.cancel();
+    final warning = _computeValidationWarning();
+    if (warning != null) {
+      if (mounted) {
+        setState(() {
+          _errorDetail = null;
+          _validationWarning = warning;
+          if (!_isWriting) {
+            _feedbackState = _AutosaveFeedbackState.pending;
+          }
+        });
+      }
+      return;
+    }
     if (!_hasUnsavedChanges()) {
       if (!_isWriting && mounted) {
         setState(() {
           _errorDetail = null;
+          _validationWarning = null;
           _feedbackState = _hasSavedInSession
               ? _AutosaveFeedbackState.saved
               : _AutosaveFeedbackState.idle;
@@ -383,6 +542,7 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
     if (mounted) {
       setState(() {
         _errorDetail = null;
+        _validationWarning = null;
         if (!_isWriting) {
           _feedbackState = _AutosaveFeedbackState.pending;
         }
@@ -390,6 +550,7 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
     }
     _debounceTimer = Timer(_autosaveDebounceDuration, () {
       if (!mounted || _hasVersionConflict) return;
+      if (_computeValidationWarning() != null) return;
       if (_hasUnsavedChanges()) {
         unawaited(_enqueueWrite(rethrowError: false));
       }
@@ -413,7 +574,10 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
     _activeWriteFuture = completer.future;
 
     try {
-      while (_needsAnotherWritePass && mounted && !_hasVersionConflict) {
+      while (_needsAnotherWritePass &&
+          mounted &&
+          !_hasVersionConflict &&
+          _computeValidationWarning() == null) {
         _needsAnotherWritePass = false;
         final snapshot = _captureCurrentValues();
         final changed = _computeChangedFields(snapshot);
@@ -563,12 +727,33 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
       };
     }
 
-    final inserted = await Supabase.instance.client
-        .from('house_details')
-        .insert(payload)
-        .select('id, row_version, updated_at, mahall_ward_number, locality')
-        .single();
-    return Map<String, dynamic>.from(inserted);
+    final updates = Map<String, dynamic>.from(payload)
+      ..remove('house_id')
+      ..remove('mahall_house_number');
+
+    try {
+      final raw = await Supabase.instance.client.rpc(
+        'autosave_house_details',
+        params: {
+          'p_house_id': widget.houseId,
+          'p_expected_row_version': null,
+          'p_updates': updates,
+        },
+      );
+      final rpcMap = raw is Map
+          ? Map<String, dynamic>.from(raw)
+          : <String, dynamic>{};
+      _applyCompletionPayload(rpcMap);
+      final details = rpcMap['details'] is Map
+          ? Map<String, dynamic>.from(rpcMap['details'] as Map)
+          : rpcMap;
+      return details;
+    } on PostgrestException catch (error) {
+      if (error.code == '40001') {
+        throw const _VersionConflictException();
+      }
+      rethrow;
+    }
   }
 
   Future<Map<String, dynamic>?> _executeUpdate(
@@ -596,16 +781,29 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
       throw const _VersionConflictException();
     }
 
-    final updated = await Supabase.instance.client
-        .from('house_details')
-        .update(payload)
-        .eq('id', _recordId!)
-        .eq('house_id', widget.houseId)
-        .eq('row_version', expectedVersion)
-        .select('id, row_version, updated_at, mahall_ward_number, locality')
-        .maybeSingle();
-
-    return updated != null ? Map<String, dynamic>.from(updated) : null;
+    try {
+      final raw = await Supabase.instance.client.rpc(
+        'autosave_house_details',
+        params: {
+          'p_house_id': widget.houseId,
+          'p_expected_row_version': expectedVersion,
+          'p_updates': payload,
+        },
+      );
+      final rpcMap = raw is Map
+          ? Map<String, dynamic>.from(raw)
+          : <String, dynamic>{};
+      _applyCompletionPayload(rpcMap);
+      final details = rpcMap['details'] is Map
+          ? Map<String, dynamic>.from(rpcMap['details'] as Map)
+          : rpcMap;
+      return details.isNotEmpty ? details : null;
+    } on PostgrestException catch (error) {
+      if (error.code == '40001') {
+        return null;
+      }
+      rethrow;
+    }
   }
 
   Future<Map<String, dynamic>?> _fetchLatestDetailsRow() async {
@@ -707,6 +905,10 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
 
     _lastSyncedValues = nextSynced;
     _hasSavedInSession = true;
+    if (savedRow.containsKey('household_status') ||
+        savedRow.containsKey('completeness')) {
+      _applyCompletionPayload(savedRow);
+    }
   }
 
   bool _rowHasDifferentValues(
@@ -721,6 +923,7 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
         'house_type' => _valid(row[key], _houseTypes),
         'ration_card_type' => _valid(row[key], _rationCardTypes),
         'mahall_ward_number' => _valid(row[key], _wardNumbers),
+        'expected_member_count' => _parsePositiveInt(row[key]),
         _ => _cleanText(row[key]),
       };
       if (allowServerSyncedWardLocality &&
@@ -815,14 +1018,19 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
         await _activeWriteFuture;
       }
 
-      if (mounted && !_hasVersionConflict && _hasUnsavedChanges()) {
+      if (mounted &&
+          !_hasVersionConflict &&
+          _computeValidationWarning() == null &&
+          _hasUnsavedChanges()) {
         await _enqueueWrite(rethrowError: false);
       }
 
       if (!mounted) return;
 
+      final activeWarning = _computeValidationWarning();
       if (_hasVersionConflict ||
           _feedbackState == _AutosaveFeedbackState.error ||
+          activeWarning != null ||
           _hasUnsavedChanges()) {
         final isConflict = _hasVersionConflict;
         final discardAndLeave = await showDialog<bool>(
@@ -838,6 +1046,8 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
               isConflict
                   ? 'Record changed elsewhere; reload to avoid overwriting newer information.\n\n'
                         'Stay on this page to reload the latest details, or leave and discard your conflicting local edits.'
+                  : activeWarning != null
+                  ? '$activeWarning\n\nStay to fix and save this value, or leave and discard your unsaved edits.'
                   : 'Could not save your latest changes (${_errorDetail ?? 'connection problem'}).\n\n'
                         'Stay to retry saving, or leave and discard your unsaved edits.',
             ),
@@ -966,7 +1176,10 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
     List<TextInputFormatter>? formatters,
     int maxLines = 1,
     bool required = false,
+    bool readOnly = false,
+    bool enabled = true,
     String? hint,
+    String? helperText,
     String? Function(String?)? extraValidator,
   }) {
     return Padding(
@@ -980,19 +1193,28 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
             keyboardType: keyboardType,
             inputFormatters: formatters,
             maxLines: maxLines,
+            readOnly: readOnly,
+            enabled: enabled,
             textCapitalization: keyboardType == TextInputType.text
                 ? TextCapitalization.words
                 : TextCapitalization.none,
-            style: const TextStyle(fontSize: 14, color: Color(0xFF111827)),
+            style: TextStyle(
+              fontSize: 14,
+              color: enabled ? const Color(0xFF111827) : const Color(0xFF6B7280),
+            ),
             decoration: InputDecoration(
               hintText: hint,
+              helperText: helperText,
+              helperMaxLines: 3,
               hintStyle: const TextStyle(
                 color: Color(0xFFBBBBBB),
                 fontSize: 13,
               ),
               prefixIcon: Icon(icon, color: _green, size: 18),
               filled: true,
-              fillColor: const Color(0xFFF9FAFB),
+              fillColor: enabled
+                  ? const Color(0xFFF9FAFB)
+                  : const Color(0xFFF3F4F6),
               contentPadding: const EdgeInsets.symmetric(
                 horizontal: 16,
                 vertical: 16,
@@ -1093,6 +1315,17 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
     );
   }
 
+  String _householdCompletionLabel() {
+    switch (_householdStatus) {
+      case 'approved':
+        return 'Approved';
+      case 'pending':
+        return 'Pending review';
+      default:
+        return 'Incomplete — missing information';
+    }
+  }
+
   Widget _buildSaveStatusBanner() {
     late final Color bgColor;
     late final Color borderColor;
@@ -1100,40 +1333,64 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
     late final IconData icon;
     late final String title;
 
-    switch (_feedbackState) {
-      case _AutosaveFeedbackState.idle:
-        bgColor = const Color(0xFFF3F4F6);
-        borderColor = const Color(0xFFE5E7EB);
-        textColor = const Color(0xFF4B5563);
-        icon = Icons.cloud_queue_outlined;
-        title = 'Changes save automatically as a draft';
-      case _AutosaveFeedbackState.pending:
-      case _AutosaveFeedbackState.saving:
-        bgColor = const Color(0xFFF0FDF4);
-        borderColor = const Color(0xFFBBF7D0);
-        textColor = _green;
-        icon = Icons.sync_rounded;
-        title = 'Saving…';
-      case _AutosaveFeedbackState.saved:
-        bgColor = const Color(0xFFE8F5E9);
-        borderColor = const Color(0xFFA5D6A7);
-        textColor = _green;
-        icon = Icons.cloud_done_outlined;
-        title = 'All changes saved';
-      case _AutosaveFeedbackState.error:
-        bgColor = const Color(0xFFFEF2F2);
-        borderColor = const Color(0xFFFECACA);
-        textColor = const Color(0xFFB91C1C);
-        icon = Icons.cloud_off_rounded;
-        title = 'Save failed / connection problem';
-      case _AutosaveFeedbackState.conflict:
-        bgColor = const Color(0xFFFFFBEB);
-        borderColor = const Color(0xFFFDE68A);
-        textColor = const Color(0xFFB45309);
-        icon = Icons.warning_amber_rounded;
-        title =
-            'Record changed elsewhere; reload to avoid overwriting newer information.';
+    final hasValidationWarning =
+        _validationWarning != null && _validationWarning!.isNotEmpty;
+
+    if (hasValidationWarning &&
+        _feedbackState != _AutosaveFeedbackState.error &&
+        _feedbackState != _AutosaveFeedbackState.conflict) {
+      bgColor = const Color(0xFFFFFBEB);
+      borderColor = const Color(0xFFFDE68A);
+      textColor = const Color(0xFFB45309);
+      icon = Icons.info_outline_rounded;
+      title = 'Waiting for valid value';
+    } else {
+      switch (_feedbackState) {
+        case _AutosaveFeedbackState.idle:
+          bgColor = const Color(0xFFF3F4F6);
+          borderColor = const Color(0xFFE5E7EB);
+          textColor = const Color(0xFF4B5563);
+          icon = Icons.cloud_queue_outlined;
+          title = 'Changes save automatically';
+        case _AutosaveFeedbackState.pending:
+        case _AutosaveFeedbackState.saving:
+          bgColor = const Color(0xFFF0FDF4);
+          borderColor = const Color(0xFFBBF7D0);
+          textColor = _green;
+          icon = Icons.sync_rounded;
+          title = 'Saving…';
+        case _AutosaveFeedbackState.saved:
+          bgColor = const Color(0xFFE8F5E9);
+          borderColor = const Color(0xFFA5D6A7);
+          textColor = _green;
+          icon = Icons.cloud_done_outlined;
+          title = 'Saved';
+        case _AutosaveFeedbackState.error:
+          bgColor = const Color(0xFFFEF2F2);
+          borderColor = const Color(0xFFFECACA);
+          textColor = const Color(0xFFB91C1C);
+          icon = Icons.cloud_off_rounded;
+          title = 'Save failed — retry';
+        case _AutosaveFeedbackState.conflict:
+          bgColor = const Color(0xFFFFFBEB);
+          borderColor = const Color(0xFFFDE68A);
+          textColor = const Color(0xFFB45309);
+          icon = Icons.warning_amber_rounded;
+          title =
+              'Record changed elsewhere; reload to avoid overwriting newer information.';
+      }
     }
+
+    final incompleteCount =
+        (_completeness?['incomplete_member_count'] as num?)?.toInt() ?? 0;
+    final allMembersEntered =
+        _completeness?['all_members_entered'] == true &&
+        _completeness?['members_valid'] == true &&
+        _completeness?['has_head_member'] == true &&
+        _completeness?['head_member_valid'] == true &&
+        _completeness?['head_name_matches'] == true &&
+        incompleteCount == 0;
+    final completionLabel = _householdCompletionLabel();
 
     return Container(
       key: const ValueKey('house_details_autosave_status'),
@@ -1147,7 +1404,9 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          if (_feedbackState == _AutosaveFeedbackState.saving || _reloading)
+          if ((_feedbackState == _AutosaveFeedbackState.saving &&
+                  !hasValidationWarning) ||
+              _reloading)
             SizedBox(
               width: 16,
               height: 16,
@@ -1171,7 +1430,44 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
                     color: textColor,
                   ),
                 ),
-                if (_feedbackState == _AutosaveFeedbackState.error &&
+                Padding(
+                  padding: const EdgeInsets.only(top: 3),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      Text(
+                        completionLabel,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                          color: textColor.withValues(alpha: 0.9),
+                        ),
+                      ),
+                      if (allMembersEntered && _householdStatus == 'draft')
+                        const Text(
+                          '• All household members entered',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                            color: _green,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                if (hasValidationWarning)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 3),
+                    child: Text(
+                      _validationWarning!,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: textColor.withValues(alpha: 0.95),
+                      ),
+                    ),
+                  )
+                else if (_feedbackState == _AutosaveFeedbackState.error &&
                     _errorDetail != null &&
                     _errorDetail!.isNotEmpty)
                   Padding(
@@ -1303,6 +1599,9 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
                           icon: Icons.person_outline_rounded,
                           required: true,
                           hint: 'Family head name',
+                          helperText: _completeness?['has_head_member'] == true
+                              ? 'Synchronized with your registered Household Head member.'
+                              : 'Must match the Full Name on your Household Head member record.',
                         ),
                         _field(
                           controller: _fatherNameController,
@@ -1408,6 +1707,44 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
                     _sectionCard(
                       title: 'HOUSE INFORMATION',
                       children: [
+                        _field(
+                          controller: _expectedMemberCountController,
+                          label: 'Expected Number of Members',
+                          icon: Icons.groups_outlined,
+                          keyboardType: TextInputType.number,
+                          formatters: [FilteringTextInputFormatter.digitsOnly],
+                          required: true,
+                          hint: 'Total members including household head (min 1)',
+                          helperText: (_householdStatus == 'pending' ||
+                                  _householdStatus == 'approved')
+                              ? 'Total members in this household (including the head). Updating this does not change existing member records or your household status.'
+                              : 'Count everyone in this household, including the head. Your household automatically moves to Pending review once all details and members are entered.',
+                          extraValidator: (v) {
+                            final trimmed = v?.trim() ?? '';
+                            if (trimmed.isEmpty) {
+                              final isSubmittedOrApproved =
+                                  _householdStatus == 'pending' ||
+                                  _householdStatus == 'approved';
+                              if (isSubmittedOrApproved &&
+                                  _parsePositiveInt(
+                                        _lastSyncedValues[
+                                            'expected_member_count'],
+                                      ) !=
+                                      null) {
+                                return 'Enter 1 or more (cannot be left blank once submitted or approved)';
+                              }
+                              return null;
+                            }
+                            final parsed = int.tryParse(trimmed);
+                            if (parsed == null || parsed < 1) {
+                              return 'Enter 1 or more (including household head)';
+                            }
+                            if (parsed > _maxExpectedMemberCount) {
+                              return 'Cannot exceed $_maxExpectedMemberCount';
+                            }
+                            return null;
+                          },
+                        ),
                         _dropdown(
                           label: 'House Type',
                           icon: Icons.house_rounded,

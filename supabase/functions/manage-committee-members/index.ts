@@ -40,8 +40,9 @@ function jsonErr(
   message: string,
   status = 400,
   additionalHeaders: Record<string, string> = {},
+  extraFields: Record<string, unknown> = {},
 ): Response {
-  return new Response(JSON.stringify({ error: message }), {
+  return new Response(JSON.stringify({ ...extraFields, error: message }), {
     status,
     headers: {
       ...CORS_HEADERS,
@@ -50,6 +51,144 @@ function jsonErr(
       ...additionalHeaders,
     },
   });
+}
+
+function mapHouseholdMutationRpcError(
+  actionLabel: string,
+  fallbackMessage: string,
+  rpcErr: { code?: string | null; message?: string | null },
+): Response {
+  const code =
+    typeof rpcErr.code === "string" ? rpcErr.code.trim().toUpperCase() : "";
+  console.error(`${actionLabel}:`, code || "unknown", rpcErr.message ?? "");
+
+  if (code === "P0002") {
+    return jsonErr("Household not found", 404);
+  }
+  if (code === "40001") {
+    return jsonErr(
+      "The household encountered a concurrent change while this request was being processed. Please refresh and try again.",
+      409,
+      {},
+      { retryable: true },
+    );
+  }
+  if (code === "23503") {
+    return jsonErr(
+      "The referenced account or record is still linked, so the operation cannot safely complete.",
+      409,
+    );
+  }
+  if (code === "40P01") {
+    return jsonErr(
+      "The operation encountered temporary database contention and was not completed. Please try again.",
+      409,
+      {},
+      { retryable: true },
+    );
+  }
+  return jsonErr(fallbackMessage, 500);
+}
+
+const DESIGNATION_ERROR_CODES = {
+  nameMismatch: "HEAD_NAME_MISMATCH",
+  invalidGender: "MEMBER_GENDER_INVALID",
+  staleVersion: "STALE_MEMBER_ROW_VERSION",
+  headExists: "HOUSEHOLD_HEAD_EXISTS",
+  householdIneligible: "HOUSEHOLD_NO_LONGER_ELIGIBLE",
+  memberIneligible: "MEMBER_NOT_FOUND_OR_INELIGIBLE",
+  unauthorized: "UNAUTHORIZED_STAFF",
+  invalidRequest: "INVALID_DESIGNATION_REQUEST",
+} as const;
+
+function designationError(
+  code: string,
+  status: number,
+  extraFields: Record<string, unknown> = {},
+): Response {
+  return jsonErr(
+    "The Head designation could not be completed.",
+    status,
+    {},
+    { code, ...extraFields },
+  );
+}
+
+function mapDesignationRpcError(
+  rpcErr: { code?: string | null; message?: string | null },
+): Response {
+  const sqlState = typeof rpcErr.code === "string"
+    ? rpcErr.code.trim().toUpperCase()
+    : "UNKNOWN";
+  const message = typeof rpcErr.message === "string"
+    ? rpcErr.message.trim()
+    : "";
+  console.error("designate approved existing Head RPC error:", sqlState);
+
+  if (sqlState === "42501") {
+    return designationError(DESIGNATION_ERROR_CODES.unauthorized, 403);
+  }
+  if (sqlState === "40001") {
+    return designationError(DESIGNATION_ERROR_CODES.staleVersion, 409, {
+      conflict: true,
+      retryable: false,
+    });
+  }
+  if (sqlState === "40P01") {
+    return designationError("TEMPORARY_DATABASE_CONTENTION", 409, {
+      retryable: true,
+    });
+  }
+  if (sqlState === "23505" &&
+    message === "A different Household Head record already exists") {
+    return designationError(DESIGNATION_ERROR_CODES.headExists, 409, {
+      conflict: true,
+    });
+  }
+  if (sqlState === "P0002") {
+    if (message === "Member record was not found in this household") {
+      return designationError(DESIGNATION_ERROR_CODES.memberIneligible, 404, {
+        conflict: true,
+      });
+    }
+    if (
+      message === "Exactly one household details record is required" ||
+      message === "Household details record was not found"
+    ) {
+      return designationError(DESIGNATION_ERROR_CODES.householdIneligible, 409, {
+        conflict: true,
+      });
+    }
+  }
+  if (sqlState === "P0004") {
+    if (message === "The existing member must have a valid gender before Head designation") {
+      return designationError(DESIGNATION_ERROR_CODES.invalidGender, 409);
+    }
+    if (message === "Existing member name must match the household Head name") {
+      return designationError(DESIGNATION_ERROR_CODES.nameMismatch, 409);
+    }
+    if (
+      message === "Existing Head designation is restricted to Approved households" ||
+      message === "This correction requires a configured expected member count"
+    ) {
+      return designationError(DESIGNATION_ERROR_CODES.householdIneligible, 409, {
+        conflict: true,
+      });
+    }
+    if (
+      message === "Only a member with a NULL or blank relation can be designated as Head" ||
+      message === "The existing member must have a non-empty full name"
+    ) {
+      return designationError(DESIGNATION_ERROR_CODES.memberIneligible, 409, {
+        conflict: true,
+      });
+    }
+  }
+  if (sqlState === "22023") {
+    return designationError(DESIGNATION_ERROR_CODES.invalidRequest, 400);
+  }
+
+  return designationError("UNKNOWN_DESIGNATION_ERROR", 500);
 }
 
 // --- Phone normalisation ----------------------------------------------------
@@ -138,8 +277,126 @@ interface PhoneSyncOperation {
 
 const PHONE_SYNC_TABLE = "committee_member_phone_sync_operations";
 
+const ALLOWED_AUTH_EMAIL_DOMAINS = [
+  "accounts.ramapuram-mahall.local",
+  "staff.ramapuram-mahall.local",
+] as const;
+
+type AllowedAuthEmailDomain = (typeof ALLOWED_AUTH_EMAIL_DOMAINS)[number];
+
+const INDIAN_MOBILE_REGEX = /^[6-9][0-9]{9}$/;
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isValidUuid(value: unknown): value is string {
+  return typeof value === "string" && UUID_REGEX.test(value.trim());
+}
+
+function parseRequiredRowVersion(
+  value: unknown,
+  fieldName = "expected_row_version",
+): { ok: true; value: number } | { ok: false; error: string } {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) {
+    return {
+      ok: false,
+      error: `Valid integer '${fieldName}' is required`,
+    };
+  }
+  return { ok: true, value };
+}
+
+function parsePhoneAuthIdentity(
+  email: unknown,
+): { phone: string; domain: AllowedAuthEmailDomain } | null {
+  if (typeof email !== "string") return null;
+  const normalized = email.trim().toLowerCase();
+  const match =
+    /^([6-9][0-9]{9})@(accounts\.ramapuram-mahall\.local|staff\.ramapuram-mahall\.local)$/.exec(
+      normalized,
+    );
+  if (!match) return null;
+  return {
+    phone: match[1],
+    domain: match[2] as AllowedAuthEmailDomain,
+  };
+}
+
+function validatePhoneSyncOperation(
+  operation: PhoneSyncOperation,
+  expectedTarget?: { id: string; user_id: string },
+): string | null {
+  if (
+    !isValidUuid(operation.operation_id) ||
+    !isValidUuid(operation.member_id) ||
+    !isValidUuid(operation.user_id)
+  ) {
+    return "Pending phone update contains invalid member or user identifiers. Manual review is required.";
+  }
+  if (
+    expectedTarget &&
+    (operation.member_id !== expectedTarget.id ||
+      operation.user_id !== expectedTarget.user_id)
+  ) {
+    return "Pending phone update does not belong to the requested committee member record. Manual review is required.";
+  }
+  if (
+    !INDIAN_MOBILE_REGEX.test(operation.expected_phone) ||
+    !INDIAN_MOBILE_REGEX.test(operation.desired_phone) ||
+    operation.expected_phone === operation.desired_phone
+  ) {
+    return "Pending phone update contains an invalid phone transition. Manual review is required.";
+  }
+  if (
+    operation.name_requested &&
+    (typeof operation.desired_name !== "string" ||
+      operation.desired_name.trim().length === 0)
+  ) {
+    return "Pending phone update has an invalid requested member name. Manual review is required.";
+  }
+  return null;
+}
+
+function isAuthClientConflictError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const record = err as { status?: unknown; code?: unknown; message?: unknown };
+  const status = typeof record.status === "number" ? record.status : 0;
+  if (status >= 400 && status < 500) return true;
+  const code = typeof record.code === "string" ? record.code.toLowerCase() : "";
+  if (
+    code === "email_exists" ||
+    code === "phone_exists" ||
+    code === "user_already_exists" ||
+    code === "conflict"
+  ) {
+    return true;
+  }
+  const msg = typeof record.message === "string" ? record.message.toLowerCase() : "";
+  return (
+    msg.includes("already been registered") ||
+    msg.includes("already exists") ||
+    msg.includes("email_exists")
+  );
+}
+
+function isPhoneUpdateRetryMatch(
+  pendingOperation: PhoneSyncOperation,
+  requestedPhone: string | null,
+  requestedName: string | null,
+  recoveredName: string,
+): boolean {
+  if (requestedPhone !== pendingOperation.desired_phone) {
+    return false;
+  }
+  if (requestedName === null) {
+    return !pendingOperation.name_requested;
+  }
+  return pendingOperation.name_requested
+    ? requestedName === pendingOperation.desired_name
+    : requestedName === recoveredName;
+}
+
 const MEMBER_SELECT_COLUMNS =
-  "id, house_id, full_name, gender, age, relation, marital_status, education, occupation, madrasa_education, disease, is_bedridden, has_cancer, has_kidney_disease, has_serious_illness, has_disability_over_40_percent, has_other_health_condition, other_health_condition_details, is_orphan_under_18, blood_group, interested_in_blood_donation, remarks, date_of_birth";
+  "id, house_id, full_name, gender, age, relation, marital_status, education, occupation, madrasa_education, disease, is_bedridden, has_cancer, has_kidney_disease, has_serious_illness, has_disability_over_40_percent, has_other_health_condition, other_health_condition_details, is_orphan_under_18, blood_group, interested_in_blood_donation, remarks, date_of_birth, row_version";
 
 const HEALTH_BOOLEAN_FIELDS = [
   "is_bedridden",
@@ -155,6 +412,16 @@ const ADDITIONAL_BOOLEAN_FIELDS = [
   "interested_in_blood_donation",
 ] as const;
 
+const MAX_EXPECTED_MEMBER_COUNT = 2147483647;
+
+const ALLOWED_GENDERS = ["Male", "Female", "Other"] as const;
+const ALLOWED_MARITAL_STATUSES = [
+  "Single",
+  "Married",
+  "Divorced",
+  "Widowed",
+] as const;
+
 const ALLOWED_BLOOD_GROUPS = [
   "A+",
   "A-",
@@ -165,6 +432,239 @@ const ALLOWED_BLOOD_GROUPS = [
   "O+",
   "O-",
 ] as const;
+
+const LEGACY_HEAD_ALLOWED_KEYS = new Set<string>([
+  "full_name",
+  "gender",
+  "date_of_birth",
+  "age",
+  "relation",
+  "marital_status",
+  "education",
+  "occupation",
+  "madrasa_education",
+  "is_bedridden",
+  "has_cancer",
+  "has_kidney_disease",
+  "has_serious_illness",
+  "has_disability_over_40_percent",
+  "has_other_health_condition",
+  "other_health_condition_details",
+  "is_orphan_under_18",
+  "blood_group",
+  "interested_in_blood_donation",
+  "remarks",
+]);
+
+function getTodayIsoInIndia(): string {
+  // Format current instant in Asia/Kolkata as YYYY-MM-DD (en-CA yields YYYY-MM-DD).
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+}
+
+function validateAndSanitizeLegacyMemberPayload(
+  rawMember: unknown,
+  options: { requireHead: boolean },
+): { ok: true; payload: Record<string, unknown> } | { ok: false; error: string } {
+  const { requireHead } = options;
+  if (typeof rawMember !== "object" || rawMember === null || Array.isArray(rawMember)) {
+    return { ok: false, error: "'member' must be a JSON object" };
+  }
+  const input = rawMember as Record<string, unknown>;
+  for (const key of Object.keys(input)) {
+    if (!LEGACY_HEAD_ALLOWED_KEYS.has(key)) {
+      return { ok: false, error: `Unsupported member field '${key}'` };
+    }
+  }
+
+  const sanitized: Record<string, unknown> = {};
+  const subjectLabel = requireHead ? "Head" : "Member";
+
+  if (typeof input.full_name !== "string" || input.full_name.trim().length === 0) {
+    return { ok: false, error: `${subjectLabel} 'full_name' is required` };
+  }
+  sanitized.full_name = input.full_name.trim();
+
+  if (typeof input.gender !== "string") {
+    return { ok: false, error: `${subjectLabel} 'gender' is required (Male, Female, or Other)` };
+  }
+  const genderTrimmed = input.gender.trim();
+  if (!(ALLOWED_GENDERS as readonly string[]).includes(genderTrimmed)) {
+    return { ok: false, error: `${subjectLabel} 'gender' must be Male, Female, or Other` };
+  }
+  sanitized.gender = genderTrimmed;
+
+  if (requireHead) {
+    if (input.relation !== undefined && input.relation !== null) {
+      if (typeof input.relation !== "string") {
+        return { ok: false, error: "Head 'relation' must be 'Head'" };
+      }
+      const relNorm = input.relation.trim().toLowerCase();
+      if (relNorm.length > 0 && relNorm !== "head") {
+        return {
+          ok: false,
+          error: "Legacy approved head record must have relation 'Head'",
+        };
+      }
+    }
+    sanitized.relation = "Head";
+  } else {
+    if (typeof input.relation !== "string" || input.relation.trim().length === 0) {
+      return {
+        ok: false,
+        error: "Member 'relation' to Head is required (cannot be blank)",
+      };
+    }
+    const trimmedRel = input.relation.trim();
+    if (trimmedRel.length > 80) {
+      return {
+        ok: false,
+        error: "Member 'relation' must not exceed 80 characters",
+      };
+    }
+    if (trimmedRel.toLowerCase() === "head") {
+      return {
+        ok: false,
+        error:
+          "Relation cannot be 'Head' here. Use 'add_legacy_approved_head' to add the Household Head.",
+      };
+    }
+    sanitized.relation = trimmedRel;
+  }
+
+  if (Object.prototype.hasOwnProperty.call(input, "date_of_birth")) {
+    const rawDob = input.date_of_birth;
+    if (rawDob === null || (typeof rawDob === "string" && rawDob.trim().length === 0)) {
+      sanitized.date_of_birth = null;
+    } else if (typeof rawDob === "string") {
+      const dobTrimmed = rawDob.trim();
+      const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dobTrimmed);
+      if (!match) {
+        return { ok: false, error: "'date_of_birth' must be in YYYY-MM-DD format" };
+      }
+      const year = Number(match[1]);
+      const month = Number(match[2]);
+      const day = Number(match[3]);
+      const parsedDate = new Date(Date.UTC(year, month - 1, day));
+      if (
+        parsedDate.getUTCFullYear() !== year ||
+        parsedDate.getUTCMonth() + 1 !== month ||
+        parsedDate.getUTCDate() !== day
+      ) {
+        return { ok: false, error: "'date_of_birth' is not a valid calendar date" };
+      }
+      if (dobTrimmed > getTodayIsoInIndia()) {
+        return { ok: false, error: "'date_of_birth' cannot be in the future" };
+      }
+      sanitized.date_of_birth = dobTrimmed;
+    } else {
+      return { ok: false, error: "'date_of_birth' must be a YYYY-MM-DD string or null" };
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(input, "age")) {
+    const rawAge = input.age;
+    if (rawAge === null) {
+      sanitized.age = null;
+    } else if (
+      typeof rawAge === "number" &&
+      Number.isSafeInteger(rawAge) &&
+      rawAge >= 0 &&
+      rawAge <= 130
+    ) {
+      sanitized.age = rawAge;
+    } else {
+      return { ok: false, error: "'age' must be a whole number from 0 to 130 or null" };
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(input, "marital_status")) {
+    const rawMarital = input.marital_status;
+    if (rawMarital === null) {
+      sanitized.marital_status = null;
+    } else if (typeof rawMarital === "string") {
+      const trimmed = rawMarital.trim();
+      if (trimmed.length === 0) {
+        sanitized.marital_status = null;
+      } else if ((ALLOWED_MARITAL_STATUSES as readonly string[]).includes(trimmed)) {
+        sanitized.marital_status = trimmed;
+      } else {
+        return {
+          ok: false,
+          error: "'marital_status' must be Single, Married, Divorced, Widowed, or null",
+        };
+      }
+    } else {
+      return { ok: false, error: "'marital_status' must be a string or null" };
+    }
+  }
+
+  for (const textField of ["education", "occupation", "madrasa_education", "remarks"] as const) {
+    if (Object.prototype.hasOwnProperty.call(input, textField)) {
+      const parsed = parseOptionalTrimmedText(input[textField], textField);
+      if (!parsed.ok) return parsed;
+      sanitized[textField] = parsed.value;
+    }
+  }
+
+  for (const boolField of HEALTH_BOOLEAN_FIELDS) {
+    if (Object.prototype.hasOwnProperty.call(input, boolField)) {
+      const parsed = parseOptionalTriStateBoolean(input[boolField], boolField);
+      if (!parsed.ok) return parsed;
+      sanitized[boolField] = parsed.value;
+    }
+  }
+
+  for (const addField of ADDITIONAL_BOOLEAN_FIELDS) {
+    if (Object.prototype.hasOwnProperty.call(input, addField)) {
+      const parsed = parseOptionalTriStateBoolean(input[addField], addField);
+      if (!parsed.ok) return parsed;
+      sanitized[addField] = parsed.value;
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(input, "other_health_condition_details")) {
+    const parsedDetails = parseOptionalTrimmedText(
+      input.other_health_condition_details,
+      "other_health_condition_details",
+    );
+    if (!parsedDetails.ok) return parsedDetails;
+    sanitized.other_health_condition_details = parsedDetails.value;
+  }
+
+  if (sanitized.has_other_health_condition === true) {
+    if (
+      typeof sanitized.other_health_condition_details !== "string" ||
+      sanitized.other_health_condition_details.trim().length === 0
+    ) {
+      return {
+        ok: false,
+        error:
+          "Please describe the other health condition when 'Other health condition' is Yes",
+      };
+    }
+  } else {
+    sanitized.other_health_condition_details = null;
+  }
+
+  if (Object.prototype.hasOwnProperty.call(input, "blood_group")) {
+    const parsedBg = parseOptionalBloodGroup(input.blood_group);
+    if (!parsedBg.ok) return parsedBg;
+    sanitized.blood_group = parsedBg.value;
+  }
+
+  return { ok: true, payload: sanitized };
+}
+
+function validateAndSanitizeLegacyHeadMemberPayload(
+  rawMember: unknown,
+): { ok: true; payload: Record<string, unknown> } | { ok: false; error: string } {
+  return validateAndSanitizeLegacyMemberPayload(rawMember, { requireHead: true });
+}
 
 function parseOptionalTriStateBoolean(
   value: unknown,
@@ -204,6 +704,359 @@ function parseOptionalBloodGroup(
   };
 }
 
+const ALLOWED_HOUSE_TYPES = ["Oodu", "Terrace", "Rented"] as const;
+const ALLOWED_RATION_CARD_TYPES = [
+  "Yellow (BPL)",
+  "Pink (AAY)",
+  "Blue (APL)",
+  "White (NPHH)",
+] as const;
+const ALLOWED_WARD_NUMBERS = ["1", "2", "3", "4"] as const;
+const LOCALITIES_BY_WARD: Record<string, readonly string[]> = {
+  "1": [
+    "Naranath",
+    "Melechola",
+    "Blockpadi",
+    "Pallipadi",
+    "Konimukk",
+    "Schoolpadi",
+    "Kallaramkunnu",
+    "Avathkattil Kulambu",
+    "Mele Kalavu",
+  ],
+  "2": [
+    "Konganpara",
+    "Manakkalthodi",
+    "Avathkattil",
+    "Valiyakulam",
+    "Pee paadam",
+    "Nellisheri Mukk",
+    "Kalakkapara Mukk",
+    "Erikkinkode",
+    "Mollakka School",
+    "Veluthedath Mukk",
+  ],
+  "3": [
+    "Thayyil Mukk",
+    "Thekkepuram",
+    "Poolenkunnan Kulambu",
+    "Rahath Nagar",
+    "Schoolpadi",
+    "Mambatta kunnu",
+    "Kallayi mukk",
+  ],
+  "4": [
+    "Punarppa",
+    "Naranath",
+    "porunnunparambu",
+    "Blockpadi",
+    "palliayal",
+    "Thottathodi Kadavu",
+    "Kallayi mukk",
+    "pallipadi",
+    "Kodumbally",
+  ],
+};
+
+const ALLOWED_HOUSE_DETAILS_FIELDS = [
+  "head_name",
+  "father_name",
+  "father_alive",
+  "house_name",
+  "mahall_ward_number",
+  "locality",
+  "phone_number",
+  "whatsapp_number",
+  "house_type",
+  "ration_card_type",
+  "expected_member_count",
+] as const;
+
+const EDITABLE_HOUSEHOLD_STATUSES = new Set([
+  "draft",
+  "pending",
+  "approved",
+]);
+
+const HOUSE_DETAILS_SELECT_COLUMNS =
+  "id, house_id, mahall_house_number, head_name, father_name, father_alive, house_name, mahall_ward_number, locality, phone_number, whatsapp_number, house_type, ration_card_type, expected_member_count, row_version, updated_at";
+
+const ALLOWED_SAVE_HOUSE_DETAILS_TOP_KEYS = new Set([
+  "action",
+  "house_id",
+  "expected_row_version",
+  "updates",
+]);
+
+function parseOptionalTrimmedText(
+  value: unknown,
+  fieldName: string,
+  maxLength = 150,
+): { ok: true; value: string | null } | { ok: false; error: string } {
+  if (value === undefined || value === null) {
+    return { ok: true, value: null };
+  }
+  if (typeof value !== "string") {
+    return { ok: false, error: `'${fieldName}' must be a string or null` };
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    return { ok: true, value: null };
+  }
+  if (trimmed.length > maxLength) {
+    return {
+      ok: false,
+      error: `'${fieldName}' must not exceed ${maxLength} characters`,
+    };
+  }
+  return { ok: true, value: trimmed };
+}
+
+function parseOptionalEnumText(
+  value: unknown,
+  fieldName: string,
+  allowedValues: readonly string[],
+): { ok: true; value: string | null } | { ok: false; error: string } {
+  if (value === undefined || value === null) {
+    return { ok: true, value: null };
+  }
+  if (typeof value !== "string") {
+    return { ok: false, error: `'${fieldName}' must be a string or null` };
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    return { ok: true, value: null };
+  }
+  if (allowedValues.includes(trimmed)) {
+    return { ok: true, value: trimmed };
+  }
+  return {
+    ok: false,
+    error: `'${fieldName}' must be one of ${allowedValues.join(", ")} or null`,
+  };
+}
+
+function validateHouseDetailsUpdatesShape(
+  rawUpdates: Record<string, unknown>,
+): { ok: true } | { ok: false; error: string } {
+  const keys = Object.keys(rawUpdates);
+  if (keys.length === 0) {
+    return {
+      ok: false,
+      error: "'updates' must contain at least one editable household field",
+    };
+  }
+
+  for (const key of keys) {
+    if (!(ALLOWED_HOUSE_DETAILS_FIELDS as readonly string[]).includes(key)) {
+      return {
+        ok: false,
+        error: `Field '${key}' is protected or not editable`,
+      };
+    }
+  }
+
+  return { ok: true };
+}
+
+function validateAndSanitizeHouseDetailsUpdates(
+  rawUpdates: Record<string, unknown>,
+  options: { allowPartialDraft: boolean },
+):
+  | { ok: true; updates: Record<string, unknown> }
+  | { ok: false; error: string } {
+  const shape = validateHouseDetailsUpdatesShape(rawUpdates);
+  if (!shape.ok) return shape;
+
+  const sanitized: Record<string, unknown> = {};
+
+  if (Object.prototype.hasOwnProperty.call(rawUpdates, "head_name")) {
+    const parsed = parseOptionalTrimmedText(rawUpdates.head_name, "head_name");
+    if (!parsed.ok) return parsed;
+    if (!options.allowPartialDraft && !parsed.value) {
+      return { ok: false, error: "'head_name' is required" };
+    }
+    sanitized.head_name = parsed.value;
+  }
+
+  if (Object.prototype.hasOwnProperty.call(rawUpdates, "father_name")) {
+    const parsed = parseOptionalTrimmedText(
+      rawUpdates.father_name,
+      "father_name",
+    );
+    if (!parsed.ok) return parsed;
+    sanitized.father_name = parsed.value;
+  }
+
+  if (Object.prototype.hasOwnProperty.call(rawUpdates, "father_alive")) {
+    const parsed = parseOptionalTriStateBoolean(
+      rawUpdates.father_alive,
+      "father_alive",
+    );
+    if (!parsed.ok) return parsed;
+    sanitized.father_alive = parsed.value;
+  }
+
+  if (Object.prototype.hasOwnProperty.call(rawUpdates, "house_name")) {
+    const parsed = parseOptionalTrimmedText(
+      rawUpdates.house_name,
+      "house_name",
+    );
+    if (!parsed.ok) return parsed;
+    if (!options.allowPartialDraft && !parsed.value) {
+      return { ok: false, error: "'house_name' is required" };
+    }
+    sanitized.house_name = parsed.value;
+  }
+
+  if (Object.prototype.hasOwnProperty.call(rawUpdates, "mahall_ward_number")) {
+    const parsed = parseOptionalEnumText(
+      rawUpdates.mahall_ward_number,
+      "mahall_ward_number",
+      ALLOWED_WARD_NUMBERS,
+    );
+    if (!parsed.ok) return parsed;
+    sanitized.mahall_ward_number = parsed.value;
+  }
+
+  if (Object.prototype.hasOwnProperty.call(rawUpdates, "locality")) {
+    const parsed = parseOptionalTrimmedText(
+      rawUpdates.locality,
+      "locality",
+      120,
+    );
+    if (!parsed.ok) return parsed;
+    sanitized.locality = parsed.value;
+  }
+
+  if (Object.prototype.hasOwnProperty.call(rawUpdates, "phone_number")) {
+    const rawPhone = rawUpdates.phone_number;
+    if (rawPhone === null || rawPhone === undefined) {
+      if (!options.allowPartialDraft) {
+        return {
+          ok: false,
+          error:
+            "'phone_number' must be a valid 10-digit Indian mobile number",
+        };
+      }
+      sanitized.phone_number = null;
+    } else if (typeof rawPhone !== "string") {
+      return {
+        ok: false,
+        error:
+          "'phone_number' must be a valid 10-digit Indian mobile number",
+      };
+    } else {
+      const trimmedPhone = rawPhone.trim();
+      if (trimmedPhone.length === 0) {
+        if (!options.allowPartialDraft) {
+          return {
+            ok: false,
+            error:
+              "'phone_number' must be a valid 10-digit Indian mobile number",
+          };
+        }
+        sanitized.phone_number = null;
+      } else {
+        const normalised = normalisePhone(trimmedPhone);
+        if (!normalised) {
+          return {
+            ok: false,
+            error:
+              "'phone_number' must be a valid 10-digit Indian mobile number",
+          };
+        }
+        sanitized.phone_number = normalised;
+      }
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(rawUpdates, "whatsapp_number")) {
+    const rawWa = rawUpdates.whatsapp_number;
+    if (rawWa === null || rawWa === undefined) {
+      sanitized.whatsapp_number = null;
+    } else if (typeof rawWa !== "string") {
+      return {
+        ok: false,
+        error: "'whatsapp_number' must be a string or null",
+      };
+    } else {
+      const trimmed = rawWa.trim();
+      if (trimmed.length === 0) {
+        sanitized.whatsapp_number = null;
+      } else {
+        if (/[^\d\s+\-()]/.test(trimmed)) {
+          return {
+            ok: false,
+            error:
+              "'whatsapp_number' must contain 7 to 15 digits or be empty",
+          };
+        }
+        const digits = trimmed.replace(/\D/g, "");
+        if (!/^\d{7,15}$/.test(digits)) {
+          return {
+            ok: false,
+            error:
+              "'whatsapp_number' must contain 7 to 15 digits or be empty",
+          };
+        }
+        sanitized.whatsapp_number = digits;
+      }
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(rawUpdates, "house_type")) {
+    const parsed = parseOptionalEnumText(
+      rawUpdates.house_type,
+      "house_type",
+      ALLOWED_HOUSE_TYPES,
+    );
+    if (!parsed.ok) return parsed;
+    sanitized.house_type = parsed.value;
+  }
+
+  if (Object.prototype.hasOwnProperty.call(rawUpdates, "ration_card_type")) {
+    const parsed = parseOptionalEnumText(
+      rawUpdates.ration_card_type,
+      "ration_card_type",
+      ALLOWED_RATION_CARD_TYPES,
+    );
+    if (!parsed.ok) return parsed;
+    sanitized.ration_card_type = parsed.value;
+  }
+
+  if (
+    Object.prototype.hasOwnProperty.call(rawUpdates, "expected_member_count")
+  ) {
+    const rawCount = rawUpdates.expected_member_count;
+    if (rawCount === null || rawCount === undefined) {
+      if (!options.allowPartialDraft) {
+        return {
+          ok: false,
+          error:
+            `'expected_member_count' must be a whole number from 1 to ${MAX_EXPECTED_MEMBER_COUNT} (including the household head)`,
+        };
+      }
+      sanitized.expected_member_count = null;
+    } else if (
+      typeof rawCount === "number" &&
+      Number.isSafeInteger(rawCount) &&
+      rawCount >= 1 &&
+      rawCount <= MAX_EXPECTED_MEMBER_COUNT
+    ) {
+      sanitized.expected_member_count = rawCount;
+    } else {
+      return {
+        ok: false,
+        error:
+          `'expected_member_count' must be a whole number from 1 to ${MAX_EXPECTED_MEMBER_COUNT} (including the household head)`,
+      };
+    }
+  }
+
+  return { ok: true, updates: sanitized };
+}
+
 const BACKUP_PAGE_SIZE = 500;
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -227,7 +1080,6 @@ const BACKUP_TABLE_SCHEMA: Record<BackupTableName, readonly BackupFieldSchema[]>
     { name: "phone_number", type: "text" },
     { name: "is_approved", type: "boolean" },
     { name: "status", type: "text" },
-    { name: "is_committee_managed", type: "boolean" },
     { name: "claimed_at", type: "timestamptz" },
     { name: "mahall_ward_number", type: "text" },
     { name: "locality", type: "text" },
@@ -248,6 +1100,7 @@ const BACKUP_TABLE_SCHEMA: Record<BackupTableName, readonly BackupFieldSchema[]>
     { name: "house_type", type: "text" },
     { name: "ration_card_type", type: "text" },
     { name: "created_at", type: "timestamptz" },
+    { name: "expected_member_count", type: "integer" },
   ],
   members: [
     { name: "id", type: "uuid" },
@@ -397,96 +1250,185 @@ Deno.serve(async (req: Request): Promise<Response> => {
     userId: string,
     newPhone: string,
   ): Promise<{ success: true } | { success: false; response: Response }> => {
-    const { error: phoneIdentErr } = await adminClient
-      .from("user_phone_identities")
-      .upsert(
-        {
-          user_id: userId,
-          phone_number: newPhone,
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: "user_id" },
-      );
-    if (phoneIdentErr) {
-      console.error(
-        "phone sync user_phone_identities, code:",
-        phoneIdentErr.code,
-      );
+    const { data: syncData, error: syncErr } = await adminClient.rpc(
+      "sync_staff_household_phone",
+      {
+        p_user_id: userId,
+        p_new_phone: newPhone,
+      },
+    );
+
+    if (syncErr) {
+      const errCode =
+        typeof syncErr.code === "string" ? syncErr.code.trim() : "unknown";
+      console.error("phone sync transactional rpc, code:", errCode);
+      if (errCode === "23505") {
+        return {
+          success: false,
+          response: jsonErr(
+            "Phone update was applied to staff records, but the requested phone conflicts with an existing user identity or household. The update remains pending for recovery.",
+            409,
+          ),
+        };
+      }
+      if (errCode === "40001" || errCode === "40P01") {
+        return {
+          success: false,
+          response: jsonErr(
+            "Phone update was applied to staff records, but household synchronization encountered concurrent modification. The update remains pending for recovery.",
+            409,
+          ),
+        };
+      }
       return {
         success: false,
         response: jsonErr(
-          "Phone update was applied to staff records, but global phone identity synchronization failed. The update remains pending for recovery.",
+          "Phone update was applied to staff records, but household phone identity synchronization failed. The update remains pending for recovery.",
           503,
         ),
       };
     }
 
-    const { data: householdMap, error: hhErr } = await adminClient
-      .from("household_users")
-      .select("house_id")
-      .eq("user_id", userId)
-      .maybeSingle();
-
-    if (hhErr) {
-      console.error("phone sync household_users, code:", hhErr.code);
+    const syncObj =
+      syncData && typeof syncData === "object" && !Array.isArray(syncData)
+        ? (syncData as Record<string, unknown>)
+        : null;
+    if (
+      !syncObj ||
+      syncObj.synced !== true ||
+      syncObj.user_id !== userId ||
+      syncObj.phone_number !== newPhone
+    ) {
       return {
         success: false,
         response: jsonErr(
-          "Phone update was applied to staff records, but household identity verification failed. The update remains pending for recovery.",
+          "Phone update was applied to staff records, but household phone identity synchronization could not be confirmed. The update remains pending for recovery.",
           503,
         ),
       };
-    }
-
-    if (householdMap?.house_id) {
-      const { data: updatedHouse, error: housePhoneErr } = await adminClient
-        .from("houses")
-        .update({ phone_number: newPhone })
-        .eq("id", householdMap.house_id)
-        .select("id")
-        .maybeSingle();
-
-      if (housePhoneErr) {
-        console.error(
-          "phone sync houses phone_number, code:",
-          housePhoneErr.code,
-        );
-        return {
-          success: false,
-          response: jsonErr(
-            "Phone update was applied to staff records, but household phone synchronization failed. The update remains pending for recovery.",
-            503,
-          ),
-        };
-      }
-
-      if (!updatedHouse) {
-        console.error(
-          "phone sync houses phone_number: targeted house row was not updated",
-        );
-        return {
-          success: false,
-          response: jsonErr(
-            "Phone update was applied to staff records, but the associated household record could not be updated. The update remains pending for recovery.",
-            503,
-          ),
-        };
-      }
     }
 
     return { success: true };
   };
 
+  const checkTargetHouseholdCredentialRestriction = async (
+    targetUserId: string,
+    errorMessage: string,
+    status = 403,
+  ): Promise<Response | null> => {
+    // Self-service changes for the authenticated caller's own account stay permitted.
+    if (targetUserId === callerUser.id) {
+      return null;
+    }
+
+    const { data: householdRows, error: hhErr } = await adminClient
+      .from("household_users")
+      .select("id")
+      .eq("user_id", targetUserId)
+      .limit(1);
+
+    if (hhErr) {
+      console.error("household link credential guard failed, code:", hhErr.code);
+      return jsonErr(
+        "Could not verify whether target account is linked to a household.",
+        500,
+      );
+    }
+
+    if ((householdRows?.length ?? 0) > 0) {
+      return jsonErr(errorMessage, status);
+    }
+
+    return null;
+  };
+
+  const mergePhoneMetadata = (
+    existingMetadata: unknown,
+    phoneNumber: string,
+  ): Record<string, unknown> => ({
+    ...(existingMetadata &&
+    typeof existingMetadata === "object" &&
+    !Array.isArray(existingMetadata)
+      ? (existingMetadata as Record<string, unknown>)
+      : {}),
+    phone_number: phoneNumber,
+  });
+
   const finishPhoneOperation = async (
     operation: PhoneSyncOperation,
+    expectedTarget?: { id: string; user_id: string },
   ): Promise<
     | { member: CMRow; nameConflict: boolean }
     | { response: Response }
   > => {
-    const expectedEmail =
-      `${operation.expected_phone}@staff.ramapuram-mahall.local`;
-    const desiredEmail =
-      `${operation.desired_phone}@staff.ramapuram-mahall.local`;
+    const operationValidationError = validatePhoneSyncOperation(
+      operation,
+      expectedTarget,
+    );
+    if (operationValidationError) {
+      return { response: jsonErr(operationValidationError, 409) };
+    }
+
+    const credentialRestriction =
+      await checkTargetHouseholdCredentialRestriction(
+        operation.user_id,
+        "Phone changes are not permitted for another member's shared household account.",
+        403,
+      );
+    if (credentialRestriction) {
+      return { response: credentialRestriction };
+    }
+
+    const memberSelection =
+      "id, name, phone_number, role, is_active, created_at, user_id";
+
+    // Verify target row ownership and current phone before touching Auth state.
+    const { data: initialMember, error: initialMemberErr } = await adminClient
+      .from("committee_members")
+      .select(memberSelection)
+      .eq("id", operation.member_id)
+      .maybeSingle<CMRow>();
+    if (initialMemberErr) {
+      console.error("phone sync member precheck, code:", initialMemberErr.code);
+      return {
+        response: jsonErr(
+          "Phone update is pending; database state could not be verified. Retry later.",
+          503,
+        ),
+      };
+    }
+    if (!initialMember) {
+      return {
+        response: jsonErr(
+          "Pending phone update targets a committee member record that no longer exists. Manual review is required.",
+          409,
+        ),
+      };
+    }
+    if (
+      initialMember.user_id !== operation.user_id ||
+      (expectedTarget &&
+        (initialMember.id !== expectedTarget.id ||
+          initialMember.user_id !== expectedTarget.user_id))
+    ) {
+      return {
+        response: jsonErr(
+          "Pending phone update does not match the committee member account owner. Manual review is required.",
+          409,
+        ),
+      };
+    }
+    if (
+      initialMember.phone_number !== operation.expected_phone &&
+      initialMember.phone_number !== operation.desired_phone
+    ) {
+      return {
+        response: jsonErr(
+          "Phone update is pending because the database phone differs from both the expected and requested identity. Manual review is required.",
+          409,
+        ),
+      };
+    }
 
     const { data: authResult, error: authReadErr } =
       await adminClient.auth.admin.getUserById(operation.user_id);
@@ -502,10 +1444,27 @@ Deno.serve(async (req: Request): Promise<Response> => {
         ),
       };
     }
+    if (authResult.user.id !== operation.user_id) {
+      return {
+        response: jsonErr(
+          "Phone update is pending because the Auth user identifier does not match the committee member account. Manual review is required.",
+          409,
+        ),
+      };
+    }
 
+    const parsedAuth = parsePhoneAuthIdentity(authResult.user.email);
+    if (!parsedAuth) {
+      return {
+        response: jsonErr(
+          "Phone update is pending because the Auth email domain or identity format is unsupported. Manual review is required.",
+          409,
+        ),
+      };
+    }
     if (
-      authResult.user.email !== expectedEmail &&
-      authResult.user.email !== desiredEmail
+      parsedAuth.phone !== operation.expected_phone &&
+      parsedAuth.phone !== operation.desired_phone
     ) {
       return {
         response: jsonErr(
@@ -515,11 +1474,18 @@ Deno.serve(async (req: Request): Promise<Response> => {
       };
     }
 
-    if (authResult.user.email === expectedEmail) {
+    // Preserve the existing internal domain (@accounts vs legacy @staff).
+    const expectedEmail = `${operation.expected_phone}@${parsedAuth.domain}`;
+    const desiredEmail = `${operation.desired_phone}@${parsedAuth.domain}`;
+
+    if (parsedAuth.phone === operation.expected_phone) {
       const { error: authUpdateErr } =
         await adminClient.auth.admin.updateUserById(operation.user_id, {
           email: desiredEmail,
-          user_metadata: { phone_number: operation.desired_phone },
+          user_metadata: mergePhoneMetadata(
+            authResult.user.user_metadata,
+            operation.desired_phone,
+          ),
         });
       if (authUpdateErr) {
         const { data: verifyResult, error: verifyErr } =
@@ -536,11 +1502,19 @@ Deno.serve(async (req: Request): Promise<Response> => {
             ),
           };
         }
-        if (verifyResult.user.email !== desiredEmail) {
+        if (verifyResult.user.id !== operation.user_id) {
+          return {
+            response: jsonErr(
+              "Phone update is pending because the verified Auth account does not match the target member. Manual review is required.",
+              409,
+            ),
+          };
+        }
+        if ((verifyResult.user.email ?? "").trim().toLowerCase() !== desiredEmail) {
           if (
-            verifyResult.user.email === expectedEmail &&
-            authUpdateErr.status >= 400 &&
-            authUpdateErr.status < 500
+            (verifyResult.user.email ?? "").trim().toLowerCase() === expectedEmail &&
+            initialMember.phone_number === operation.expected_phone &&
+            isAuthClientConflictError(authUpdateErr)
           ) {
             const { error: cleanupErr } = await adminClient
               .from(PHONE_SYNC_TABLE)
@@ -562,6 +1536,14 @@ Deno.serve(async (req: Request): Promise<Response> => {
             return {
               response: jsonErr(
                 "Authentication rejected the new phone identity. No database phone change was made.",
+                409,
+              ),
+            };
+          }
+          if (isAuthClientConflictError(authUpdateErr)) {
+            return {
+              response: jsonErr(
+                "Authentication rejected the requested phone identity while the pending update requires recovery review.",
                 409,
               ),
             };
@@ -590,7 +1572,16 @@ Deno.serve(async (req: Request): Promise<Response> => {
         ),
       };
     }
-    if (syncedAuthResult.user.email !== desiredEmail) {
+    if (syncedAuthResult.user.id !== operation.user_id) {
+      return {
+        response: jsonErr(
+          "Phone update is pending because the synchronized Auth user does not match the target member. Manual review is required.",
+          409,
+        ),
+      };
+    }
+    const syncedEmail = (syncedAuthResult.user.email ?? "").trim().toLowerCase();
+    if (syncedEmail !== desiredEmail) {
       return {
         response: jsonErr(
           "Phone update is pending because the Auth email changed concurrently. Manual review is required.",
@@ -602,21 +1593,35 @@ Deno.serve(async (req: Request): Promise<Response> => {
       syncedAuthResult.user.user_metadata?.phone_number !==
       operation.desired_phone
     ) {
-      const { error: metadataErr } =
+      const { data: metaUpdateResult, error: metadataErr } =
         await adminClient.auth.admin.updateUserById(operation.user_id, {
-          user_metadata: { phone_number: operation.desired_phone },
+          user_metadata: mergePhoneMetadata(
+            syncedAuthResult.user.user_metadata,
+            operation.desired_phone,
+          ),
         });
-      if (metadataErr) {
-        console.error(
-          "phone sync metadata, status:",
-          metadataErr.status ?? "unknown",
-        );
+      const updatedMetaUser = metaUpdateResult?.user ?? null;
+      const metadataAgreedDirectly =
+        !metadataErr &&
+        updatedMetaUser !== null &&
+        updatedMetaUser.id === operation.user_id &&
+        (updatedMetaUser.email ?? "").trim().toLowerCase() === desiredEmail &&
+        updatedMetaUser.user_metadata?.phone_number === operation.desired_phone;
+      if (metadataErr || !metadataAgreedDirectly) {
+        if (metadataErr) {
+          console.error(
+            "phone sync metadata, status:",
+            metadataErr.status ?? "unknown",
+          );
+        }
         const { data: verifyMetadataResult, error: verifyMetadataErr } =
           await adminClient.auth.admin.getUserById(operation.user_id);
         if (
           verifyMetadataErr ||
           !verifyMetadataResult.user ||
-          verifyMetadataResult.user.email !== desiredEmail ||
+          verifyMetadataResult.user.id !== operation.user_id ||
+          (verifyMetadataResult.user.email ?? "").trim().toLowerCase() !==
+            desiredEmail ||
           verifyMetadataResult.user.user_metadata?.phone_number !==
             operation.desired_phone
         ) {
@@ -630,27 +1635,26 @@ Deno.serve(async (req: Request): Promise<Response> => {
       }
     }
 
-    const memberSelection =
-      "id, name, phone_number, role, is_active, created_at, user_id";
-    const memberUpdates: Record<string, unknown> = {
-      phone_number: operation.desired_phone,
-    };
-    if (operation.name_requested && operation.desired_name !== null) {
-      memberUpdates.name = operation.desired_name;
-    }
+    const completeSyncedPhoneOperation = async (
+      confirmedMember: CMRow,
+      nameConflict: boolean,
+    ): Promise<
+      | { member: CMRow; nameConflict: boolean }
+      | { response: Response }
+    > => {
+      if (
+        confirmedMember.id !== operation.member_id ||
+        confirmedMember.user_id !== operation.user_id ||
+        confirmedMember.phone_number !== operation.desired_phone
+      ) {
+        return {
+          response: jsonErr(
+            "Phone update is pending because the committee member record does not match the synchronized Auth identity. Retry later.",
+            409,
+          ),
+        };
+      }
 
-    let dbUpdate = adminClient
-      .from("committee_members")
-      .update(memberUpdates)
-      .eq("id", operation.member_id)
-      .eq("phone_number", operation.expected_phone);
-    if (operation.name_requested) {
-      dbUpdate = dbUpdate.eq("name", operation.expected_name);
-    }
-    const { data: updatedMember, error: dbUpdateErr } = await dbUpdate
-      .select(memberSelection)
-      .maybeSingle<CMRow>();
-    if (updatedMember) {
       const syncResult = await syncGlobalAndHouseholdPhone(
         operation.user_id,
         operation.desired_phone,
@@ -658,6 +1662,26 @@ Deno.serve(async (req: Request): Promise<Response> => {
       if (!syncResult.success) {
         return { response: syncResult.response };
       }
+
+      const { data: identityRow, error: identityCheckErr } = await adminClient
+        .from("user_phone_identities")
+        .select("user_id, phone_number")
+        .eq("user_id", operation.user_id)
+        .maybeSingle<{ user_id: string; phone_number: string }>();
+      if (
+        identityCheckErr ||
+        !identityRow ||
+        identityRow.user_id !== operation.user_id ||
+        identityRow.phone_number !== operation.desired_phone
+      ) {
+        return {
+          response: jsonErr(
+            "Phone update is pending because global phone identity verification did not match. Retry later.",
+            503,
+          ),
+        };
+      }
+
       const { error: completeErr } = await adminClient
         .from(PHONE_SYNC_TABLE)
         .delete()
@@ -672,12 +1696,45 @@ Deno.serve(async (req: Request): Promise<Response> => {
           ),
         };
       }
-      return { member: updatedMember, nameConflict: false };
+
+      return { member: confirmedMember, nameConflict };
+    };
+
+    const memberUpdates: Record<string, unknown> = {
+      phone_number: operation.desired_phone,
+    };
+    if (operation.name_requested && operation.desired_name !== null) {
+      memberUpdates.name = operation.desired_name;
+    }
+
+    let dbUpdate = adminClient
+      .from("committee_members")
+      .update(memberUpdates)
+      .eq("id", operation.member_id)
+      .eq("user_id", operation.user_id)
+      .eq("phone_number", operation.expected_phone);
+    if (operation.name_requested) {
+      dbUpdate = dbUpdate.eq("name", operation.expected_name);
+    }
+    const { data: updatedMember, error: dbUpdateErr } = await dbUpdate
+      .select(memberSelection)
+      .maybeSingle<CMRow>();
+    if (updatedMember) {
+      return completeSyncedPhoneOperation(updatedMember, false);
     }
 
     if (dbUpdateErr) {
       console.error("phone sync database update, code:", dbUpdateErr.code);
+      if (dbUpdateErr.code === "23505") {
+        return {
+          response: jsonErr(
+            "Phone update could not complete because another committee member already uses this phone number. The update remains pending so existing identities are preserved.",
+            409,
+          ),
+        };
+      }
     }
+
     const { data: currentMember, error: currentMemberErr } =
       await adminClient
         .from("committee_members")
@@ -696,6 +1753,14 @@ Deno.serve(async (req: Request): Promise<Response> => {
         ),
       };
     }
+    if (currentMember.user_id !== operation.user_id) {
+      return {
+        response: jsonErr(
+          "Phone update is pending because the committee member account owner changed concurrently. Manual review is required.",
+          409,
+        ),
+      };
+    }
 
     let nameConflict = false;
     if (currentMember.phone_number === operation.desired_phone) {
@@ -709,6 +1774,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
           .from("committee_members")
           .update({ name: operation.desired_name })
           .eq("id", operation.member_id)
+          .eq("user_id", operation.user_id)
           .eq("phone_number", operation.desired_phone)
           .eq("name", operation.expected_name)
           .select(memberSelection)
@@ -745,6 +1811,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
           .from("committee_members")
           .update({ phone_number: operation.desired_phone })
           .eq("id", operation.member_id)
+          .eq("user_id", operation.user_id)
           .eq("phone_number", operation.expected_phone)
           .select(memberSelection)
           .maybeSingle<CMRow>();
@@ -752,19 +1819,20 @@ Deno.serve(async (req: Request): Promise<Response> => {
         currentMember.phone_number = phoneOnlyMember.phone_number;
         currentMember.name = phoneOnlyMember.name;
         nameConflict = true;
-        const syncResult = await syncGlobalAndHouseholdPhone(
-          operation.user_id,
-          operation.desired_phone,
-        );
-        if (!syncResult.success) {
-          return { response: syncResult.response };
-        }
       } else {
         if (phoneOnlyErr) {
           console.error(
             "phone sync conditional update, code:",
             phoneOnlyErr.code,
           );
+          if (phoneOnlyErr.code === "23505") {
+            return {
+              response: jsonErr(
+                "Phone update could not complete because another committee member already uses this phone number. The update remains pending so existing identities are preserved.",
+                409,
+              ),
+            };
+          }
         }
         return {
           response: jsonErr(
@@ -780,7 +1848,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
           503,
         ),
       };
-    } else if (currentMember.phone_number !== operation.desired_phone) {
+    } else {
       return {
         response: jsonErr(
           "Phone update is pending because the database phone changed concurrently. Manual review is required.",
@@ -789,28 +1857,549 @@ Deno.serve(async (req: Request): Promise<Response> => {
       };
     }
 
-    const syncResult = await syncGlobalAndHouseholdPhone(
-      operation.user_id,
-      operation.desired_phone,
-    );
-    if (!syncResult.success) {
-      return { response: syncResult.response };
+    return completeSyncedPhoneOperation(currentMember, nameConflict);
+  };
+
+  type AuthIdentityProtectionResult =
+    | { protected: false }
+    | {
+        protected: true;
+        hasHouseholdMapping: boolean;
+        hasCommitteeRecord: boolean;
+      }
+    | { error: string };
+
+  /**
+   * Fail-closed identity guard executed before any Auth deletion in household,
+   * archive, or committee cleanup flows. Blocks deletion if `authUserId` is
+   * currently linked in `household_users` or `committee_members` (including
+   * inactive staff rows), or if either verification query fails.
+   */
+  const checkAuthIdentityProtection = async (
+    authUserId: string,
+  ): Promise<AuthIdentityProtectionResult> => {
+    const cleanUserId = authUserId.trim();
+    if (!cleanUserId) {
+      return { error: "Missing auth_user_id for identity protection check" };
     }
-    const { error: completeErr } = await adminClient
-      .from(PHONE_SYNC_TABLE)
-      .delete()
-      .eq("operation_id", operation.operation_id)
-      .eq("member_id", operation.member_id);
-    if (completeErr) {
-      console.error("phone sync completion, code:", completeErr.code);
+
+    const [
+      { data: householdRows, error: householdErr },
+      { data: committeeRows, error: committeeErr },
+    ] = await Promise.all([
+      adminClient
+        .from("household_users")
+        .select("id")
+        .eq("user_id", cleanUserId)
+        .limit(1),
+      adminClient
+        .from("committee_members")
+        .select("id")
+        .eq("user_id", cleanUserId)
+        .limit(1),
+    ]);
+
+    if (householdErr || committeeErr) {
+      console.error(
+        "auth identity protection check failed:",
+        householdErr?.code ?? committeeErr?.code ?? "query_error",
+      );
       return {
-        response: jsonErr(
-          "Phone update was applied but remains pending for recovery. Retry later.",
-          503,
-        ),
+        error: "Could not verify whether Auth identity is shared; deletion aborted.",
       };
     }
-    return { member: currentMember, nameConflict };
+
+    const hasHouseholdMapping = (householdRows?.length ?? 0) > 0;
+    const hasCommitteeRecord = (committeeRows?.length ?? 0) > 0;
+    if (hasHouseholdMapping || hasCommitteeRecord) {
+      return {
+        protected: true,
+        hasHouseholdMapping,
+        hasCommitteeRecord,
+      };
+    }
+
+    return { protected: false };
+  };
+
+  const cleanupHouseholdOrArchiveAuth = async (params: {
+    houseId: string;
+    reason: "household_removal" | "house_archived";
+    authUserId: string | null | undefined;
+    shouldDeleteAuthUser: boolean;
+    isStaffProtected: boolean;
+    actionPastTense: string;
+    successMessage: string;
+  }): Promise<Response> => {
+    const {
+      houseId,
+      reason,
+      authUserId,
+      shouldDeleteAuthUser,
+      isStaffProtected,
+      actionPastTense,
+      successMessage,
+    } = params;
+
+    if (shouldDeleteAuthUser && authUserId) {
+      const protection = await checkAuthIdentityProtection(authUserId);
+      if ("error" in protection) {
+        const { error: failUpdateErr } = await adminClient
+          .from("pending_auth_cleanups")
+          .update({
+            status: "failed",
+            error_message: protection.error,
+            attempts: 1,
+            last_attempt_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          })
+          .eq("house_id", houseId)
+          .eq("auth_user_id", authUserId)
+          .eq("reason", reason)
+          .eq("status", "pending");
+        if (failUpdateErr) {
+          console.error(
+            `pending_auth_cleanups failure update failed (${reason}):`,
+            failUpdateErr.code,
+          );
+        }
+
+        return jsonErr(
+          `${actionPastTense}, but Auth account cleanup is pending reconciliation.`,
+          502,
+        );
+      }
+
+      if (protection.protected) {
+        const { error: skipUpdateErr } = await adminClient
+          .from("pending_auth_cleanups")
+          .update({
+            status: "completed",
+            error_message: "skipped_protected_identity",
+            updated_at: new Date().toISOString(),
+          })
+          .eq("house_id", houseId)
+          .eq("auth_user_id", authUserId)
+          .eq("reason", reason)
+          .neq("status", "completed");
+        if (skipUpdateErr) {
+          console.error(
+            `pending_auth_cleanups skip update failed (${reason}):`,
+            skipUpdateErr.code,
+          );
+          return jsonErr(
+            `${actionPastTense} and shared Auth identity preserved, but cleanup status reconciliation failed.`,
+            502,
+          );
+        }
+
+        return jsonOk({
+          message: `${actionPastTense}; Auth account cleanup skipped to protect shared identity`,
+          house_id: houseId,
+          auth_cleanup_status: "skipped_protected_identity",
+        });
+      }
+
+      const { error: delAuthErr } = await adminClient.auth.admin.deleteUser(
+        authUserId,
+      );
+      if (delAuthErr) {
+        console.error(
+          `${reason}: failed to delete Auth user ${authUserId}:`,
+          delAuthErr.message,
+        );
+        const { error: failUpdateErr } = await adminClient
+          .from("pending_auth_cleanups")
+          .update({
+            status: "failed",
+            error_message: delAuthErr.message,
+            attempts: 1,
+            last_attempt_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          })
+          .eq("house_id", houseId)
+          .eq("auth_user_id", authUserId)
+          .eq("reason", reason)
+          .eq("status", "pending");
+        if (failUpdateErr) {
+          console.error(
+            `pending_auth_cleanups failure update failed (${reason}):`,
+            failUpdateErr.code,
+          );
+        }
+
+        return jsonErr(
+          `${actionPastTense}, but Auth account cleanup is pending reconciliation.`,
+          502,
+        );
+      }
+
+      const { error: completeUpdateErr } = await adminClient
+        .from("pending_auth_cleanups")
+        .update({
+          status: "completed",
+          error_message: null,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("house_id", houseId)
+        .eq("auth_user_id", authUserId)
+        .eq("reason", reason)
+        .neq("status", "completed");
+      if (completeUpdateErr) {
+        console.error(
+          `pending_auth_cleanups completion update failed (${reason}):`,
+          completeUpdateErr.code,
+        );
+      }
+
+      return jsonOk({
+        message: successMessage,
+        house_id: houseId,
+        auth_cleanup_status: "completed",
+      });
+    }
+
+    // Fallback retry check: strictly scoped by house_id AND operation reason.
+    const { data: pendingCleanup, error: pendingLookupErr } = await adminClient
+      .from("pending_auth_cleanups")
+      .select("id, auth_user_id, attempts")
+      .eq("house_id", houseId)
+      .eq("reason", reason)
+      .neq("status", "completed")
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (pendingLookupErr) {
+      console.error(
+        `pending_auth_cleanups fallback lookup failed (${reason}):`,
+        pendingLookupErr.code,
+      );
+      return jsonErr(
+        `${actionPastTense}, but Auth account cleanup is pending reconciliation.`,
+        502,
+      );
+    }
+
+    if (!pendingCleanup) {
+      return jsonOk({
+        message: isStaffProtected
+          ? `${actionPastTense}; Auth account cleanup skipped to protect shared identity`
+          : successMessage,
+        house_id: houseId,
+        auth_cleanup_status: isStaffProtected
+          ? "skipped_protected_identity"
+          : "completed",
+      });
+    }
+
+    const protection = await checkAuthIdentityProtection(
+      pendingCleanup.auth_user_id,
+    );
+    if ("error" in protection) {
+      const { error: failUpdateErr } = await adminClient
+        .from("pending_auth_cleanups")
+        .update({
+          status: "failed",
+          error_message: protection.error,
+          attempts: (pendingCleanup.attempts || 0) + 1,
+          last_attempt_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", pendingCleanup.id);
+      if (failUpdateErr) {
+        console.error(
+          `pending_auth_cleanups fallback error update failed (${reason}):`,
+          failUpdateErr.code,
+        );
+      }
+
+      return jsonErr(
+        `${actionPastTense}, but Auth account cleanup is pending reconciliation.`,
+        502,
+      );
+    }
+
+    if (protection.protected) {
+      const { error: skipUpdateErr } = await adminClient
+        .from("pending_auth_cleanups")
+        .update({
+          status: "completed",
+          error_message: "skipped_protected_identity",
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", pendingCleanup.id);
+      if (skipUpdateErr) {
+        console.error(
+          `pending_auth_cleanups fallback skip update failed (${reason}):`,
+          skipUpdateErr.code,
+        );
+        return jsonErr(
+          `${actionPastTense} and shared Auth identity preserved, but cleanup status reconciliation failed.`,
+          502,
+        );
+      }
+
+      return jsonOk({
+        message: `${actionPastTense}; Auth account cleanup skipped to protect shared identity`,
+        house_id: houseId,
+        auth_cleanup_status: "skipped_protected_identity",
+      });
+    }
+
+    const { error: retryAuthErr } = await adminClient.auth.admin.deleteUser(
+      pendingCleanup.auth_user_id,
+    );
+    if (
+      retryAuthErr &&
+      !retryAuthErr.message?.toLowerCase().includes("not found")
+    ) {
+      const { error: failUpdateErr } = await adminClient
+        .from("pending_auth_cleanups")
+        .update({
+          status: "failed",
+          error_message: retryAuthErr.message,
+          attempts: (pendingCleanup.attempts || 0) + 1,
+          last_attempt_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", pendingCleanup.id);
+      if (failUpdateErr) {
+        console.error(
+          `pending_auth_cleanups fallback fail update failed (${reason}):`,
+          failUpdateErr.code,
+        );
+      }
+
+      return jsonErr(
+        `${actionPastTense}, but Auth account cleanup is pending reconciliation.`,
+        502,
+      );
+    }
+
+    const { error: completeUpdateErr } = await adminClient
+      .from("pending_auth_cleanups")
+      .update({
+        status: "completed",
+        error_message: null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", pendingCleanup.id);
+    if (completeUpdateErr) {
+      console.error(
+        `pending_auth_cleanups fallback completion update failed (${reason}):`,
+        completeUpdateErr.code,
+      );
+    }
+
+    return jsonOk({
+      message: successMessage,
+      house_id: houseId,
+      auth_cleanup_status: "completed",
+    });
+  };
+
+  const updateProcessingCleanupJob = async (
+    jobId: string,
+    expectedAttempts: number,
+    nextStatus: "completed" | "failed",
+    errorMessage: string | null,
+  ): Promise<{ updated: boolean; error: { code?: string | null } | null }> => {
+    const { data: updatedJob, error } = await adminClient
+      .from("pending_auth_cleanups")
+      .update({
+        status: nextStatus,
+        error_message: errorMessage,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", jobId)
+      .eq("attempts", expectedAttempts)
+      .eq("status", "processing")
+      .select("id")
+      .maybeSingle();
+
+    return { updated: Boolean(updatedJob), error };
+  };
+
+  const deleteAuthUserAndCheckResult = async (
+    authUserId: string,
+  ): Promise<{ isPurged: true } | { isPurged: false; safeAuthErrorCode: string }> => {
+    const { error: delAuthErr } = await adminClient.auth.admin.deleteUser(
+      authUserId,
+    );
+
+    if (!delAuthErr) {
+      return { isPurged: true };
+    }
+
+    const authErrorCode =
+      typeof (delAuthErr as any)?.code === "string"
+        ? (delAuthErr as any).code.toLowerCase().trim()
+        : "";
+
+    // Reliable structured evidence: HTTP 404 from Supabase Auth with code 'user_not_found'
+    if (delAuthErr.status === 404 && authErrorCode === "user_not_found") {
+      return { isPurged: true };
+    }
+
+    return {
+      isPurged: false,
+      safeAuthErrorCode:
+        authErrorCode ||
+        (delAuthErr.status ? `auth_${delAuthErr.status}` : "auth_error"),
+    };
+  };
+
+  const verifyRegistrationCompensationState = async (
+    authUserId: string,
+    expectedHouseId: string | null | undefined,
+  ): Promise<
+    | { kind: "already_deleted" }
+    | { kind: "protected" }
+    | { kind: "error" }
+    | { kind: "verified"; opUuid: string; opErrorCode: string | null }
+  > => {
+    const { data: phoneRows, error: phoneErr } = await adminClient
+      .from("user_phone_identities")
+      .select("user_id")
+      .eq("user_id", authUserId)
+      .limit(1);
+
+    if (phoneErr) {
+      console.error(
+        "claim_compensation phone identity check failed, code:",
+        phoneErr.code,
+      );
+      return { kind: "error" };
+    }
+    if ((phoneRows?.length ?? 0) > 0) {
+      return { kind: "protected" };
+    }
+
+    const { data: authData, error: authErr } =
+      await adminClient.auth.admin.getUserById(authUserId);
+    if (authErr) {
+      const authErrorCode =
+        typeof (authErr as any)?.code === "string"
+          ? (authErr as any).code.toLowerCase().trim()
+          : "";
+      if (authErr.status === 404 && authErrorCode === "user_not_found") {
+        return { kind: "already_deleted" };
+      }
+      console.error(
+        "claim_compensation Auth user check failed, status:",
+        authErr.status ?? "unknown",
+      );
+      return { kind: "error" };
+    }
+
+    const authUser = authData?.user;
+    if (!authUser) {
+      return { kind: "error" };
+    }
+
+    const metadata = authUser.user_metadata as Record<string, unknown> | undefined;
+    const opUuid =
+      typeof metadata?.registration_operation_uuid === "string"
+        ? metadata.registration_operation_uuid.trim()
+        : "";
+    const claimType =
+      typeof metadata?.claim_type === "string" ? metadata.claim_type : "";
+    const authEmail =
+      typeof authUser.email === "string" ? authUser.email.toLowerCase() : "";
+
+    if (
+      claimType !== "public_unverified" ||
+      !UUID_RE.test(opUuid) ||
+      !authEmail.endsWith("@accounts.ramapuram-mahall.local")
+    ) {
+      console.error(
+        "claim_compensation safety check: Auth account does not match an unverified registration compensation account",
+      );
+      return { kind: "protected" };
+    }
+
+    const [
+      { data: opRow, error: opErr },
+      { data: completedOps, error: completedOpsErr },
+    ] = await Promise.all([
+      adminClient
+        .from("household_registration_operations")
+        .select("operation_uuid, status, house_id, auth_user_id, error_code")
+        .eq("operation_uuid", opUuid)
+        .maybeSingle<{
+          operation_uuid: string;
+          status: string;
+          house_id: string | null;
+          auth_user_id: string | null;
+          error_code: string | null;
+        }>(),
+      adminClient
+        .from("household_registration_operations")
+        .select("operation_uuid, status, house_id")
+        .eq("auth_user_id", authUserId)
+        .limit(5),
+    ]);
+
+    if (opErr || completedOpsErr) {
+      console.error(
+        "claim_compensation operation lookup failed, code:",
+        opErr?.code ?? completedOpsErr?.code ?? "query_error",
+      );
+      return { kind: "error" };
+    }
+
+    if (
+      (completedOps ?? []).some(
+        (row) => row.status === "completed" || row.house_id !== null,
+      )
+    ) {
+      return { kind: "protected" };
+    }
+
+    if (
+      !opRow ||
+      opRow.house_id !== null ||
+      opRow.status === "completed" ||
+      opRow.status === "compensated" ||
+      (opRow.auth_user_id !== null && opRow.auth_user_id !== authUserId)
+    ) {
+      return { kind: "protected" };
+    }
+
+    if (expectedHouseId) {
+      const regPhone =
+        typeof metadata?.phone_number === "string"
+          ? metadata.phone_number.trim()
+          : "";
+      const { data: houseRow, error: houseErr } = await adminClient
+        .from("houses")
+        .select("id, status, phone_number")
+        .eq("id", expectedHouseId)
+        .maybeSingle<{
+          id: string;
+          status: string;
+          phone_number: string | null;
+        }>();
+
+      if (houseErr) {
+        console.error(
+          "claim_compensation house verification failed, code:",
+          houseErr.code,
+        );
+        return { kind: "error" };
+      }
+
+      if (houseRow && regPhone && houseRow.phone_number === regPhone) {
+        return { kind: "protected" };
+      }
+    }
+
+    return {
+      kind: "verified",
+      opUuid: opRow.operation_uuid,
+      opErrorCode: opRow.error_code ?? null,
+    };
   };
 
   const processClaimedAuthCleanup = async (
@@ -846,44 +2435,87 @@ Deno.serve(async (req: Request): Promise<Response> => {
       );
     }
 
-    const { error: delAuthErr } = await adminClient.auth.admin.deleteUser(
+    const protection = await checkAuthIdentityProtection(
+      claimResult.auth_user_id,
+    );
+    if ("error" in protection) {
+      const { updated, error: updateFailedErr } =
+        await updateProcessingCleanupJob(
+          claimResult.job_id,
+          claimResult.attempts,
+          "failed",
+          "identity_check_failed",
+        );
+
+      if (updateFailedErr) {
+        console.error(
+          "cleanup identity-check fail status update failed, code:",
+          updateFailedErr.code,
+        );
+      } else if (!updated) {
+        console.error(
+          "cleanup identity-check fail update: claim lease expired or superseded",
+        );
+      }
+
+      return jsonErr(
+        "Committee account removed, but Auth identity safety check failed. Please retry cleanup.",
+        502,
+      );
+    }
+
+    if (protection.protected) {
+      const { updated, error: updateSkipErr } =
+        await updateProcessingCleanupJob(
+          claimResult.job_id,
+          claimResult.attempts,
+          "completed",
+          "skipped_protected_identity",
+        );
+
+      if (updateSkipErr) {
+        console.error(
+          "cleanup skip status update failed, code:",
+          updateSkipErr.code,
+        );
+        return jsonErr(
+          "Shared identity preserved, but Auth cleanup status reconciliation failed.",
+          502,
+        );
+      }
+
+      if (!updated) {
+        console.error(
+          "cleanup skip status update: claim lease expired or superseded",
+        );
+        return jsonErr(
+          "Shared identity preserved, but Auth cleanup lease expired before status reconciliation could be recorded. Please retry.",
+          502,
+        );
+      }
+
+      return jsonOk({
+        message:
+          "Committee access removed. Auth account cleanup skipped to protect a shared identity.",
+        has_household_account: protection.hasHouseholdMapping,
+        committee_member_id: committeeMemberId,
+        status: "skipped_protected_identity",
+        attempts: claimResult.attempts,
+      });
+    }
+
+    const purgeResult = await deleteAuthUserAndCheckResult(
       claimResult.auth_user_id,
     );
 
-    let isPurged = false;
-    let safeAuthErrorCode: string | null = null;
-
-    if (!delAuthErr) {
-      isPurged = true;
-    } else {
-      const authErrorCode =
-        typeof (delAuthErr as any)?.code === "string"
-          ? (delAuthErr as any).code.toLowerCase().trim()
-          : "";
-
-      // Reliable structured evidence: HTTP 404 from Supabase Auth with code 'user_not_found'
-      if (delAuthErr.status === 404 && authErrorCode === "user_not_found") {
-        isPurged = true;
-      } else {
-        safeAuthErrorCode =
-          authErrorCode ||
-          (delAuthErr.status ? `auth_${delAuthErr.status}` : "auth_error");
-      }
-    }
-
-    if (isPurged) {
-      const { data: updatedJob, error: updateCompleteErr } = await adminClient
-        .from("pending_auth_cleanups")
-        .update({
-          status: "completed",
-          error_message: null,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", claimResult.job_id)
-        .eq("attempts", claimResult.attempts)
-        .eq("status", "processing")
-        .select("id")
-        .maybeSingle();
+    if (purgeResult.isPurged) {
+      const { updated, error: updateCompleteErr } =
+        await updateProcessingCleanupJob(
+          claimResult.job_id,
+          claimResult.attempts,
+          "completed",
+          null,
+        );
 
       if (updateCompleteErr) {
         console.error(
@@ -896,7 +2528,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
         );
       }
 
-      if (!updatedJob) {
+      if (!updated) {
         console.error(
           "cleanup status update: claim lease expired or superseded",
         );
@@ -913,36 +2545,273 @@ Deno.serve(async (req: Request): Promise<Response> => {
         status: "completed",
         attempts: claimResult.attempts,
       });
-    } else {
-      const { data: updatedJob, error: updateFailedErr } = await adminClient
-        .from("pending_auth_cleanups")
-        .update({
-          status: "failed",
-          error_message: safeAuthErrorCode,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", claimResult.job_id)
-        .eq("attempts", claimResult.attempts)
-        .eq("status", "processing")
-        .select("id")
-        .maybeSingle();
+    }
 
-      if (updateFailedErr) {
-        console.error(
-          "cleanup status update failed, code:",
-          updateFailedErr.code,
-        );
-      } else if (!updatedJob) {
-        console.error(
-          "cleanup status update: failed claim lease expired or superseded",
-        );
-      }
+    const { updated, error: updateFailedErr } =
+      await updateProcessingCleanupJob(
+        claimResult.job_id,
+        claimResult.attempts,
+        "failed",
+        purgeResult.safeAuthErrorCode,
+      );
 
+    if (updateFailedErr) {
+      console.error(
+        "cleanup status update failed, code:",
+        updateFailedErr.code,
+      );
+    } else if (!updated) {
+      console.error(
+        "cleanup status update: failed claim lease expired or superseded",
+      );
+    }
+
+    return jsonErr(
+      "Committee account removed, but Auth cleanup failed. Please retry cleanup.",
+      502,
+    );
+  };
+
+  const processClaimedRegistrationCleanup = async (
+    cleanupJobId: string,
+    claimResult: {
+      claimed: boolean;
+      already_completed: boolean;
+      not_found?: boolean;
+      protected?: boolean;
+      has_household_account?: boolean;
+      job_id?: string;
+      house_id?: string | null;
+      auth_user_id?: string;
+      attempts?: number;
+      message?: string;
+    },
+  ): Promise<Response> => {
+    if (claimResult.not_found) {
+      return jsonErr("Cleanup job not found", 404);
+    }
+
+    if (claimResult.already_completed) {
+      return jsonOk({
+        message: "Registration Auth cleanup already completed",
+        reason: "claim_compensation",
+        cleanup_job_id: cleanupJobId,
+        status: "completed",
+      });
+    }
+
+    if (claimResult.protected) {
+      return jsonOk({
+        message:
+          "Registration Auth cleanup skipped to protect an active or linked account.",
+        reason: "claim_compensation",
+        cleanup_job_id: cleanupJobId,
+        has_household_account: Boolean(claimResult.has_household_account),
+        status: "skipped_protected_identity",
+        attempts: claimResult.attempts,
+      });
+    }
+
+    if (
+      !claimResult.claimed ||
+      claimResult.job_id !== cleanupJobId ||
+      !claimResult.auth_user_id ||
+      typeof claimResult.attempts !== "number"
+    ) {
       return jsonErr(
-        "Committee account removed, but Auth cleanup failed. Please retry cleanup.",
+        claimResult.message ||
+          "Auth cleanup is actively processing or no claimable job exists.",
+        409,
+      );
+    }
+
+    const protection = await checkAuthIdentityProtection(
+      claimResult.auth_user_id,
+    );
+    if ("error" in protection) {
+      await updateProcessingCleanupJob(
+        claimResult.job_id,
+        claimResult.attempts,
+        "failed",
+        "identity_check_failed",
+      );
+      return jsonErr(
+        "Registration Auth identity safety check failed. Please retry cleanup.",
         502,
       );
     }
+
+    if (protection.protected) {
+      const { updated, error: updateSkipErr } =
+        await updateProcessingCleanupJob(
+          claimResult.job_id,
+          claimResult.attempts,
+          "completed",
+          "skipped_protected_identity",
+        );
+
+      if (updateSkipErr || !updated) {
+        return jsonErr(
+          "Shared identity preserved, but registration cleanup status reconciliation failed.",
+          502,
+        );
+      }
+
+      return jsonOk({
+        message:
+          "Registration Auth cleanup skipped to protect a linked household or staff identity.",
+        reason: "claim_compensation",
+        cleanup_job_id: cleanupJobId,
+        has_household_account: protection.hasHouseholdMapping,
+        status: "skipped_protected_identity",
+        attempts: claimResult.attempts,
+      });
+    }
+
+    const compState = await verifyRegistrationCompensationState(
+      claimResult.auth_user_id,
+      claimResult.house_id,
+    );
+
+    if (compState.kind === "error") {
+      await updateProcessingCleanupJob(
+        claimResult.job_id,
+        claimResult.attempts,
+        "failed",
+        "compensation_check_failed",
+      );
+      return jsonErr(
+        "Could not verify registration compensation conditions. Please retry cleanup.",
+        502,
+      );
+    }
+
+    if (compState.kind === "protected") {
+      const { updated, error: updateSkipErr } =
+        await updateProcessingCleanupJob(
+          claimResult.job_id,
+          claimResult.attempts,
+          "completed",
+          "skipped_protected_identity",
+        );
+
+      if (updateSkipErr || !updated) {
+        return jsonErr(
+          "Account protected, but registration cleanup status reconciliation failed.",
+          502,
+        );
+      }
+
+      return jsonOk({
+        message:
+          "Registration Auth cleanup skipped because registration compensation conditions no longer apply.",
+        reason: "claim_compensation",
+        cleanup_job_id: cleanupJobId,
+        status: "skipped_protected_identity",
+        attempts: claimResult.attempts,
+      });
+    }
+
+    if (compState.kind === "already_deleted") {
+      const { updated, error: updateCompleteErr } =
+        await updateProcessingCleanupJob(
+          claimResult.job_id,
+          claimResult.attempts,
+          "completed",
+          null,
+        );
+
+      if (updateCompleteErr || !updated) {
+        return jsonErr(
+          "Orphaned Auth account is already absent, but cleanup status reconciliation failed. Please retry.",
+          502,
+        );
+      }
+
+      return jsonOk({
+        message:
+          "Registration Auth cleanup reconciled; orphaned Auth account was already removed.",
+        reason: "claim_compensation",
+        cleanup_job_id: cleanupJobId,
+        status: "completed",
+        attempts: claimResult.attempts,
+      });
+    }
+
+    const purgeResult = await deleteAuthUserAndCheckResult(
+      claimResult.auth_user_id,
+    );
+
+    if (purgeResult.isPurged) {
+      const nextOpErrorCode =
+        compState.opErrorCode === "compensation_delete_failed"
+          ? "claim_rejected"
+          : compState.opErrorCode;
+      const { error: opReconcileErr } = await adminClient
+        .from("household_registration_operations")
+        .update({
+          status: "compensated",
+          error_code: nextOpErrorCode,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("operation_uuid", compState.opUuid)
+        .neq("status", "completed")
+        .is("house_id", null);
+
+      if (opReconcileErr) {
+        console.error(
+          "claim_compensation operation reconciliation failed, code:",
+          opReconcileErr.code,
+        );
+      }
+
+      const { updated, error: updateCompleteErr } =
+        await updateProcessingCleanupJob(
+          claimResult.job_id,
+          claimResult.attempts,
+          "completed",
+          null,
+        );
+
+      if (updateCompleteErr || !updated) {
+        return jsonErr(
+          "Orphaned Auth account was deleted, but cleanup status reconciliation failed. Please retry.",
+          502,
+        );
+      }
+
+      return jsonOk({
+        message: "Registration Auth cleanup completed.",
+        reason: "claim_compensation",
+        cleanup_job_id: cleanupJobId,
+        status: "completed",
+        attempts: claimResult.attempts,
+      });
+    }
+
+    const { updated, error: updateFailedErr } =
+      await updateProcessingCleanupJob(
+        claimResult.job_id,
+        claimResult.attempts,
+        "failed",
+        purgeResult.safeAuthErrorCode,
+      );
+
+    if (updateFailedErr) {
+      console.error(
+        "claim_compensation status update failed, code:",
+        updateFailedErr.code,
+      );
+    } else if (!updated) {
+      console.error(
+        "claim_compensation status update: failed claim lease expired or superseded",
+      );
+    }
+
+    return jsonErr(
+      "Registration Auth cleanup failed. Please retry cleanup.",
+      502,
+    );
   };
 
   // Dispatch staff actions only after resolving an active staff profile.
@@ -966,7 +2835,6 @@ Deno.serve(async (req: Request): Promise<Response> => {
         { count: totalMembers, error: totalMembersErr },
         { count: totalOfficialHouses, error: totalOfficialHousesErr },
         { count: unclaimedHouses, error: unclaimedHousesErr },
-        { count: committeeManagedHouseholds, error: committeeManagedErr },
       ] = await Promise.all([
         adminClient
           .from("houses")
@@ -991,10 +2859,6 @@ Deno.serve(async (req: Request): Promise<Response> => {
           .from("houses")
           .select("id", { count: "exact", head: true })
           .eq("status", "unclaimed"),
-        adminClient
-          .from("houses")
-          .select("id", { count: "exact", head: true })
-          .eq("is_committee_managed", true),
       ]);
       const summaryErrors = [
         activeHouseholdsErr,
@@ -1003,7 +2867,6 @@ Deno.serve(async (req: Request): Promise<Response> => {
         totalMembersErr,
         totalOfficialHousesErr,
         unclaimedHousesErr,
-        committeeManagedErr,
       ];
       if (summaryErrors.some((error) => error !== null)) {
         console.error(
@@ -1020,7 +2883,6 @@ Deno.serve(async (req: Request): Promise<Response> => {
         total_members: totalMembers ?? 0,
         total_official_houses: totalOfficialHouses ?? 0,
         unclaimed_houses: unclaimedHouses ?? 0,
-        committee_managed_households: committeeManagedHouseholds ?? 0,
       };
       const { count: committeeAccounts, error: committeeAccountsErr } =
         await adminClient
@@ -1061,101 +2923,21 @@ Deno.serve(async (req: Request): Promise<Response> => {
         { p_target_house_id: houseId },
       );
       if (removeErr) {
-        console.error("staff remove household:", removeErr.message);
-        if (removeErr.code === "P0002") {
-          return jsonErr("Household not found", 404);
-        }
-        return jsonErr("Failed to remove household", 500);
-      }
-
-      if (releaseResult?.should_delete_auth_user && releaseResult?.auth_user_id) {
-        const { error: delAuthErr } = await adminClient.auth.admin.deleteUser(
-          releaseResult.auth_user_id,
+        return mapHouseholdMutationRpcError(
+          "staff remove household",
+          "Failed to remove household",
+          removeErr,
         );
-        if (delAuthErr) {
-          console.error(
-            `staff remove household: failed to delete Auth user ${releaseResult.auth_user_id}:`,
-            delAuthErr.message,
-          );
-          await adminClient
-            .from("pending_auth_cleanups")
-            .update({
-              status: "failed",
-              error_message: delAuthErr.message,
-              attempts: 1,
-              last_attempt_at: new Date().toISOString(),
-            })
-            .eq("auth_user_id", releaseResult.auth_user_id)
-            .eq("status", "pending");
-
-          return jsonErr(
-            "Household claim released, but Auth account cleanup is pending reconciliation.",
-            502,
-          );
-        } else {
-          await adminClient
-            .from("pending_auth_cleanups")
-            .update({
-              status: "completed",
-              updated_at: new Date().toISOString(),
-            })
-            .eq("auth_user_id", releaseResult.auth_user_id);
-        }
-      } else {
-        // Safe retry check: If should_delete_auth_user is false (e.g. household already released),
-        // check if there is an uncompleted pending cleanup for this house
-        const { data: pendingCleanup } = await adminClient
-          .from("pending_auth_cleanups")
-          .select("id, auth_user_id, attempts")
-          .eq("house_id", houseId)
-          .neq("status", "completed")
-          .order("created_at", { ascending: false })
-          .limit(1)
-          .maybeSingle();
-
-        if (pendingCleanup) {
-          const { error: retryAuthErr } = await adminClient.auth.admin.deleteUser(
-            pendingCleanup.auth_user_id,
-          );
-          if (retryAuthErr && retryAuthErr.message?.toLowerCase().includes("not found")) {
-            await adminClient
-              .from("pending_auth_cleanups")
-              .update({
-                status: "completed",
-                updated_at: new Date().toISOString(),
-              })
-              .eq("id", pendingCleanup.id);
-          } else if (retryAuthErr) {
-            await adminClient
-              .from("pending_auth_cleanups")
-              .update({
-                status: "failed",
-                error_message: retryAuthErr.message,
-                attempts: (pendingCleanup.attempts || 0) + 1,
-                last_attempt_at: new Date().toISOString(),
-              })
-              .eq("id", pendingCleanup.id);
-
-            return jsonErr(
-              "Household claim released, but Auth account cleanup is pending reconciliation.",
-              502,
-            );
-          } else {
-            await adminClient
-              .from("pending_auth_cleanups")
-              .update({
-                status: "completed",
-                updated_at: new Date().toISOString(),
-              })
-              .eq("id", pendingCleanup.id);
-          }
-        }
       }
 
-      return jsonOk({
-        message: "Household claim released successfully",
-        house_id: houseId,
-        auth_cleanup_status: "completed",
+      return await cleanupHouseholdOrArchiveAuth({
+        houseId,
+        reason: "household_removal",
+        authUserId: releaseResult?.auth_user_id,
+        shouldDeleteAuthUser: Boolean(releaseResult?.should_delete_auth_user),
+        isStaffProtected: Boolean(releaseResult?.is_staff),
+        actionPastTense: "Household claim released",
+        successMessage: "Household claim released successfully",
       });
     }
 
@@ -1181,106 +2963,27 @@ Deno.serve(async (req: Request): Promise<Response> => {
         { p_target_house_id: houseId },
       );
       if (archiveErr) {
-        console.error("staff archive house:", archiveErr.message);
-        if (archiveErr.code === "P0002") {
-          return jsonErr("Household not found", 404);
-        }
-        return jsonErr("Failed to archive household", 500);
+        return mapHouseholdMutationRpcError(
+          "staff archive house",
+          "Failed to archive household",
+          archiveErr,
+        );
       }
 
       const releaseDetails = archiveResult?.release_details;
-      if (releaseDetails?.should_delete_auth_user && releaseDetails?.auth_user_id) {
-        const { error: delAuthErr } = await adminClient.auth.admin.deleteUser(
-          releaseDetails.auth_user_id,
-        );
-        if (delAuthErr) {
-          console.error(
-            `staff archive house: failed to delete Auth user ${releaseDetails.auth_user_id}:`,
-            delAuthErr.message,
-          );
-          await adminClient
-            .from("pending_auth_cleanups")
-            .update({
-              status: "failed",
-              error_message: delAuthErr.message,
-              attempts: 1,
-              last_attempt_at: new Date().toISOString(),
-            })
-            .eq("auth_user_id", releaseDetails.auth_user_id)
-            .eq("status", "pending");
-
-          return jsonErr(
-            "Household archived, but Auth account cleanup is pending reconciliation.",
-            502,
-          );
-        } else {
-          await adminClient
-            .from("pending_auth_cleanups")
-            .update({
-              status: "completed",
-              updated_at: new Date().toISOString(),
-            })
-            .eq("auth_user_id", releaseDetails.auth_user_id);
-        }
-      } else {
-        // Retry check for pending cleanups
-        const { data: pendingCleanup } = await adminClient
-          .from("pending_auth_cleanups")
-          .select("id, auth_user_id, attempts")
-          .eq("house_id", houseId)
-          .neq("status", "completed")
-          .order("created_at", { ascending: false })
-          .limit(1)
-          .maybeSingle();
-
-        if (pendingCleanup) {
-          const { error: retryAuthErr } = await adminClient.auth.admin.deleteUser(
-            pendingCleanup.auth_user_id,
-          );
-          if (retryAuthErr && retryAuthErr.message?.toLowerCase().includes("not found")) {
-            await adminClient
-              .from("pending_auth_cleanups")
-              .update({
-                status: "completed",
-                updated_at: new Date().toISOString(),
-              })
-              .eq("id", pendingCleanup.id);
-          } else if (retryAuthErr) {
-            await adminClient
-              .from("pending_auth_cleanups")
-              .update({
-                status: "failed",
-                error_message: retryAuthErr.message,
-                attempts: (pendingCleanup.attempts || 0) + 1,
-                last_attempt_at: new Date().toISOString(),
-              })
-              .eq("id", pendingCleanup.id);
-
-            return jsonErr(
-              "Household archived, but Auth account cleanup is pending reconciliation.",
-              502,
-            );
-          } else {
-            await adminClient
-              .from("pending_auth_cleanups")
-              .update({
-                status: "completed",
-                updated_at: new Date().toISOString(),
-              })
-              .eq("id", pendingCleanup.id);
-          }
-        }
-      }
-
-      return jsonOk({
-        message: "Household archived successfully",
-        house_id: houseId,
-        auth_cleanup_status: "completed",
+      return await cleanupHouseholdOrArchiveAuth({
+        houseId,
+        reason: "house_archived",
+        authUserId: releaseDetails?.auth_user_id,
+        shouldDeleteAuthUser: Boolean(releaseDetails?.should_delete_auth_user),
+        isStaffProtected: Boolean(releaseDetails?.is_staff),
+        actionPastTense: "Household archived",
+        successMessage: "Household archived successfully",
       });
     }
 
     case "approve_household": {
-      if (!isAdmin && caller.role !== "committee") {
+      if (!caller.is_active || !callerUser?.id || (!isAdmin && caller.role !== "committee")) {
         return jsonErr("Forbidden: only active staff can approve households", 403);
       }
 
@@ -1294,46 +2997,330 @@ Deno.serve(async (req: Request): Promise<Response> => {
         return jsonErr("'house_id' must be a valid household UUID", 400);
       }
 
-      const { data: household, error: householdErr } = await adminClient
-        .from("houses")
-        .select("id, status, is_approved")
-        .eq("id", houseId)
-        .maybeSingle();
-      if (householdErr) {
-        console.error("staff approve household lookup:", householdErr.code);
-        return jsonErr("Failed to verify household", 500);
-      }
-      if (!household) return jsonErr("Household not found", 404);
-      if (
-        household.status !== "pending" ||
-        household.is_approved !== false
-      ) {
-        return jsonErr("Household must be submitted for approval before it can be approved", 409);
-      }
+      const { data: approveResult, error: approveErr } = await adminClient.rpc(
+        "staff_approve_household",
+        {
+          p_staff_user_id: callerUser.id,
+          p_house_id: houseId,
+        },
+      );
 
-      const { data: approvedHousehold, error: approveErr } = await adminClient
-        .from("houses")
-        .update({ is_approved: true, status: "approved" })
-        .eq("id", houseId)
-        .eq("status", "pending")
-        .eq("is_approved", false)
-        .select("id, status, is_approved")
-        .maybeSingle();
       if (approveErr) {
-        console.error("staff approve household update:", approveErr.code);
+        const errCode =
+          typeof approveErr.code === "string" ? approveErr.code.trim() : "unknown";
+        const rawMsg =
+          typeof approveErr.message === "string" ? approveErr.message.trim() : "";
+        let parsedDetails: Record<string, unknown> | null = null;
+        if (typeof approveErr.details === "string" && approveErr.details.trim().startsWith("{")) {
+          try {
+            const parsed = JSON.parse(approveErr.details);
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              parsedDetails = parsed as Record<string, unknown>;
+            }
+          } catch (_) {
+            // Ignore unparseable detail text
+          }
+        }
+        console.error("staff approve household rpc error:", {
+          house_id: houseId,
+          code: errCode,
+        });
+        if (errCode === "42501") {
+          return jsonErr("Forbidden: only active staff can approve households", 403);
+        }
+        if (errCode === "P0002") {
+          return jsonErr("Household not found", 404);
+        }
+        if (errCode === "40001" || errCode === "40P01") {
+          return jsonErr(
+            "Household state changed concurrently. Reload the household and try again.",
+            409,
+            {},
+            { conflict: true, retryable: true },
+          );
+        }
+        if (errCode === "22023") {
+          return jsonErr(
+            rawMsg || "Household must be complete before approval.",
+            409,
+            {},
+            {
+              code: "INCOMPLETE_HOUSEHOLD",
+              reason: "incomplete_household",
+              completeness: parsedDetails,
+              missing_fields: parsedDetails?.missing_fields ?? null,
+            },
+          );
+        }
+        if (errCode === "P0004") {
+          return jsonErr(
+            rawMsg || "Household must be pending review before it can be approved",
+            409,
+            {},
+            { reason: "invalid_status" },
+          );
+        }
         return jsonErr("Failed to approve household", 500);
       }
-      if (!approvedHousehold) {
+
+      const payload = (approveResult ?? {}) as Record<string, unknown>;
+      return jsonOk({
+        household: payload.household ?? null,
+        completeness: payload.completeness ?? null,
+      });
+    }
+
+    case "designate_approved_existing_head": {
+      if (!caller.is_active || !callerUser?.id || (!isAdmin && caller.role !== "committee")) {
+        return designationError(DESIGNATION_ERROR_CODES.unauthorized, 403);
+      }
+
+      if (
+        Object.prototype.hasOwnProperty.call(body, "staff_user_id") ||
+        Object.prototype.hasOwnProperty.call(body, "p_staff_user_id")
+      ) {
+        return designationError(DESIGNATION_ERROR_CODES.invalidRequest, 400);
+      }
+
+      const houseId =
+        typeof body.house_id === "string" ? body.house_id.trim() : "";
+      if (!UUID_RE.test(houseId)) {
+        return designationError(DESIGNATION_ERROR_CODES.invalidRequest, 400);
+      }
+
+      const memberId =
+        typeof body.member_id === "string" ? body.member_id.trim() : "";
+      if (!UUID_RE.test(memberId)) {
+        return designationError(DESIGNATION_ERROR_CODES.invalidRequest, 400);
+      }
+
+      const parsedRowVersion = parseRequiredRowVersion(
+        body.expected_member_row_version,
+        "expected_member_row_version",
+      );
+      if (!parsedRowVersion.ok) {
+        return designationError(DESIGNATION_ERROR_CODES.invalidRequest, 400);
+      }
+
+      const { data: designationResult, error: designationErr } =
+        await adminClient.rpc("staff_designate_approved_existing_head", {
+          p_staff_user_id: callerUser.id,
+          p_house_id: houseId,
+          p_member_id: memberId,
+          p_expected_member_row_version: parsedRowVersion.value,
+        });
+
+      if (designationErr) {
+        return mapDesignationRpcError(designationErr);
+      }
+
+      const payload = (designationResult ?? {}) as Record<string, unknown>;
+      return jsonOk({
+        member: payload.member ?? null,
+        details: payload.details ?? null,
+        household: payload.household ?? null,
+        completeness: payload.completeness ?? null,
+      });
+    }
+
+    case "add_legacy_approved_head":
+    case "add_legacy_approved_family_member": {
+      const requireHead = action === "add_legacy_approved_head";
+      const rpcName = requireHead
+        ? "staff_add_legacy_approved_head_member"
+        : "staff_add_legacy_approved_family_member";
+      if (!caller.is_active || !callerUser?.id || (!isAdmin && caller.role !== "committee")) {
         return jsonErr(
-          "Household status changed before approval could be completed",
-          409,
+          requireHead
+            ? "Forbidden: only active staff can add a legacy Household Head"
+            : "Forbidden: only active staff can add a legacy family member",
+          403,
         );
       }
-      return jsonOk({ household: approvedHousehold });
+
+      const houseId =
+        typeof body.house_id === "string" ? body.house_id.trim() : "";
+      if (!houseId || !UUID_RE.test(houseId)) {
+        return jsonErr("'house_id' must be a valid household UUID", 400);
+      }
+
+      const parsedRowVersion = parseRequiredRowVersion(body.expected_row_version);
+      if (!parsedRowVersion.ok) {
+        return jsonErr(parsedRowVersion.error, 400);
+      }
+
+      const parsedMember = validateAndSanitizeLegacyMemberPayload(body.member, {
+        requireHead,
+      });
+      if (!parsedMember.ok) {
+        return jsonErr(parsedMember.error, 400);
+      }
+
+      const { data: insertResult, error: insertErr } = await adminClient.rpc(
+        rpcName,
+        {
+          p_staff_user_id: callerUser.id,
+          p_house_id: houseId,
+          p_expected_details_row_version: parsedRowVersion.value,
+          p_member_payload: parsedMember.payload,
+        },
+      );
+
+      if (insertErr) {
+        const errCode =
+          typeof insertErr.code === "string" ? insertErr.code.trim() : "unknown";
+        const rawMsg =
+          typeof insertErr.message === "string" ? insertErr.message.trim() : "";
+        console.error(`${action} rpc error:`, {
+          house_id: houseId,
+          code: errCode,
+        });
+        if (errCode === "42501") {
+          return jsonErr("Forbidden", 403);
+        }
+        if (errCode === "P0002") {
+          return jsonErr("Household or household details record was not found.", 404);
+        }
+        if (errCode === "40001" || errCode === "40P01") {
+          return jsonErr(
+            rawMsg || "Household changed concurrently. Reload and try again.",
+            409,
+            {},
+            { conflict: errCode === "40001", retryable: true },
+          );
+        }
+        if (errCode === "23505") {
+          return jsonErr("This household already has a Household Head record.", 409);
+        }
+        if (
+          errCode === "22023" ||
+          errCode === "22003" ||
+          errCode === "22007" ||
+          errCode === "22008" ||
+          errCode === "23514" ||
+          rawMsg.includes("Date of birth cannot be in the future")
+        ) {
+          return jsonErr(
+            rawMsg ||
+              (requireHead
+                ? "Invalid Household Head member details."
+                : "Invalid legacy family member details."),
+            400,
+          );
+        }
+        if (errCode === "P0004") {
+          return jsonErr(
+            rawMsg ||
+              (requireHead
+                ? "Household Head cannot be added for this household."
+                : "Family member cannot be added for this household."),
+            409,
+          );
+        }
+        return jsonErr(
+          requireHead
+            ? "Failed to add Household Head member"
+            : "Failed to add legacy family member",
+          500,
+        );
+      }
+
+      const payload = (insertResult ?? {}) as Record<string, unknown>;
+      return jsonOk({
+        member: payload.member ?? null,
+        details: payload.details ?? null,
+        household: payload.household ?? null,
+        completeness: payload.completeness ?? null,
+      });
+    }
+
+    case "reconcile_expected_member_count": {
+      if (!caller.is_active || !callerUser?.id || (!isAdmin && caller.role !== "committee")) {
+        return jsonErr(
+          "Forbidden: only active staff can reconcile expected member counts",
+          403,
+        );
+      }
+
+      const houseId =
+        typeof body.house_id === "string" ? body.house_id.trim() : "";
+      if (!houseId || !UUID_RE.test(houseId)) {
+        return jsonErr("'house_id' must be a valid household UUID", 400);
+      }
+
+      const rawCount = body.expected_member_count;
+      if (
+        typeof rawCount !== "number" ||
+        !Number.isSafeInteger(rawCount) ||
+        rawCount < 1 ||
+        rawCount > MAX_EXPECTED_MEMBER_COUNT
+      ) {
+        return jsonErr(
+          `'expected_member_count' must be a whole number from 1 to ${MAX_EXPECTED_MEMBER_COUNT}`,
+          400,
+        );
+      }
+
+      const parsedRowVersion = parseRequiredRowVersion(body.expected_row_version);
+      if (!parsedRowVersion.ok) {
+        return jsonErr(parsedRowVersion.error, 400);
+      }
+
+      const { data: recResult, error: recErr } = await adminClient.rpc(
+        "staff_reconcile_legacy_expected_member_count",
+        {
+          p_staff_user_id: callerUser.id,
+          p_house_id: houseId,
+          p_expected_member_count: rawCount,
+          p_expected_details_row_version: parsedRowVersion.value,
+        },
+      );
+
+      if (recErr) {
+        const errCode =
+          typeof recErr.code === "string" ? recErr.code.trim() : "unknown";
+        const rawMsg =
+          typeof recErr.message === "string" ? recErr.message.trim() : "";
+        console.error("reconcile_expected_member_count rpc error:", {
+          house_id: houseId,
+          code: errCode,
+        });
+        if (errCode === "42501") {
+          return jsonErr("Forbidden", 403);
+        }
+        if (errCode === "P0002") {
+          return jsonErr("Household or household details record was not found.", 404);
+        }
+        if (errCode === "40001" || errCode === "40P01") {
+          return jsonErr(
+            rawMsg || "Household changed concurrently. Reload and try again.",
+            409,
+            {},
+            { conflict: errCode === "40001", retryable: true },
+          );
+        }
+        if (errCode === "22023" || errCode === "22003") {
+          return jsonErr(rawMsg || "Invalid expected_member_count value.", 400);
+        }
+        if (errCode === "P0004") {
+          return jsonErr(
+            rawMsg || "Expected member count cannot be reconciled for this household.",
+            409,
+          );
+        }
+        return jsonErr("Failed to reconcile expected member count", 500);
+      }
+
+      const payload = (recResult ?? {}) as Record<string, unknown>;
+      return jsonOk({
+        details: payload.details ?? null,
+        household: payload.household ?? null,
+        completeness: payload.completeness ?? null,
+      });
     }
 
     case "submit_household": {
-      if (!isAdmin && caller.role !== "committee") {
+      if (!caller.is_active || !callerUser?.id || (!isAdmin && caller.role !== "committee")) {
         return jsonErr("Forbidden: only active staff can submit households", 403);
       }
 
@@ -1347,76 +3334,51 @@ Deno.serve(async (req: Request): Promise<Response> => {
         return jsonErr("'house_id' must be a valid household UUID", 400);
       }
 
-      const { data: household, error: householdErr } = await adminClient
-        .from("houses")
-        .select("id, status, is_approved")
-        .eq("id", houseId)
-        .maybeSingle();
-      if (householdErr) {
-        console.error("staff submit household lookup:", householdErr.code);
-        return jsonErr("Failed to verify household", 500);
-      }
-      if (!household) return jsonErr("Household not found", 404);
-      if (household.status !== "draft" || household.is_approved !== false) {
-        return jsonErr("Only unapproved draft households can be submitted", 409);
-      }
-
-      const [{ data: details, error: detailsErr }, { count: memberCount, error: membersErr }] =
-        await Promise.all([
-          adminClient
-            .from("house_details")
-            .select("head_name, house_name, phone_number")
-            .eq("house_id", houseId)
-            .limit(1)
-            .maybeSingle(),
-          adminClient
-            .from("members")
-            .select("id", { count: "exact", head: true })
-            .eq("house_id", houseId),
-        ]);
-      if (detailsErr || membersErr) {
-        console.error(
-          "staff submit household readiness check:",
-          detailsErr?.message ?? membersErr?.message,
-        );
-        return jsonErr("Failed to verify household readiness", 500);
-      }
-      if (
-        !details?.head_name?.trim() ||
-        !details.house_name?.trim() ||
-        !details.phone_number?.trim()
-      ) {
-        return jsonErr(
-          "Complete the head name, house name, and contact phone before submitting",
-          400,
-        );
-      }
-      if (!memberCount) {
-        return jsonErr(
-          "Add at least one family member before submitting for approval",
-          400,
-        );
-      }
-
-      const { data: submittedHousehold, error: submitErr } = await adminClient
-        .from("houses")
-        .update({ status: "pending" })
-        .eq("id", houseId)
-        .eq("status", "draft")
-        .eq("is_approved", false)
-        .select("id, status, is_approved")
-        .maybeSingle();
+      const { data: submitResult, error: submitErr } = await adminClient.rpc(
+        "staff_submit_household",
+        {
+          p_staff_user_id: callerUser.id,
+          p_house_id: houseId,
+        },
+      );
       if (submitErr) {
-        console.error("staff submit household update:", submitErr.code);
+        const errCode =
+          typeof submitErr.code === "string" ? submitErr.code.trim() : "unknown";
+        console.error("staff submit household rpc error:", {
+          house_id: houseId,
+          code: errCode,
+        });
+        if (errCode === "42501") {
+          return jsonErr("Forbidden: only active staff can submit households", 403);
+        }
+        if (errCode === "P0002") {
+          return jsonErr("Household not found", 404);
+        }
+        if (errCode === "40001" || errCode === "40P01") {
+          return jsonErr(
+            "Household changed concurrently. Please reload and try again.",
+            409,
+          );
+        }
+        if (errCode === "P0004") {
+          return jsonErr("Only unapproved draft households can be submitted", 409);
+        }
+        if (errCode === "22023") {
+          return jsonErr(
+            typeof submitErr.message === "string" && submitErr.message.trim()
+              ? submitErr.message.trim()
+              : "Household is missing required information before submitting",
+            400,
+          );
+        }
         return jsonErr("Failed to submit household for approval", 500);
       }
-      if (!submittedHousehold) {
-        return jsonErr(
-          "Household status changed before it could be submitted",
-          409,
-        );
-      }
-      return jsonOk({ household: submittedHousehold });
+
+      const payload = (submitResult ?? {}) as Record<string, unknown>;
+      return jsonOk({
+        household: payload.household ?? null,
+        completeness: payload.completeness ?? null,
+      });
     }
 
     case "list_households": {
@@ -1429,7 +3391,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
         typeof body.status_filter === "string"
           ? body.status_filter.trim()
           : "all";
-      if (!["all", "active", "pending", "approved", "unclaimed", "committee_managed", "draft"].includes(statusFilter)) {
+      if (!["all", "active", "pending", "approved", "unclaimed", "draft"].includes(statusFilter)) {
         return jsonErr("'status_filter' is invalid", 400);
       }
       const requestedLimit =
@@ -1445,7 +3407,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
       let householdQuery = adminClient
         .from("houses")
-        .select("id, mahall_house_number, status, is_approved, is_committee_managed, claimed_at, mahall_ward_number, locality", {
+        .select("id, mahall_house_number, status, is_approved, claimed_at, mahall_ward_number, locality", {
           count: "exact",
         })
         .order("mahall_house_number", { ascending: true })
@@ -1470,8 +3432,6 @@ Deno.serve(async (req: Request): Promise<Response> => {
           .eq("is_approved", true);
       } else if (statusFilter === "unclaimed") {
         householdQuery = householdQuery.eq("status", "unclaimed");
-      } else if (statusFilter === "committee_managed") {
-        householdQuery = householdQuery.eq("is_committee_managed", true);
       }
       const { data: houses, error: housesErr, count } = await householdQuery;
       if (housesErr) {
@@ -1489,7 +3449,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
           adminClient
             .from("house_details")
             .select(
-              "id, house_id, mahall_house_number, head_name, father_name, father_alive, house_name, mahall_ward_number, locality, phone_number, whatsapp_number, house_type, ration_card_type",
+              "id, house_id, mahall_house_number, head_name, father_name, father_alive, house_name, mahall_ward_number, locality, phone_number, whatsapp_number, house_type, ration_card_type, expected_member_count",
             )
             .in("house_id", householdIds),
           adminClient
@@ -1533,27 +3493,34 @@ Deno.serve(async (req: Request): Promise<Response> => {
         typeof body.house_id === "string" ? body.house_id.trim() : "";
       if (!houseId) return jsonErr("'house_id' is required", 400);
 
-      const [{ data: house, error: houseErr }, { data: details, error: detailsErr }, { data: members, error: membersErr }] =
-        await Promise.all([
-          adminClient
-            .from("houses")
-            .select("id, mahall_house_number, status, is_approved")
-            .eq("id", houseId)
-            .maybeSingle(),
-          adminClient
-            .from("house_details")
-            .select(
-              "id, house_id, mahall_house_number, head_name, father_name, father_alive, house_name, mahall_ward_number, locality, phone_number, whatsapp_number, house_type, ration_card_type",
-            )
-            .eq("house_id", houseId)
-            .limit(1)
-            .maybeSingle(),
-          adminClient
-            .from("members")
-            .select(MEMBER_SELECT_COLUMNS)
-            .eq("house_id", houseId)
-            .order("created_at", { ascending: true }),
-        ]);
+      const [
+        { data: house, error: houseErr },
+        { data: details, error: detailsErr },
+        { data: members, error: membersErr },
+        { data: completeness, error: completenessErr },
+      ] = await Promise.all([
+        adminClient
+          .from("houses")
+          .select(
+            "id, mahall_house_number, status, is_approved, mahall_ward_number, locality",
+          )
+          .eq("id", houseId)
+          .maybeSingle(),
+        adminClient
+          .from("house_details")
+          .select(HOUSE_DETAILS_SELECT_COLUMNS)
+          .eq("house_id", houseId)
+          .limit(1)
+          .maybeSingle(),
+        adminClient
+          .from("members")
+          .select(MEMBER_SELECT_COLUMNS)
+          .eq("house_id", houseId)
+          .order("created_at", { ascending: true }),
+        adminClient.rpc("staff_get_household_completeness", {
+          p_house_id: houseId,
+        }),
+      ]);
       if (houseErr || detailsErr || membersErr) {
         console.error(
           "staff get household:",
@@ -1561,8 +3528,19 @@ Deno.serve(async (req: Request): Promise<Response> => {
         );
         return jsonErr("Failed to retrieve household details", 500);
       }
+      if (completenessErr) {
+        console.error("staff get household completeness:", {
+          house_id: houseId,
+          code: completenessErr.code ?? "unknown",
+        });
+      }
       if (!house) return jsonErr("Household not found", 404);
-      return jsonOk({ household: house, details, members: members ?? [] });
+      return jsonOk({
+        household: house,
+        details,
+        members: members ?? [],
+        completeness: completeness ?? null,
+      });
     }
 
     case "get_member": {
@@ -1592,413 +3570,361 @@ Deno.serve(async (req: Request): Promise<Response> => {
       return jsonOk({ member, household: house });
     }
 
-    case "create_household": {
-      const houseNumber =
-        typeof body.mahall_house_number === "string"
-          ? body.mahall_house_number.trim()
-          : "";
-      const houseName =
-        typeof body.house_name === "string" ? body.house_name.trim() : "";
-      const headName =
-        typeof body.head_name === "string" ? body.head_name.trim() : "";
-      const rawContactPhone =
-        typeof body.contact_phone === "string"
-          ? body.contact_phone.trim()
-          : typeof body.phone_number === "string"
-          ? body.phone_number.trim()
-          : "";
-      const rawLoginPhone =
-        typeof body.phone_number === "string" ? body.phone_number.trim() : "";
-      const password =
-        typeof body.password === "string" ? body.password : "";
-      const confirmPassword =
-        typeof body.confirm_password === "string" ? body.confirm_password : "";
-      const committeeManaged = body.registration_mode === "committee_managed";
-      const wardNumber =
-        typeof body.mahall_ward_number === "string" ? body.mahall_ward_number.trim() : null;
-      const locality =
-        typeof body.locality === "string" ? body.locality.trim() : null;
-
-      if (!houseNumber) return jsonErr("'mahall_house_number' is required", 400);
-      if (!houseName) return jsonErr("'house_name' is required", 400);
-      if (!headName) return jsonErr("'head_name' is required", 400);
-
-      const contactPhone = normalisePhone(rawContactPhone);
-      if (!contactPhone || !/^[6-9]\d{9}$/.test(contactPhone)) {
-        return jsonErr(
-          "Invalid household contact phone. Provide a valid 10-digit Indian mobile number.",
-          400,
-        );
+    case "save_house_details": {
+      if (!caller.is_active || (!isAdmin && caller.role !== "committee")) {
+        return jsonErr("Forbidden", 403);
       }
 
-      const canonicalHouseNumber = houseNumber.toUpperCase();
-      const { data: existingHouse, error: lookupErr } = await adminClient
-        .from("houses")
-        .select("id, status, is_approved, is_committee_managed, phone_number, claimed_at, mahall_ward_number, locality")
-        .eq("mahall_house_number", canonicalHouseNumber)
-        .maybeSingle();
-
-      if (lookupErr) {
-        console.error("staff create household lookup:", lookupErr.message);
-        return jsonErr("Failed to verify household number", 500);
-      }
-
-      if (existingHouse &&
-          (existingHouse.status !== "unclaimed" || existingHouse.is_committee_managed)) {
-        return jsonErr(
-          `A household with house number ${canonicalHouseNumber} is already registered or active (status: ${existingHouse.status})`,
-          409,
-        );
-      }
-
-      // Committee-managed households are offline records only: no Auth user,
-      // phone identity, or household_users mapping is created.
-      if (committeeManaged) {
-        let houseRecord: Record<string, unknown> | null = null;
-        let createdHouseId: string | null = null;
-        let createdDetailsId: string | null = null;
-        let existingHouseModified = false;
-        try {
-          if (existingHouse) {
-            const { data, error } = await adminClient
-              .from("houses")
-              .update({
-                status: "pending",
-                is_approved: false,
-                is_committee_managed: true,
-                phone_number: contactPhone,
-                claimed_at: new Date().toISOString(),
-                mahall_ward_number: wardNumber || existingHouse.mahall_ward_number,
-                locality: locality || existingHouse.locality,
-              })
-              .eq("id", existingHouse.id)
-              .select("id, mahall_house_number, status, is_approved, is_committee_managed, mahall_ward_number, locality")
-              .single();
-            if (error || !data) throw new Error(`Failed to claim house record: ${error?.message}`);
-            existingHouseModified = true;
-            houseRecord = data;
-          } else {
-            const { data, error } = await adminClient
-              .from("houses")
-              .insert({
-                mahall_house_number: canonicalHouseNumber,
-                phone_number: contactPhone,
-                pin: null,
-                status: "pending",
-                is_approved: false,
-                is_committee_managed: true,
-                claimed_at: new Date().toISOString(),
-                mahall_ward_number: wardNumber,
-                locality,
-              })
-              .select("id, mahall_house_number, status, is_approved, is_committee_managed, mahall_ward_number, locality")
-              .single();
-            if (error || !data) throw new Error(`Failed to create house record: ${error?.message}`);
-            createdHouseId = data.id;
-            houseRecord = data;
-          }
-
-          const { data: details, error } = await adminClient
-            .from("house_details")
-            .insert({
-              house_id: houseRecord.id,
-              mahall_house_number: canonicalHouseNumber,
-              head_name: headName,
-              house_name: houseName,
-              phone_number: contactPhone,
-              mahall_ward_number: wardNumber,
-              locality,
-            })
-            .select("id")
-            .single();
-          if (error || !details) throw new Error(`Failed to initialize household details: ${error?.message}`);
-          createdDetailsId = details.id;
-
-          return jsonOk({
-            household: houseRecord,
-            message: "Committee-managed household registered successfully",
-          }, 201);
-        } catch (dbErr) {
-          const cleanupErrors: string[] = [];
-          if (createdDetailsId) {
-            const { error } = await adminClient.from("house_details").delete().eq("id", createdDetailsId);
-            if (error) cleanupErrors.push(`house details: ${error.message}`);
-          }
-          if (createdHouseId) {
-            const { error } = await adminClient.from("houses").delete().eq("id", createdHouseId);
-            if (error) cleanupErrors.push(`new house: ${error.message}`);
-          } else if (existingHouseModified && existingHouse) {
-            const { error } = await adminClient.from("houses").update({
-              status: existingHouse.status,
-              is_approved: existingHouse.is_approved,
-              is_committee_managed: existingHouse.is_committee_managed,
-              phone_number: existingHouse.phone_number,
-              claimed_at: existingHouse.claimed_at,
-              mahall_ward_number: existingHouse.mahall_ward_number,
-              locality: existingHouse.locality,
-            }).eq("id", existingHouse.id);
-            if (error) cleanupErrors.push(`official house restore: ${error.message}`);
-          }
-          if (cleanupErrors.length) console.error("staff offline household rollback failed:", cleanupErrors);
+      for (const key of Object.keys(body)) {
+        if (!ALLOWED_SAVE_HOUSE_DETAILS_TOP_KEYS.has(key)) {
           return jsonErr(
-            cleanupErrors.length
-              ? "Failed to establish household records; rollback requires review"
-              : dbErr instanceof Error ? dbErr.message : "Failed to establish household records",
-            500,
+            `Protected or unexpected parameter '${key}' is not allowed`,
+            400,
           );
         }
       }
 
-      const loginPhone = normalisePhone(rawLoginPhone);
-      if (!loginPhone || !/^[6-9]\d{9}$/.test(loginPhone)) {
+      const houseId =
+        typeof body.house_id === "string" ? body.house_id.trim() : "";
+      if (!houseId || !UUID_RE.test(houseId)) {
+        return jsonErr("Valid 'house_id' is required", 400);
+      }
+
+      const rawVersion = body.expected_row_version;
+      if (
+        typeof rawVersion !== "number" ||
+        !Number.isSafeInteger(rawVersion) ||
+        rawVersion < 1
+      ) {
         return jsonErr(
-          "Invalid login mobile number. Provide a valid 10-digit Indian mobile number.",
+          "Valid integer 'expected_row_version' is required",
           400,
         );
       }
+      const expectedRowVersion = rawVersion;
 
-      if (!password || password.length < 6 || password.length > 72) {
-        return jsonErr("Password must be between 6 and 72 characters long", 400);
-      }
-      if (confirmPassword && password !== confirmPassword) {
-        return jsonErr("Passwords do not match", 400);
+      if (
+        typeof body.updates !== "object" ||
+        body.updates === null ||
+        Array.isArray(body.updates)
+      ) {
+        return jsonErr("'updates' must be a JSON object", 400);
       }
 
-      // 1. Enforce phone uniqueness across identities, houses, and committee members
+      const rawUpdates = body.updates as Record<string, unknown>;
+      const shapeCheck = validateHouseDetailsUpdatesShape(rawUpdates);
+      if (!shapeCheck.ok) {
+        return jsonErr(shapeCheck.error, 400);
+      }
+
       const [
-        { data: existingIdentity },
-        { data: existingHouseWithPhone },
-        { data: existingCommitteeWithPhone },
+        { data: house, error: houseErr },
+        { data: existingDetails, error: detailsErr },
       ] = await Promise.all([
         adminClient
-          .from("user_phone_identities")
-          .select("user_id")
-          .eq("phone_number", loginPhone)
-          .maybeSingle(),
-        adminClient
           .from("houses")
-          .select("id")
-          .eq("phone_number", loginPhone)
+          .select(
+            "id, mahall_house_number, status, is_approved, mahall_ward_number, locality",
+          )
+          .eq("id", houseId)
           .maybeSingle(),
         adminClient
-          .from("committee_members")
-          .select("id")
-          .eq("phone_number", loginPhone)
+          .from("house_details")
+          .select(HOUSE_DETAILS_SELECT_COLUMNS)
+          .eq("house_id", houseId)
+          .limit(1)
           .maybeSingle(),
       ]);
 
-      if (existingIdentity || existingHouseWithPhone || existingCommitteeWithPhone) {
+      if (houseErr || detailsErr) {
+        console.error("save_house_details fetch error:", {
+          house_id: houseId,
+          house_err_code: houseErr?.code ?? null,
+          details_err_code: detailsErr?.code ?? null,
+        });
+        return jsonErr("Failed to load target household details", 500);
+      }
+      if (!house) return jsonErr("Household not found", 404);
+
+      const houseStatus =
+        typeof house.status === "string" ? house.status : "";
+      if (!EDITABLE_HOUSEHOLD_STATUSES.has(houseStatus)) {
         return jsonErr(
-          "This login mobile number is already registered to another account",
+          "Household details cannot be edited in its current status.",
           409,
         );
       }
-
-      // 2. A resident registration cannot claim an official house that already
-      // has a phone number assigned to it.
-      if (existingHouse?.phone_number) {
+      if (!existingDetails) {
         return jsonErr(
-          `A household with house number ${canonicalHouseNumber} already has a registered phone number`,
-          409,
+          "Household details record does not exist yet for this household",
+          404,
         );
       }
 
-      // 3. Create resident Supabase Auth user
-      const canonicalEmail = `${loginPhone}@accounts.ramapuram-mahall.local`;
-      const { data: authData, error: authErr } = await adminClient.auth.admin.createUser({
-        email: canonicalEmail,
-        password: password,
-        email_confirm: true,
-        user_metadata: {
-          phone_number: loginPhone,
-          mahall_house_number: canonicalHouseNumber,
-          phone_verified: false,
-          claim_type: "committee_assisted",
-          created_by_staff_id: caller.id,
-        },
+      const isDraftHousehold = houseStatus === "draft";
+      const validation = validateAndSanitizeHouseDetailsUpdates(rawUpdates, {
+        allowPartialDraft: isDraftHousehold,
       });
+      if (!validation.ok) {
+        return jsonErr(validation.error, 400);
+      }
+      const sanitizedUpdates = validation.updates;
 
-      if (authErr || !authData?.user) {
-        console.error("staff create household: auth creation failed:", authErr?.message);
+      const currentVersion = Number(existingDetails.row_version);
+      if (
+        !Number.isSafeInteger(currentVersion) ||
+        currentVersion !== expectedRowVersion
+      ) {
         return jsonErr(
-          authErr?.message || "Failed to create resident authentication account",
-          400,
+          "This household record was modified by someone else. Reload the latest details before saving again.",
+          409,
+          {},
+          { conflict: true },
         );
       }
 
-      const residentUserId = authData.user.id;
-      let houseRecord: Record<string, unknown> | null = null;
-      let createdHouseId: string | null = null;
-      let createdDetailsId: string | null = null;
-      let existingHouseModified = false;
+      const hasOwn = (obj: Record<string, unknown>, k: string) =>
+        Object.prototype.hasOwnProperty.call(obj, k);
 
-      try {
-        // a. Insert user_phone_identities
-        const { error: phoneIdentErr } = await adminClient
-          .from("user_phone_identities")
-          .insert({
-            user_id: residentUserId,
-            phone_number: loginPhone,
-            updated_at: new Date().toISOString(),
-          });
-        if (phoneIdentErr) {
-          throw new Error(`Failed to map phone identity: ${phoneIdentErr.message}`);
+      const officialWard =
+        typeof house.mahall_ward_number === "string" &&
+          house.mahall_ward_number.trim()
+          ? house.mahall_ward_number.trim()
+          : null;
+      const officialLocality =
+        typeof house.locality === "string" && house.locality.trim()
+          ? house.locality.trim()
+          : null;
+      const detailsWard =
+        typeof existingDetails.mahall_ward_number === "string" &&
+          existingDetails.mahall_ward_number.trim()
+          ? existingDetails.mahall_ward_number.trim()
+          : null;
+      const detailsLocality =
+        typeof existingDetails.locality === "string" &&
+          existingDetails.locality.trim()
+          ? existingDetails.locality.trim()
+          : null;
+
+      const hasWardUpdate = hasOwn(sanitizedUpdates, "mahall_ward_number");
+      const hasLocalityUpdate = hasOwn(sanitizedUpdates, "locality");
+
+      if (
+        officialWard !== null &&
+        hasWardUpdate &&
+        sanitizedUpdates.mahall_ward_number !== officialWard
+      ) {
+        return jsonErr(
+          `Official house ward (${officialWard}) cannot be changed.`,
+          409,
+        );
+      }
+      if (
+        officialLocality !== null &&
+        hasLocalityUpdate &&
+        sanitizedUpdates.locality !== officialLocality
+      ) {
+        return jsonErr(
+          `Official house locality (${officialLocality}) cannot be changed.`,
+          409,
+        );
+      }
+
+      const hasConflictingStoredWard =
+        officialWard !== null &&
+        detailsWard !== null &&
+        officialWard !== detailsWard &&
+        !(hasWardUpdate && sanitizedUpdates.mahall_ward_number === officialWard);
+      const hasConflictingStoredLocality =
+        officialLocality !== null &&
+        detailsLocality !== null &&
+        officialLocality !== detailsLocality &&
+        !(
+          hasLocalityUpdate && sanitizedUpdates.locality === officialLocality
+        );
+      if (hasConflictingStoredWard || hasConflictingStoredLocality) {
+        return jsonErr(
+          "Stored household ward or locality conflicts with the official house assignment. Reconcile with the official house values before saving.",
+          409,
+        );
+      }
+
+      const effectiveWard = (
+        hasWardUpdate
+          ? sanitizedUpdates.mahall_ward_number
+          : officialWard ?? detailsWard
+      ) as string | null;
+      const effectiveLocality = (
+        hasLocalityUpdate
+          ? sanitizedUpdates.locality
+          : officialLocality ?? detailsLocality
+      ) as string | null;
+
+      if (hasLocalityUpdate && sanitizedUpdates.locality !== null) {
+        const allowedForWard = effectiveWard
+          ? LOCALITIES_BY_WARD[effectiveWard]
+          : undefined;
+        if (
+          !allowedForWard ||
+          !allowedForWard.includes(sanitizedUpdates.locality as string)
+        ) {
+          return jsonErr(
+            effectiveWard
+              ? `'locality' is not valid for Ward ${effectiveWard}`
+              : "Select a valid 'mahall_ward_number' before setting 'locality'",
+            400,
+          );
+        }
+      } else if (
+        hasWardUpdate &&
+        !hasLocalityUpdate &&
+        effectiveLocality !== null
+      ) {
+        if (!effectiveWard) {
+          return jsonErr(
+            "Clear 'locality' before clearing 'mahall_ward_number'",
+            400,
+          );
+        }
+        const allowedForWard = LOCALITIES_BY_WARD[effectiveWard] ?? [];
+        if (!allowedForWard.includes(effectiveLocality)) {
+          return jsonErr(
+            `Existing locality '${effectiveLocality}' does not belong to Ward ${effectiveWard}; select a matching locality or clear it.`,
+            400,
+          );
+        }
+      }
+
+      if (!isDraftHousehold) {
+        const effectiveHeadName = hasOwn(sanitizedUpdates, "head_name")
+          ? sanitizedUpdates.head_name
+          : typeof existingDetails.head_name === "string"
+          ? existingDetails.head_name.trim()
+          : null;
+        if (!effectiveHeadName) {
+          return jsonErr("'head_name' is required", 400);
         }
 
-        // b. Claim or insert house record in draft status
-        if (existingHouse) {
-          const { data: updatedHouse, error: updateErr } = await adminClient
-            .from("houses")
-            .update({
-              status: "draft",
-              is_approved: false,
-              is_committee_managed: false,
-              phone_number: loginPhone,
-              claimed_at: new Date().toISOString(),
-              mahall_ward_number: wardNumber || existingHouse.mahall_ward_number,
-              locality: locality || existingHouse.locality,
-            })
-            .eq("id", existingHouse.id)
-            .select("id, mahall_house_number, status, is_approved, is_committee_managed, mahall_ward_number, locality")
-            .single();
+        const effectiveHouseName = hasOwn(sanitizedUpdates, "house_name")
+          ? sanitizedUpdates.house_name
+          : typeof existingDetails.house_name === "string"
+          ? existingDetails.house_name.trim()
+          : null;
+        if (!effectiveHouseName) {
+          return jsonErr("'house_name' is required", 400);
+        }
 
-          if (updateErr || !updatedHouse) {
-            throw new Error(`Failed to claim house record: ${updateErr?.message}`);
-          }
-          existingHouseModified = true;
-          houseRecord = updatedHouse;
-        } else {
-          const { data: newHouse, error: insertErr } = await adminClient
-            .from("houses")
-            .insert({
-              mahall_house_number: canonicalHouseNumber,
-              phone_number: loginPhone,
-              pin: null,
-              status: "draft",
-              is_approved: false,
-              is_committee_managed: false,
-              claimed_at: new Date().toISOString(),
-              mahall_ward_number: wardNumber,
-              locality: locality,
-            })
-            .select("id, mahall_house_number, status, is_approved, is_committee_managed, mahall_ward_number, locality")
-            .single();
+        const effectivePhone = hasOwn(sanitizedUpdates, "phone_number")
+          ? sanitizedUpdates.phone_number
+          : typeof existingDetails.phone_number === "string"
+          ? normalisePhone(existingDetails.phone_number)
+          : null;
+        if (!effectivePhone) {
+          return jsonErr(
+            "'phone_number' must be a valid 10-digit Indian mobile number",
+            400,
+          );
+        }
+      }
 
-          if (insertErr || !newHouse) {
-            throw new Error(
-              insertErr?.code === "23505"
-                ? "A household with this house number already exists"
-                : `Failed to create house record: ${insertErr?.message}`,
+      if (!callerUser?.id) {
+        return jsonErr("Unauthorized", 401);
+      }
+
+      const { data: saveResult, error: saveErr } = await adminClient.rpc(
+        "staff_save_house_details",
+        {
+          p_staff_user_id: callerUser.id,
+          p_house_id: houseId,
+          p_expected_row_version: expectedRowVersion,
+          p_updates: sanitizedUpdates,
+        },
+      );
+
+      if (saveErr) {
+        const errCode =
+          typeof saveErr.code === "string"
+            ? saveErr.code.trim()
+            : "unknown";
+        const rawMsg =
+          typeof saveErr.message === "string" ? saveErr.message.trim() : "";
+        const isOfficialLockViolation = rawMsg.includes(
+          "does not match official house",
+        );
+        console.error("save_house_details rpc error:", {
+          house_id: houseId,
+          expected_row_version: expectedRowVersion,
+          code: errCode,
+          official_lock_violation: isOfficialLockViolation,
+        });
+        if (errCode === "40001") {
+          return jsonErr(
+            "This household record was modified by someone else. Reload the latest details before saving again.",
+            409,
+            {},
+            { conflict: true },
+          );
+        }
+        if (errCode === "40P01") {
+          return jsonErr(
+            "The save hit temporary database contention. Please try again.",
+            409,
+            {},
+            { retryable: true },
+          );
+        }
+        if (errCode === "P0002") {
+          return jsonErr(
+            "Household or household details record was not found.",
+            404,
+          );
+        }
+        if (errCode === "42501") {
+          return jsonErr("Forbidden", 403);
+        }
+        if (errCode === "23505") {
+          return jsonErr(
+            "This household contact phone number is already registered with another household.",
+            409,
+          );
+        }
+        if (errCode === "23514") {
+          return jsonErr(
+            "One or more household values violate allowed options.",
+            400,
+          );
+        }
+        if (errCode === "22023") {
+          return jsonErr(
+            rawMsg || "Invalid household field value supplied.",
+            400,
+          );
+        }
+        if (errCode === "P0004") {
+          if (isOfficialLockViolation) {
+            return jsonErr(
+              "Submitted ward or locality does not match the official house ward/locality.",
+              409,
             );
           }
-          createdHouseId = newHouse.id;
-          houseRecord = newHouse;
+          return jsonErr(
+            rawMsg ||
+              "Household details cannot be updated in its current state.",
+            409,
+          );
         }
-
-        // c. Link household_users
-        const { error: userLinkErr } = await adminClient
-          .from("household_users")
-          .insert({
-            user_id: residentUserId,
-            house_id: houseRecord.id,
-          });
-        if (userLinkErr) {
-          throw new Error(`Failed to link household user: ${userLinkErr.message}`);
-        }
-
-        // d. Insert house_details
-        const { data: newDetails, error: detailsErr } = await adminClient
-          .from("house_details")
-          .insert({
-            house_id: houseRecord.id,
-            mahall_house_number: canonicalHouseNumber,
-            head_name: headName,
-            house_name: houseName,
-            phone_number: contactPhone,
-            mahall_ward_number: wardNumber,
-            locality: locality,
-          })
-          .select("id")
-          .single();
-        if (detailsErr || !newDetails) {
-          throw new Error(`Failed to initialize household details: ${detailsErr.message}`);
-        }
-        createdDetailsId = newDetails.id;
-
-        return jsonOk({
-          household: houseRecord,
-          resident_user_id: residentUserId,
-          message: "Household registered successfully in draft status",
-        }, 201);
-      } catch (dbErr) {
-        console.error("staff create household db failure:", dbErr);
-        // Compensate only resources created by this registration. Each result is
-        // checked so an incomplete rollback is visible for manual recovery.
-        const cleanupErrors: string[] = [];
-        const { error: unlinkErr } = await adminClient
-          .from("household_users")
-          .delete()
-          .eq("user_id", residentUserId);
-        if (unlinkErr) cleanupErrors.push(`household user: ${unlinkErr.message}`);
-
-        const { error: identityDeleteErr } = await adminClient
-          .from("user_phone_identities")
-          .delete()
-          .eq("user_id", residentUserId);
-        if (identityDeleteErr) cleanupErrors.push(`phone identity: ${identityDeleteErr.message}`);
-
-        if (createdDetailsId) {
-          const { error } = await adminClient
-            .from("house_details")
-            .delete()
-            .eq("id", createdDetailsId);
-          if (error) cleanupErrors.push(`house details: ${error.message}`);
-        }
-
-        if (createdHouseId) {
-          const { error } = await adminClient
-            .from("houses")
-            .delete()
-            .eq("id", createdHouseId);
-          if (error) cleanupErrors.push(`new house: ${error.message}`);
-        } else if (existingHouseModified && existingHouse) {
-          const { error } = await adminClient
-            .from("houses")
-            .update({
-              status: existingHouse.status,
-              is_approved: existingHouse.is_approved,
-              is_committee_managed: existingHouse.is_committee_managed,
-              phone_number: existingHouse.phone_number,
-              claimed_at: existingHouse.claimed_at,
-              mahall_ward_number: existingHouse.mahall_ward_number,
-              locality: existingHouse.locality,
-            })
-            .eq("id", existingHouse.id);
-          if (error) cleanupErrors.push(`official house restore: ${error.message}`);
-        }
-
-        const { error: authDeleteErr } = await adminClient.auth.admin.deleteUser(residentUserId);
-        if (authDeleteErr) cleanupErrors.push(`Auth user: ${authDeleteErr.message}`);
-        if (cleanupErrors.length) {
-          console.error("staff resident household rollback failed:", cleanupErrors);
-        }
-        return jsonErr(
-          cleanupErrors.length
-            ? "Failed to establish household records; rollback requires review"
-            : dbErr instanceof Error ? dbErr.message : "Failed to establish household records",
-          500,
-        );
+        return jsonErr("Failed to save household details", 500);
       }
-    }
 
-    case "save_house_details": {
-      if (isAdmin || caller.role === "committee") {
-        return jsonErr(
-          "Forbidden: household details are read-only in Admin and Committee portals.",
-          403,
-        );
-      }
-      return jsonErr("Forbidden", 403);
+      const payload = (saveResult ?? {}) as Record<string, unknown>;
+      return jsonOk({
+        details: payload.details ?? null,
+        household: payload.household ?? house,
+        household_status: payload.household_status ?? null,
+        previous_status: payload.previous_status ?? null,
+        transitioned_to_pending: payload.transitioned_to_pending === true,
+        completeness: payload.completeness ?? null,
+      });
     }
 
     case "save_member": {
@@ -2306,12 +4232,15 @@ Deno.serve(async (req: Request): Promise<Response> => {
         has_household_account: householdUserIds.has(m.user_id),
       }));
 
-      // Query unfinished committee_removal cleanup jobs
+      // Query unfinished cleanup jobs (without exposing raw auth_user_id to clients)
       const { data: pendingCleanups, error: pendingErr } = await adminClient
         .from("pending_auth_cleanups")
-        .select("committee_member_id, status, attempts, last_attempt_at, created_at")
-        .eq("reason", "committee_removal")
-        .neq("status", "completed");
+        .select(
+          "id, committee_member_id, reason, status, attempts, last_attempt_at, created_at",
+        )
+        .in("reason", ["committee_removal", "claim_compensation"])
+        .neq("status", "completed")
+        .order("created_at", { ascending: false });
 
       if (pendingErr) {
         console.error("list pending_auth_cleanups failed, code:", pendingErr.code);
@@ -2396,60 +4325,39 @@ Deno.serve(async (req: Request): Promise<Response> => {
           return jsonErr("Identity record data is inconsistent.", 500);
         }
 
-        // Verify mapped Auth user has an actual household relationship
-        const { data: householdUser, error: huErr } = await adminClient
-          .from("household_users")
-          .select("id, house_id")
-          .eq("user_id", existingIdentity.user_id)
-          .maybeSingle();
+        const { data: newMember, error: linkErr } = await adminClient.rpc(
+          "link_existing_user_as_committee_member",
+          {
+            p_phone_number: phone,
+            p_name: name,
+          },
+        );
 
-        if (huErr) {
-          console.error("create household relationship check:", huErr.message);
-          return jsonErr("Failed to verify household relationship", 500);
-        }
-        if (!householdUser) {
-          return jsonErr(
-            "An existing user identity exists for this phone number, but no associated household relationship was found.",
-            400,
+        if (linkErr || !newMember) {
+          console.error(
+            "link_existing_user_as_committee_member failed:",
+            linkErr?.code,
+            linkErr?.message,
           );
-        }
-
-        // Verify Auth user is not already linked to committee_members
-        const { data: existingCmUser, error: cmLookupErr } = await adminClient
-          .from("committee_members")
-          .select("id")
-          .eq("user_id", existingIdentity.user_id)
-          .maybeSingle();
-
-        if (cmLookupErr) {
-          console.error("create committee user lookup:", cmLookupErr.message);
-          return jsonErr("Failed to verify committee member status", 500);
-        }
-        if (existingCmUser) {
-          return jsonErr(
-            "This user is already registered as a committee member.",
-            409,
-          );
-        }
-
-        // Link existing user to committee_members without generating/changing password
-        const { data: newMember, error: insertErr } = await adminClient
-          .from("committee_members")
-          .insert({
-            name,
-            phone_number: phone,
-            role: "committee",
-            is_active: true,
-            user_id: existingIdentity.user_id,
-          })
-          .select("id, name, phone_number, role, is_active, created_at")
-          .single();
-
-        if (insertErr || !newMember) {
-          console.error("db insert committee_members (existing account):", insertErr?.message);
-          if (insertErr?.code === "23505") {
+          if (linkErr?.code === "P0001") {
+            return jsonErr(linkErr.message, 400);
+          }
+          if (linkErr?.code === "P0002") {
             return jsonErr(
-              "A committee member with this phone number or identity already exists.",
+              "This household account is no longer active or its phone identity was removed. Please try again.",
+              409,
+            );
+          }
+          if (linkErr?.code === "P0003") {
+            return jsonErr(
+              "An existing user identity exists for this phone number, but no associated household relationship was found.",
+              400,
+            );
+          }
+          if (linkErr?.code === "23505") {
+            return jsonErr(
+              linkErr.message ||
+                "A committee member with this phone number or identity already exists.",
               409,
             );
           }
@@ -2664,14 +4572,26 @@ Deno.serve(async (req: Request): Promise<Response> => {
         return jsonErr("Could not check for a pending phone update", 500);
       }
       if (pendingOperation) {
-        const recovered = await finishPhoneOperation(pendingOperation);
+        const isPendingPhoneRequested =
+          requestedPhone !== null && requestedPhone !== target.phone_number;
+        const pendingCredentialGuard =
+          await checkTargetHouseholdCredentialRestriction(
+            target.user_id,
+            isPendingPhoneRequested
+              ? "Forbidden: login mobile numbers for accounts linked to a household cannot be changed by another staff member."
+              : "A pending phone update cannot be completed because this account is linked to a household.",
+            isPendingPhoneRequested ? 403 : 409,
+          );
+        if (pendingCredentialGuard) return pendingCredentialGuard;
+
+        const recovered = await finishPhoneOperation(pendingOperation, target);
         if ("response" in recovered) return recovered.response;
-        const isRetry =
-          requestedPhone === pendingOperation.desired_phone &&
-          (requestedName === null
-            ? !pendingOperation.name_requested
-            : pendingOperation.name_requested &&
-              requestedName === pendingOperation.desired_name);
+        const isRetry = isPhoneUpdateRetryMatch(
+          pendingOperation,
+          requestedPhone,
+          requestedName,
+          recovered.member.name,
+        );
         if (recovered.nameConflict) {
           return jsonErr(
             "The phone was synchronized, but the requested name was not applied because it changed concurrently.",
@@ -2685,7 +4605,13 @@ Deno.serve(async (req: Request): Promise<Response> => {
         );
       }
 
-      if (requestedPhone === null) {
+      const isPhoneChangeRequested =
+        requestedPhone !== null && requestedPhone !== target.phone_number;
+
+      if (!isPhoneChangeRequested) {
+        if (requestedName === null || requestedName === target.name) {
+          return jsonOk({ member: target });
+        }
         const { data: updated, error: updateErr } = await adminClient
           .from("committee_members")
           .update({ name: requestedName })
@@ -2698,6 +4624,14 @@ Deno.serve(async (req: Request): Promise<Response> => {
         }
         return jsonOk({ member: updated });
       }
+
+      const phoneCredentialGuard =
+        await checkTargetHouseholdCredentialRestriction(
+          target.user_id,
+          "Forbidden: login mobile numbers for accounts linked to a household cannot be changed by another staff member.",
+          403,
+        );
+      if (phoneCredentialGuard) return phoneCredentialGuard;
 
       const { data: duplicate, error: duplicateErr } = await adminClient
         .from("committee_members")
@@ -2773,7 +4707,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
         );
       }
 
-      const completed = await finishPhoneOperation(createdOperation);
+      const completed = await finishPhoneOperation(createdOperation, target);
       if ("response" in completed) return completed.response;
       if (completed.nameConflict) {
         return jsonErr(
@@ -2828,7 +4762,15 @@ Deno.serve(async (req: Request): Promise<Response> => {
         return jsonErr("Could not check for a pending phone update", 500);
       }
       if (pendingOperation) {
-        const recovered = await finishPhoneOperation(pendingOperation);
+        const pendingRemoveGuard =
+          await checkTargetHouseholdCredentialRestriction(
+            target.user_id,
+            "Cannot remove member while a conflicting pending phone update exists on a household-linked account.",
+            409,
+          );
+        if (pendingRemoveGuard) return pendingRemoveGuard;
+
+        const recovered = await finishPhoneOperation(pendingOperation, target);
         if ("response" in recovered) {
           return recovered.response;
         }
@@ -2972,8 +4914,65 @@ Deno.serve(async (req: Request): Promise<Response> => {
         typeof body.committee_member_id === "string"
           ? body.committee_member_id.trim()
           : "";
-      if (!committeeMemberId) {
-        return jsonErr("'committee_member_id' is required", 400);
+      const cleanupJobId =
+        typeof body.cleanup_job_id === "string"
+          ? body.cleanup_job_id.trim()
+          : "";
+
+      if (committeeMemberId && cleanupJobId) {
+        return jsonErr(
+          "Provide either 'committee_member_id' or 'cleanup_job_id', not both.",
+          400,
+        );
+      }
+
+      if (!committeeMemberId && !cleanupJobId) {
+        return jsonErr(
+          "'committee_member_id' or 'cleanup_job_id' is required",
+          400,
+        );
+      }
+
+      if (cleanupJobId) {
+        if (!UUID_RE.test(cleanupJobId)) {
+          return jsonErr("'cleanup_job_id' must be a valid UUID", 400);
+        }
+
+        const { data: claimData, error: claimErr } = await adminClient.rpc(
+          "claim_registration_auth_cleanup",
+          {
+            p_cleanup_job_id: cleanupJobId,
+            p_lease_seconds: 60,
+          },
+        );
+
+        if (claimErr) {
+          console.error(
+            "claim_registration_auth_cleanup error, code:",
+            claimErr.code,
+          );
+          return jsonErr("Failed to claim registration Auth cleanup job", 500);
+        }
+
+        return await processClaimedRegistrationCleanup(
+          cleanupJobId,
+          claimData as {
+            claimed: boolean;
+            already_completed: boolean;
+            not_found?: boolean;
+            protected?: boolean;
+            has_household_account?: boolean;
+            job_id?: string;
+            house_id?: string | null;
+            auth_user_id?: string;
+            attempts?: number;
+            message?: string;
+          },
+        );
+      }
+
+      if (!UUID_RE.test(committeeMemberId)) {
+        return jsonErr("'committee_member_id' must be a valid UUID", 400);
       }
 
       const { data: claimData, error: claimErr } = await adminClient.rpc(
@@ -3005,7 +5004,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
     // RESET_PASSWORD (active admin or committee member)
     // Issues a new temporary password. Never reveals the existing password.
-    // Blocked for inactive accounts and admin accounts.
+    // Blocked for inactive accounts, admin accounts, and accounts linked to a household.
     // Callers cannot reset their own password (must use change_own_password).
     // This action does not explicitly revoke sessions or guarantee immediate
     // invalidation of issued access JWTs.
@@ -3037,6 +5036,12 @@ Deno.serve(async (req: Request): Promise<Response> => {
         return jsonErr("Server error", 500);
       }
       if (!target) return jsonErr("Target member not found", 404);
+      if (target.user_id === callerUser.id) {
+        return jsonErr(
+          "Use 'change_own_password' to update your own password",
+          400,
+        );
+      }
       if (target.role === "admin") {
         return jsonErr(
           "Admin accounts cannot be managed through Committee Accounts",
@@ -3049,6 +5054,14 @@ Deno.serve(async (req: Request): Promise<Response> => {
           400,
         );
       }
+
+      const passwordCredentialGuard =
+        await checkTargetHouseholdCredentialRestriction(
+          target.user_id,
+          "Forbidden: passwords for accounts linked to a household cannot be reset by another staff member.",
+          403,
+        );
+      if (passwordCredentialGuard) return passwordCredentialGuard;
 
       const tempPassword = generateTemporaryPassword();
 
@@ -3144,7 +5157,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     // Unknown action
     default:
       return jsonErr(
-        `Unknown action '${action}'. Valid: profile | dashboard_summary | remove_household | archive_house | approve_household | list_households | get_household | get_member | create_household | save_house_details | save_member | export_backup | list | create | update | remove | retry_auth_cleanup | reset_password | change_own_password`,
+        `Unknown action '${action}'. Valid: profile | dashboard_summary | remove_household | archive_house | approve_household | submit_household | designate_approved_existing_head | add_legacy_approved_head | add_legacy_approved_family_member | reconcile_expected_member_count | list_households | get_household | get_member | save_house_details | save_member | export_backup | list | create | update | remove | retry_auth_cleanup | reset_password | change_own_password`,
         400,
       );
   }

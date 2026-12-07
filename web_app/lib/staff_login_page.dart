@@ -1274,9 +1274,6 @@ class _SetUpOwnHouseholdPageState extends State<SetUpOwnHouseholdPage> {
     if (lower.contains('archived')) {
       return 'This Mahall house number is archived and cannot be claimed.';
     }
-    if (lower.contains('committee-managed')) {
-      return 'This house is committee-managed and cannot be linked as your personal household.';
-    }
     if (lower.contains('not in unclaimed state') ||
         lower.contains('already mapped to a user') ||
         lower.contains('already has an associated phone number') ||

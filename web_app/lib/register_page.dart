@@ -125,7 +125,7 @@ class _RegisterPageState extends State<RegisterPage> {
       if (!mounted) return;
 
       _showSnack(
-        'Registration successful! Complete your household and family details whenever you are ready.',
+        'Registration successful! Your details save automatically, and your household moves to Pending review automatically once all required details and family members are entered.',
         isError: false,
       );
 
@@ -336,6 +336,13 @@ class _RegisterPageState extends State<RegisterPage> {
                       ),
                     ),
                     const SizedBox(height: 24),
+
+                    const Text(
+                      'After claiming your house, your household details save automatically and move to Pending review automatically once all required details and family members are entered.',
+                      style: TextStyle(fontSize: 12, color: Color(0xFF4B5563)),
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 16),
 
                     // Submit Button
                     ElevatedButton(

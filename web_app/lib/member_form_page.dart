@@ -8,6 +8,8 @@ import 'health_conditions_section.dart';
 
 enum _MemberAutosaveState { idle, pending, saving, saved, error, conflict }
 
+enum _HouseStatusLoadState { loading, confirmed, failed }
+
 /// A single page that handles both ADD and EDIT for a member,
 /// with stable-UUID draft creation, debounced/immediate autosave,
 /// and optimistic-concurrency `row_version` protection.
@@ -56,7 +58,25 @@ class MemberFormPage extends StatefulWidget {
   @visibleForTesting
   static DateTime Function()? testCurrentTimeProvider;
 
-  const MemberFormPage({super.key, required this.houseId, this.existingMember});
+  /// Visible for testing: mock hook for loading initial household status/completeness.
+  @visibleForTesting
+  static Future<Map<String, dynamic>?> Function(String houseId)?
+  testFetchHouseCompletionHandler;
+
+  final String? initialHouseStatus;
+  final bool isAddingHead;
+  final String? initialHeadName;
+  final bool? initialHouseHasHead;
+
+  const MemberFormPage({
+    super.key,
+    required this.houseId,
+    this.existingMember,
+    this.initialHouseStatus,
+    this.isAddingHead = false,
+    this.initialHeadName,
+    this.initialHouseHasHead,
+  });
 
   @override
   State<MemberFormPage> createState() => _MemberFormPageState();
@@ -142,11 +162,112 @@ class _MemberFormPageState extends State<MemberFormPage> {
 
   _MemberAutosaveState _feedbackState = _MemberAutosaveState.idle;
   String? _errorDetail;
+  String _householdStatus = 'draft';
+  _HouseStatusLoadState _houseStatusLoadState = _HouseStatusLoadState.loading;
+  Map<String, dynamic>? _completeness;
+  bool _isExistingHeadRecord = false;
+  bool? _houseHasHead;
+  String? _headMemberId;
+  String? _houseHeadName;
+
+  static String? _normalizeHouseholdStatus(dynamic value) {
+    final s = value?.toString().trim().toLowerCase();
+    if (s == 'draft' || s == 'pending' || s == 'approved') {
+      return s;
+    }
+    return null;
+  }
 
   bool get _isEditMode => widget.existingMember != null;
   bool get _isWriting => _activeWriteFuture != null || _reloading;
   bool get _hasVersionConflict =>
       _feedbackState == _MemberAutosaveState.conflict;
+  bool get _isHouseholdStatusConfirmed =>
+      _houseStatusLoadState == _HouseStatusLoadState.confirmed;
+  bool get _isHouseholdStatusLoading =>
+      _houseStatusLoadState == _HouseStatusLoadState.loading;
+  bool get _isSubmittedOrApproved =>
+      _isHouseholdStatusConfirmed &&
+      (_householdStatus == 'pending' || _householdStatus == 'approved');
+
+  static bool _isHeadRelation(String? value) =>
+      value != null && value.trim().toLowerCase() == 'head';
+
+  bool get _anotherMemberIsHead {
+    if (_isExistingHeadRecord) return false;
+    if (_persistedOnServer &&
+        _isHeadRelation(_cleanText(_lastSyncedValues['relation']))) {
+      return false;
+    }
+    if (_headMemberId != null && _headMemberId == _memberId) {
+      return false;
+    }
+    return _houseHasHead == true;
+  }
+
+  String? get _persistedRelation =>
+      _persistedOnServer ? _cleanText(_lastSyncedValues['relation']) : null;
+
+  bool get _isEditingExistingNonHeadMember =>
+      _persistedOnServer &&
+      !_isExistingHeadRecord &&
+      !_isHeadRelation(_persistedRelation);
+
+  bool get _hasUnconfirmedStatusHeadEntry =>
+      !_isHouseholdStatusConfirmed &&
+      (_isEditingExistingNonHeadMember || !_persistedOnServer) &&
+      _isHeadRelation(_relationController.text);
+
+  bool get _hasInvalidPostSubmitHeadConversion =>
+      _isHouseholdStatusConfirmed &&
+      _isEditingExistingNonHeadMember &&
+      _isSubmittedOrApproved &&
+      _isHeadRelation(_relationController.text);
+
+  bool get _hasInvalidDraftRelationHeadConversion =>
+      _isHouseholdStatusConfirmed &&
+      _isEditingExistingNonHeadMember &&
+      !_isSubmittedOrApproved &&
+      _persistedRelation != null &&
+      _isHeadRelation(_relationController.text);
+
+  bool get _hasInvalidHeadEntry =>
+      _hasUnconfirmedStatusHeadEntry ||
+      _hasInvalidPostSubmitHeadConversion ||
+      _hasInvalidDraftRelationHeadConversion;
+
+  String? _headEntryHintMessage() {
+    if (_hasUnconfirmedStatusHeadEntry) {
+      final action = _isEditMode
+          ? 'Changing an existing member to Head'
+          : 'Adding a Household Head member';
+      return _isHouseholdStatusLoading
+          ? 'Verifying household status. $action must wait until status is confirmed.'
+          : 'Could not verify household status. $action is blocked until status is confirmed.';
+    }
+    if (_hasInvalidPostSubmitHeadConversion) {
+      return 'Existing member relationship cannot be changed to Head after submission. Keep or enter their relationship (e.g. Wife, Son, Daughter).';
+    }
+    if (_hasInvalidDraftRelationHeadConversion) {
+      return 'Existing member relationship ($_persistedRelation) cannot be converted to Household Head. Keep or update their family relationship.';
+    }
+    return null;
+  }
+
+  bool get _isSelectedAsHead =>
+      !_hasInvalidHeadEntry &&
+      (_isExistingHeadRecord || _isHeadRelation(_relationController.text));
+
+  bool get _hasDuplicateHeadSelection =>
+      !_hasInvalidHeadEntry &&
+      !_isExistingHeadRecord &&
+      _anotherMemberIsHead &&
+      _isHeadRelation(_relationController.text);
+
+  bool get _hasMissingRequiredHeadName =>
+      _isSelectedAsHead &&
+      _cleanText(_nameController.text) == null &&
+      (_persistedOnServer || _houseHeadName != null);
 
   // ── Dropdown options ──────────────────────────────────────
   static const _genders = ['Male', 'Female', 'Other'];
@@ -248,6 +369,13 @@ class _MemberFormPageState extends State<MemberFormPage> {
   @override
   void initState() {
     super.initState();
+    final normalizedInitialStatus = _normalizeHouseholdStatus(
+      widget.initialHouseStatus,
+    );
+    _householdStatus = normalizedInitialStatus ?? 'draft';
+    _houseStatusLoadState = _HouseStatusLoadState.loading;
+    _houseHasHead = widget.initialHouseHasHead;
+    _houseHeadName = _cleanText(widget.initialHeadName);
     final m = widget.existingMember;
     _healthController = HealthConditionsController(existingMember: m);
     if (m != null) {
@@ -255,15 +383,135 @@ class _MemberFormPageState extends State<MemberFormPage> {
       _memberId = existingId ?? _generateUuidV4();
       _persistedOnServer = existingId != null;
       _rowVersion = _parseRowVersion(m['row_version']);
+      _isExistingHeadRecord = _isHeadRelation(_cleanText(m['relation']));
+      if (_isExistingHeadRecord) {
+        _houseHasHead = true;
+        _headMemberId = _memberId;
+      }
       _applyMemberDataToControllers(m);
+      if (_isExistingHeadRecord && _relationController.text != 'Head') {
+        _relationController.text = 'Head';
+        _lastSyncedValues['relation'] = 'Head';
+      }
     } else {
       _memberId = _generateUuidV4();
       _persistedOnServer = false;
       _rowVersion = null;
+      if (widget.isAddingHead) {
+        _relationController.text = 'Head';
+        if (_houseHeadName != null) {
+          _nameController.text = _houseHeadName!;
+        }
+      }
       _lastSyncedValues = _captureRawValues();
     }
 
     _attachListeners();
+    unawaited(_loadHouseCompletionStatus());
+  }
+
+  Future<void> _loadHouseCompletionStatus() async {
+    try {
+      final Map<String, dynamic>? raw;
+      if (MemberFormPage.testFetchHouseCompletionHandler != null) {
+        raw = await MemberFormPage.testFetchHouseCompletionHandler!(
+          widget.houseId,
+        );
+      } else if (MemberFormPage.testSaveHandler != null ||
+          MemberFormPage.testVersionedSaveHandler != null) {
+        raw = null;
+      } else {
+        final res = await Supabase.instance.client.rpc(
+          'get_household_completion_status',
+          params: {'p_house_id': widget.houseId},
+        );
+        raw = res is Map ? Map<String, dynamic>.from(res) : null;
+      }
+      if (!mounted) return;
+      if (raw == null) {
+        if (!_isHouseholdStatusConfirmed) {
+          setState(() {
+            _houseStatusLoadState = _HouseStatusLoadState.failed;
+          });
+        }
+        return;
+      }
+      _applyCompletionPayload(raw, isAuthoritativeStatusLookup: true);
+    } catch (_) {
+      if (!mounted || _isHouseholdStatusConfirmed) return;
+      setState(() {
+        _houseStatusLoadState = _HouseStatusLoadState.failed;
+      });
+    }
+  }
+
+  void _applyCompletionPayload(
+    Map<String, dynamic> raw, {
+    bool isAuthoritativeStatusLookup = false,
+  }) {
+    final nextCompleteness = raw['completeness'] is Map
+        ? Map<String, dynamic>.from(raw['completeness'] as Map)
+        : (raw.containsKey('all_members_entered')
+              ? Map<String, dynamic>.from(raw)
+              : null);
+    final nextStatus = _normalizeHouseholdStatus(
+      raw['household_status'] ??
+          raw['status'] ??
+          nextCompleteness?['household_status'] ??
+          nextCompleteness?['status'],
+    );
+    final compMap = nextCompleteness ?? raw;
+    final bool? nextHasHead = compMap['has_head_member'] is bool
+        ? compMap['has_head_member'] as bool
+        : (compMap['head_member_count'] is int
+              ? (compMap['head_member_count'] as int) == 1
+              : null);
+    final nextHeadMemberId = _cleanText(compMap['head_member_id']);
+    final nextHouseHeadName = _cleanText(
+      compMap['house_details_head_name'] ?? compMap['head_member_name'],
+    );
+    final wasConfirmed = _isHouseholdStatusConfirmed;
+    final nextLoadState = isAuthoritativeStatusLookup
+        ? (nextStatus != null
+              ? _HouseStatusLoadState.confirmed
+              : _HouseStatusLoadState.failed)
+        : (wasConfirmed
+              ? _HouseStatusLoadState.confirmed
+              : _houseStatusLoadState);
+
+    if (!mounted) {
+      if (nextStatus != null) _householdStatus = nextStatus;
+      _houseStatusLoadState = nextLoadState;
+      if (nextCompleteness != null) _completeness = nextCompleteness;
+      if (nextHasHead != null) _houseHasHead = nextHasHead;
+      if (nextHeadMemberId != null) _headMemberId = nextHeadMemberId;
+      if (nextHouseHeadName != null) _houseHeadName = nextHouseHeadName;
+      return;
+    }
+    setState(() {
+      if (nextStatus != null) {
+        _householdStatus = nextStatus;
+      }
+      _houseStatusLoadState = nextLoadState;
+      if (nextCompleteness != null) {
+        _completeness = nextCompleteness;
+      }
+      if (nextHasHead != null) {
+        _houseHasHead = nextHasHead;
+      }
+      if (nextHeadMemberId != null) {
+        _headMemberId = nextHeadMemberId;
+      }
+      if (nextHouseHeadName != null) {
+        _houseHeadName = nextHouseHeadName;
+      }
+    });
+    if (!wasConfirmed &&
+        _isHouseholdStatusConfirmed &&
+        !_hasVersionConflict &&
+        _hasValidUnsavedChanges()) {
+      _scheduleDebouncedAutosave();
+    }
   }
 
   void _attachListeners() {
@@ -372,8 +620,24 @@ class _MemberFormPageState extends State<MemberFormPage> {
     return _parseAgeValue(trimmed) == null;
   }
 
+  bool get _hasMissingRequiredPostSubmitCore {
+    if (!_isSubmittedOrApproved) return false;
+    if (!_persistedOnServer &&
+        _cleanText(_nameController.text) == null &&
+        _gender == null &&
+        _captureRawValues().entries.every((e) => e.value == _lastSyncedValues[e.key])) {
+      return false;
+    }
+    return _cleanText(_nameController.text) == null || !_genders.contains(_gender);
+  }
+
   bool get _hasDeferredValidationPending =>
-      _hasIncompleteOtherHealthSelection || _hasInvalidManualAge;
+      _hasIncompleteOtherHealthSelection ||
+      _hasInvalidManualAge ||
+      _hasInvalidHeadEntry ||
+      _hasDuplicateHeadSelection ||
+      _hasMissingRequiredHeadName ||
+      _hasMissingRequiredPostSubmitCore;
 
   Map<String, dynamic> _captureRawValues() {
     final healthPayload = _healthController.toPayload();
@@ -403,10 +667,52 @@ class _MemberFormPageState extends State<MemberFormPage> {
   }
 
   /// Returns a save-safe snapshot: holds back an incomplete `has_other_health_condition`
-  /// boolean + description pair or out-of-range manual age so unrelated valid fields
-  /// continue autosaving without violating database constraints.
+  /// boolean + description pair, out-of-range manual age, or missing required
+  /// core fields (`full_name`, `gender`) on submitted/approved households so valid
+  /// changes continue autosaving without violating database integrity.
   Map<String, dynamic> _buildSaveableSnapshot([Map<String, dynamic>? raw]) {
     final current = Map<String, dynamic>.from(raw ?? _captureRawValues());
+
+    final persistedAsHead =
+        _persistedOnServer &&
+        _isHeadRelation(_cleanText(_lastSyncedValues['relation']));
+    final relText = _cleanText(current['relation']);
+
+    if (_isExistingHeadRecord || persistedAsHead) {
+      current['relation'] = 'Head';
+    } else if (_isHeadRelation(relText)) {
+      if (_hasInvalidHeadEntry || _anotherMemberIsHead) {
+        if (!_persistedOnServer) {
+          return Map<String, dynamic>.from(_lastSyncedValues);
+        }
+        current['relation'] = _lastSyncedValues['relation'];
+      } else {
+        current['relation'] = 'Head';
+      }
+    }
+
+    if (_isHeadRelation(_cleanText(current['relation'])) &&
+        _cleanText(current['full_name']) == null &&
+        (_persistedOnServer || _houseHeadName != null)) {
+      if (!_persistedOnServer) {
+        return Map<String, dynamic>.from(_lastSyncedValues);
+      }
+      current['full_name'] = _lastSyncedValues['full_name'];
+    }
+
+    if (_isSubmittedOrApproved) {
+      final hasValidName = _cleanText(current['full_name']) != null;
+      final hasValidGender = _genders.contains(current['gender']);
+      if (!_persistedOnServer && (!hasValidName || !hasValidGender)) {
+        return Map<String, dynamic>.from(_lastSyncedValues);
+      }
+      if (!hasValidName) {
+        current['full_name'] = _lastSyncedValues['full_name'];
+      }
+      if (!hasValidGender) {
+        current['gender'] = _lastSyncedValues['gender'];
+      }
+    }
 
     if (current['has_other_health_condition'] == true &&
         _cleanText(current['other_health_condition_details']) == null) {
@@ -534,10 +840,12 @@ class _MemberFormPageState extends State<MemberFormPage> {
   }
 
   Future<void> _enqueueWrite({required bool rethrowError}) async {
+    _debounceTimer?.cancel();
     _needsAnotherWritePass = true;
     if (_activeWriteFuture != null) {
       await _activeWriteFuture;
-      if (_needsAnotherWritePass &&
+      if (_activeWriteFuture == null &&
+          _needsAnotherWritePass &&
           mounted &&
           !_hasVersionConflict &&
           _hasValidUnsavedChanges()) {
@@ -689,15 +997,38 @@ class _MemberFormPageState extends State<MemberFormPage> {
       };
     }
 
+    final rpcPayload = Map<String, dynamic>.from(payload)
+      ..remove('id')
+      ..remove('house_id');
+
     debugPrint(
       'MemberFormPage: inserting new member id=$_memberId house_id=${widget.houseId}',
     );
-    final inserted = await Supabase.instance.client
-        .from('members')
-        .insert(payload)
-        .select('id, row_version, updated_at, age')
-        .single();
-    return Map<String, dynamic>.from(inserted);
+    try {
+      final raw = await Supabase.instance.client.rpc(
+        'autosave_member',
+        params: {
+          'p_house_id': widget.houseId,
+          'p_member_id': _memberId,
+          'p_is_update': false,
+          'p_expected_row_version': null,
+          'p_payload': rpcPayload,
+        },
+      );
+      final rpcMap = raw is Map
+          ? Map<String, dynamic>.from(raw)
+          : <String, dynamic>{};
+      _applyCompletionPayload(rpcMap);
+      final member = rpcMap['member'] is Map
+          ? Map<String, dynamic>.from(rpcMap['member'] as Map)
+          : rpcMap;
+      return member;
+    } on PostgrestException catch (error) {
+      if (error.code == '40001') {
+        throw const _VersionConflictException();
+      }
+      rethrow;
+    }
   }
 
   Future<Map<String, dynamic>?> _executeUpdate(
@@ -727,15 +1058,31 @@ class _MemberFormPageState extends State<MemberFormPage> {
     }
 
     debugPrint('MemberFormPage: updating member id=$_memberId');
-    final updated = await Supabase.instance.client
-        .from('members')
-        .update(payload)
-        .eq('id', _memberId)
-        .eq('house_id', widget.houseId)
-        .eq('row_version', expectedVersion)
-        .select('id, row_version, updated_at, age')
-        .maybeSingle();
-    return updated != null ? Map<String, dynamic>.from(updated) : null;
+    try {
+      final raw = await Supabase.instance.client.rpc(
+        'autosave_member',
+        params: {
+          'p_house_id': widget.houseId,
+          'p_member_id': _memberId,
+          'p_is_update': true,
+          'p_expected_row_version': expectedVersion,
+          'p_payload': payload,
+        },
+      );
+      final rpcMap = raw is Map
+          ? Map<String, dynamic>.from(raw)
+          : <String, dynamic>{};
+      _applyCompletionPayload(rpcMap);
+      final member = rpcMap['member'] is Map
+          ? Map<String, dynamic>.from(rpcMap['member'] as Map)
+          : rpcMap;
+      return member.isNotEmpty ? member : null;
+    } on PostgrestException catch (error) {
+      if (error.code == '40001') {
+        return null;
+      }
+      rethrow;
+    }
   }
 
   Future<Map<String, dynamic>?> _fetchLatestMemberRow() async {
@@ -837,6 +1184,10 @@ class _MemberFormPageState extends State<MemberFormPage> {
 
     _lastSyncedValues = nextSynced;
     _hasSavedInSession = true;
+    if (savedRow.containsKey('household_status') ||
+        savedRow.containsKey('completeness')) {
+      _applyCompletionPayload(savedRow);
+    }
   }
 
   bool _rowHasDifferentValues(
@@ -905,7 +1256,23 @@ class _MemberFormPageState extends State<MemberFormPage> {
           _healthController = replacementHealth;
           _persistedOnServer = true;
           _rowVersion = _parseRowVersion(latest['row_version']);
+          _isExistingHeadRecord = _isHeadRelation(
+            _cleanText(latest['relation']),
+          );
+          if (_isExistingHeadRecord) {
+            _houseHasHead = true;
+            _headMemberId = _memberId;
+          }
           _applyMemberDataToControllers(latest);
+          if (_isExistingHeadRecord && _relationController.text != 'Head') {
+            _suppressTextListeners = true;
+            try {
+              _relationController.text = 'Head';
+              _lastSyncedValues['relation'] = 'Head';
+            } finally {
+              _suppressTextListeners = false;
+            }
+          }
           _feedbackState = _MemberAutosaveState.saved;
           _hasSavedInSession = true;
         });
@@ -950,11 +1317,16 @@ class _MemberFormPageState extends State<MemberFormPage> {
     try {
       _debounceTimer?.cancel();
 
+      final hadInFlightWrite = _isWriting;
       if (_isWriting) {
         await _activeWriteFuture;
       }
 
-      if (mounted && !_hasVersionConflict && _hasValidUnsavedChanges()) {
+      if (mounted &&
+          !_hasVersionConflict &&
+          (!hadInFlightWrite ||
+              _feedbackState != _MemberAutosaveState.error) &&
+          _hasValidUnsavedChanges()) {
         await _enqueueWrite(rethrowError: false);
       }
 
@@ -974,6 +1346,36 @@ class _MemberFormPageState extends State<MemberFormPage> {
             _feedbackState != _MemberAutosaveState.error &&
             !isDeferredHealth &&
             _hasInvalidManualAge;
+        final isInvalidHeadEntry =
+            !isConflict &&
+            _feedbackState != _MemberAutosaveState.error &&
+            !isDeferredHealth &&
+            !isInvalidAge &&
+            _hasInvalidHeadEntry;
+        final isDuplicateHead =
+            !isConflict &&
+            _feedbackState != _MemberAutosaveState.error &&
+            !isDeferredHealth &&
+            !isInvalidAge &&
+            !isInvalidHeadEntry &&
+            _hasDuplicateHeadSelection;
+        final isMissingHeadName =
+            !isConflict &&
+            _feedbackState != _MemberAutosaveState.error &&
+            !isDeferredHealth &&
+            !isInvalidAge &&
+            !isInvalidHeadEntry &&
+            !isDuplicateHead &&
+            _hasMissingRequiredHeadName;
+        final isMissingPostSubmitCore =
+            !isConflict &&
+            _feedbackState != _MemberAutosaveState.error &&
+            !isDeferredHealth &&
+            !isInvalidAge &&
+            !isInvalidHeadEntry &&
+            !isDuplicateHead &&
+            !isMissingHeadName &&
+            _hasMissingRequiredPostSubmitCore;
 
         final String dialogTitle;
         final String dialogBody;
@@ -997,6 +1399,38 @@ class _MemberFormPageState extends State<MemberFormPage> {
           dialogBody =
               'Age must be a whole number from 0 to 130 to be saved.\n\n'
               'Stay to correct the age or leave without saving the invalid value?';
+          stayLabel = 'Stay & Edit';
+        } else if (isInvalidHeadEntry) {
+          dialogTitle = _isEditMode
+              ? 'Cannot Change Relation to Head'
+              : 'Cannot Add Household Head';
+          dialogBody = _hasUnconfirmedStatusHeadEntry
+              ? '${_headEntryHintMessage()}\n\nStay on this form or leave without saving that entry?'
+              : (_hasInvalidPostSubmitHeadConversion
+                    ? 'Existing member relationship cannot be changed to Head after submission.\n\n'
+                          'Stay to restore or update their relationship (such as Wife, Son, or Daughter), or leave without saving that entry?'
+                    : 'An existing member with relationship "${_persistedRelation ?? ''}" cannot be converted to Household Head.\n\n'
+                          'Stay to keep or update their relationship, or leave without saving that entry?');
+          stayLabel = 'Stay & Edit';
+        } else if (isDuplicateHead) {
+          dialogTitle = 'Household Head Already Registered';
+          dialogBody =
+              'This household already has a Household Head record. Only one Household Head per household is allowed.\n\n'
+              'Stay to choose another relation (such as Wife, Son, or Daughter) or leave without saving that selection?';
+          stayLabel = 'Stay & Edit';
+        } else if (isMissingHeadName) {
+          dialogTitle = 'Household Head Name Required';
+          dialogBody =
+              'Please enter the Household Head\'s full name before saving.\n\n'
+              'Stay to enter a name or leave without saving the blank change?';
+          stayLabel = 'Stay & Edit';
+        } else if (isMissingPostSubmitCore) {
+          dialogTitle = 'Required Member Information';
+          dialogBody = _persistedOnServer
+              ? 'Full Name and Gender cannot be left blank once your household is in Pending review or Approved.\n\n'
+                    'Stay to restore valid details or leave without saving that blank value?'
+              : 'Enter both Full Name and Gender before adding a new member to a Pending review or Approved household.\n\n'
+                    'Stay to complete these fields or leave and discard this entry?';
           stayLabel = 'Stay & Edit';
         } else {
           dialogTitle = 'Unsaved Changes';
@@ -1050,6 +1484,23 @@ class _MemberFormPageState extends State<MemberFormPage> {
 
   // ── Helper UI Widgets ──────────────────────────────────────
 
+  String _householdCompletionLabel() {
+    if (_houseStatusLoadState == _HouseStatusLoadState.loading) {
+      return 'Verifying household status…';
+    }
+    if (_houseStatusLoadState == _HouseStatusLoadState.failed) {
+      return 'Household status unconfirmed';
+    }
+    switch (_householdStatus) {
+      case 'approved':
+        return 'Approved';
+      case 'pending':
+        return 'Pending review';
+      default:
+        return 'Incomplete — missing information';
+    }
+  }
+
   Widget _buildSaveStatusBanner() {
     late final Color bgColor;
     late final Color borderColor;
@@ -1057,13 +1508,24 @@ class _MemberFormPageState extends State<MemberFormPage> {
     late final IconData icon;
     late final String title;
 
+    final hasUnsavedHeadEntry =
+        _hasInvalidHeadEntry || _hasDuplicateHeadSelection;
+
     switch (_feedbackState) {
       case _MemberAutosaveState.idle:
-        bgColor = const Color(0xFFF3F4F6);
-        borderColor = const Color(0xFFE5E7EB);
-        textColor = const Color(0xFF4B5563);
-        icon = Icons.cloud_queue_outlined;
-        title = 'Changes save automatically as a draft';
+        if (hasUnsavedHeadEntry) {
+          bgColor = const Color(0xFFFFFBEB);
+          borderColor = const Color(0xFFFDE68A);
+          textColor = const Color(0xFFB45309);
+          icon = Icons.warning_amber_rounded;
+          title = 'Head relationship not saved';
+        } else {
+          bgColor = const Color(0xFFF3F4F6);
+          borderColor = const Color(0xFFE5E7EB);
+          textColor = const Color(0xFF4B5563);
+          icon = Icons.cloud_queue_outlined;
+          title = 'Changes save automatically';
+        }
       case _MemberAutosaveState.pending:
       case _MemberAutosaveState.saving:
         bgColor = const Color(0xFFF0FDF4);
@@ -1072,17 +1534,25 @@ class _MemberFormPageState extends State<MemberFormPage> {
         icon = Icons.sync_rounded;
         title = 'Saving…';
       case _MemberAutosaveState.saved:
-        bgColor = const Color(0xFFE8F5E9);
-        borderColor = const Color(0xFFA5D6A7);
-        textColor = _green;
-        icon = Icons.cloud_done_outlined;
-        title = 'All changes saved';
+        if (hasUnsavedHeadEntry) {
+          bgColor = const Color(0xFFFFFBEB);
+          borderColor = const Color(0xFFFDE68A);
+          textColor = const Color(0xFFB45309);
+          icon = Icons.warning_amber_rounded;
+          title = 'Other changes saved — Head relationship not saved';
+        } else {
+          bgColor = const Color(0xFFE8F5E9);
+          borderColor = const Color(0xFFA5D6A7);
+          textColor = _green;
+          icon = Icons.cloud_done_outlined;
+          title = 'Saved';
+        }
       case _MemberAutosaveState.error:
         bgColor = const Color(0xFFFEF2F2);
         borderColor = const Color(0xFFFECACA);
         textColor = const Color(0xFFB91C1C);
         icon = Icons.cloud_off_rounded;
-        title = 'Save failed / connection problem';
+        title = 'Save failed — retry';
       case _MemberAutosaveState.conflict:
         bgColor = const Color(0xFFFFFBEB);
         borderColor = const Color(0xFFFDE68A);
@@ -1092,11 +1562,32 @@ class _MemberFormPageState extends State<MemberFormPage> {
             'Record changed elsewhere; reload to avoid overwriting newer information.';
     }
 
+    final headConversionHint = _headEntryHintMessage();
     final pendingHint = _hasIncompleteOtherHealthSelection
         ? 'Specify "Other health condition" details above to save that selection.'
         : (_hasInvalidManualAge
               ? 'Age must be 0–130 before that field can save.'
-              : null);
+              : (headConversionHint ??
+                    (_hasDuplicateHeadSelection
+                          ? 'This household already has a Household Head. Choose another relation (e.g. Wife, Son, Daughter).'
+                          : (_hasMissingRequiredHeadName
+                                ? 'Household Head Full Name is required.'
+                                : (_hasMissingRequiredPostSubmitCore
+                                      ? (_persistedOnServer
+                                            ? 'Full Name and Gender are required once in Pending review or Approved.'
+                                            : 'Enter both Full Name and Gender to add this member to a Pending review or Approved household.')
+                                      : null)))));
+
+    final incompleteCount =
+        (_completeness?['incomplete_member_count'] as num?)?.toInt() ?? 0;
+    final allMembersEntered =
+        _completeness?['all_members_entered'] == true &&
+        _completeness?['members_valid'] == true &&
+        _completeness?['has_head_member'] == true &&
+        _completeness?['head_member_valid'] == true &&
+        _completeness?['head_name_matches'] == true &&
+        incompleteCount == 0;
+    final completionLabel = _householdCompletionLabel();
 
     return Container(
       key: const ValueKey('member_form_autosave_status'),
@@ -1134,6 +1625,34 @@ class _MemberFormPageState extends State<MemberFormPage> {
                     color: textColor,
                   ),
                 ),
+                Padding(
+                  padding: const EdgeInsets.only(top: 3),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      Text(
+                        completionLabel,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                          color: textColor.withValues(alpha: 0.9),
+                        ),
+                      ),
+                      if (allMembersEntered &&
+                          _isHouseholdStatusConfirmed &&
+                          _householdStatus == 'draft')
+                        const Text(
+                          '• All household members entered',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                            color: _green,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
                 if (_feedbackState == _MemberAutosaveState.error &&
                     _errorDetail != null &&
                     _errorDetail!.isNotEmpty)
@@ -1146,8 +1665,8 @@ class _MemberFormPageState extends State<MemberFormPage> {
                         color: textColor.withValues(alpha: 0.9),
                       ),
                     ),
-                  )
-                else if (_feedbackState != _MemberAutosaveState.conflict &&
+                  ),
+                if (_feedbackState != _MemberAutosaveState.conflict &&
                     pendingHint != null)
                   Padding(
                     padding: const EdgeInsets.only(top: 2),
@@ -1576,7 +2095,13 @@ class _MemberFormPageState extends State<MemberFormPage> {
             onPressed: _handleBackNavigation,
           ),
           title: Text(
-            _isEditMode ? 'Edit Member' : 'Add Member',
+            _isExistingHeadRecord
+                ? 'Edit Household Head'
+                : (_isEditMode
+                      ? 'Edit Member'
+                      : (widget.isAddingHead
+                            ? 'Add Household Head'
+                            : 'Add Member')),
             style: const TextStyle(
               color: Colors.white,
               fontSize: 16,
@@ -1658,12 +2183,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
                             return null;
                           },
                         ),
-                        _field(
-                          controller: _relationController,
-                          label: 'Relation to Head',
-                          icon: Icons.family_restroom_rounded,
-                          hint: 'e.g. Son, Daughter, Wife, Mother',
-                        ),
+                        _buildRelationSection(),
                       ],
                     ),
 
@@ -1729,6 +2249,134 @@ class _MemberFormPageState extends State<MemberFormPage> {
           ),
         ),
       ),
+    );
+  }
+  Widget _buildRelationSection() {
+    final persistedAsHead =
+        _persistedOnServer &&
+        _isHeadRelation(_cleanText(_lastSyncedValues['relation']));
+    if (_isExistingHeadRecord || persistedAsHead) {
+      return Container(
+        key: const ValueKey('member_head_locked_card'),
+        margin: const EdgeInsets.only(bottom: 10),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: const Color(0xFFE8F5E9),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: _green.withValues(alpha: 0.35)),
+        ),
+        child: const Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(Icons.verified_user_rounded, size: 18, color: _green),
+            SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Relation to Head: Head (Locked)',
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      color: _green,
+                    ),
+                  ),
+                  SizedBox(height: 3),
+                  Text(
+                    'This person is the registered Household Head. Updating Full Name automatically synchronizes Household Details.',
+                    style: TextStyle(
+                      fontSize: 12,
+                      height: 1.35,
+                      color: Color(0xFF1B5E20),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return ValueListenableBuilder<TextEditingValue>(
+      valueListenable: _relationController,
+      builder: (context, relValue, _) {
+        final invalidHeadEntry = _hasInvalidHeadEntry;
+        final duplicateHead =
+            !invalidHeadEntry && _hasDuplicateHeadSelection;
+        final hasRelationError = invalidHeadEntry || duplicateHead;
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _field(
+              controller: _relationController,
+              label: 'Relation to Head',
+              icon: Icons.family_restroom_rounded,
+              hint: 'Head, Wife, Son, Daughter, Brother, Nephew, Uncle...',
+              helperText: hasRelationError
+                  ? null
+                  : 'Enter Head for the household head. For other members, enter their actual relationship to the household head.',
+              validator: (_) {
+                if (_hasUnconfirmedStatusHeadEntry) {
+                  return _isHouseholdStatusLoading
+                      ? 'Household status must finish loading before saving a Household Head.'
+                      : 'Household status could not be verified before saving a Household Head.';
+                }
+                if (_hasInvalidPostSubmitHeadConversion) {
+                  return 'Existing member relationship cannot be changed to Head after submission.';
+                }
+                if (_hasInvalidDraftRelationHeadConversion) {
+                  return 'Existing member relationship cannot be converted to Household Head.';
+                }
+                if (duplicateHead) {
+                  return 'Only one Household Head is allowed per household.';
+                }
+                return null;
+              },
+            ),
+            if (hasRelationError)
+              Container(
+                key: ValueKey(
+                  invalidHeadEntry
+                      ? 'invalid_head_conversion_error_banner'
+                      : 'duplicate_head_error_banner',
+                ),
+                margin: const EdgeInsets.only(bottom: 10),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFEBEE),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: const Color(0xFFC62828).withValues(alpha: 0.4),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.error_outline_rounded,
+                      size: 17,
+                      color: Color(0xFFC62828),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _headEntryHintMessage() ??
+                            'This household already has a Household Head. Change Relation to Head (e.g. Wife, Son, Daughter) before saving.',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFFC62828),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        );
+      },
     );
   }
 }

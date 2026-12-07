@@ -1,7 +1,11 @@
 import 'main.dart';
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'household_population_progress_card.dart';
 import 'members_list_page.dart';
+import 'member_form_page.dart';
 import 'house_details_page.dart';
 import 'session.dart' as app_session;
 import 'login_page.dart';
@@ -23,6 +27,11 @@ class HomePage extends StatefulWidget {
   @visibleForTesting
   static Future<int> Function(String houseId)? testFetchMemberCountHandler;
 
+  /// Visible for testing: mock hook for fetching live completion status.
+  @visibleForTesting
+  static Future<Map<String, dynamic>?> Function(String houseId)?
+  testFetchCompletionStatusHandler;
+
   const HomePage({super.key, required this.houseId, required this.houseNumber});
 
   @override
@@ -31,28 +40,274 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   String? _status;
+  String? _fallbackStatus;
+  bool _statusLoading = true;
+  bool _statusFromCompleteness = false;
 
   Map<String, dynamic>? _houseDetails;
   bool _houseDetailsLoading = true;
   int? _memberCount;
+  Map<String, dynamic>? _completeness;
+  bool _completenessLoading = true;
+  bool _completenessFailed = false;
+  int _refreshGeneration = 0;
 
   static const _green = Color(0xFF2E7D32);
 
   @override
   void initState() {
     super.initState();
-    _fetchStatus();
-    _checkHouseDetails();
-    _fetchMemberCount();
+    _refreshAllData();
   }
 
-  Future<void> _fetchMemberCount() async {
+  Future<void> _refreshAllData() async {
+    final generation = ++_refreshGeneration;
+    if (generation > 1 && mounted) {
+      setState(() {
+        _status = null;
+        _fallbackStatus = null;
+        _statusLoading = true;
+        _statusFromCompleteness = false;
+        _completeness = null;
+        _completenessFailed = false;
+        _completenessLoading = true;
+        _houseDetailsLoading = true;
+      });
+    }
+    await Future.wait([
+      _fetchStatus(generation),
+      _checkHouseDetails(generation),
+      _fetchMemberCount(generation),
+      _fetchCompletionStatus(generation),
+    ]);
+  }
+
+  String? _normalizeHouseholdStatus(dynamic rawStatus) {
+    if (rawStatus is! String) return null;
+    final normalized = rawStatus.trim().toLowerCase();
+    if (normalized == 'draft' ||
+        normalized == 'pending' ||
+        normalized == 'approved') {
+      return normalized;
+    }
+    return null;
+  }
+
+  int? _toWholeInt(dynamic value, {required int min}) {
+    if (value is int) return value >= min ? value : null;
+    if (value is num && !value.isNaN && value.isFinite) {
+      if (value == value.truncateToDouble() && value >= min) {
+        return value.toInt();
+      }
+    }
+    return null;
+  }
+
+  bool _hasValidCompletenessFields(Map<String, dynamic> map) {
+    final rawAllMembersEntered = map['all_members_entered'];
+    final rawMembersValid = map['members_valid'];
+    if (rawAllMembersEntered is! bool || rawMembersValid is! bool) {
+      return false;
+    }
+
+    final incompleteCount = _toWholeInt(map['incomplete_member_count'], min: 0);
+    final actualCount = _toWholeInt(map['actual_member_count'], min: 0);
+    if (incompleteCount == null || actualCount == null) {
+      return false;
+    }
+
+    // Key must always exist; NULL represents a legitimate legacy household without declared count.
+    if (!map.containsKey('expected_member_count')) {
+      return false;
+    }
+    final rawExpectedCount = map['expected_member_count'];
+    final int? expectedCount = rawExpectedCount == null
+        ? null
+        : _toWholeInt(rawExpectedCount, min: 1);
+    if (rawExpectedCount != null && expectedCount == null) {
+      return false;
+    }
+
+    // Reject impossible or contradictory field combinations relative to SQL compute_household_completeness.
+    if (incompleteCount > actualCount) {
+      return false;
+    }
+    if (actualCount == 0 && (rawMembersValid || incompleteCount > 0)) {
+      return false;
+    }
+    if (actualCount > 0 && incompleteCount == 0 && !rawMembersValid) {
+      return false;
+    }
+    if (rawMembersValid && incompleteCount > 0) {
+      return false;
+    }
+    if (rawAllMembersEntered) {
+      if (expectedCount == null ||
+          expectedCount < 1 ||
+          actualCount < 1 ||
+          actualCount != expectedCount) {
+        return false;
+      }
+    } else if (expectedCount != null &&
+        actualCount >= 1 &&
+        actualCount == expectedCount) {
+      return false;
+    }
+
+    final headMemberCount = _toWholeInt(map['head_member_count'], min: 0);
+    if (headMemberCount == null || headMemberCount > actualCount) {
+      return false;
+    }
+
+    final rawHasHead = map['has_head_member'];
+    final rawHeadValid = map['head_member_valid'];
+    final rawHeadMatches = map['head_name_matches'];
+    final rawHouseholdComplete = map['household_complete'];
+    final rawIsComplete = map['is_complete'];
+    if (rawHasHead is! bool ||
+        rawHeadValid is! bool ||
+        rawHeadMatches is! bool ||
+        rawHouseholdComplete is! bool ||
+        rawIsComplete is! bool) {
+      return false;
+    }
+
+    if (actualCount == 0 && rawHasHead) return false;
+    if (rawHasHead != (headMemberCount == 1)) {
+      return false;
+    }
+    if (!rawHasHead && rawHeadValid) {
+      return false;
+    }
+    if (!rawHeadValid && rawHeadMatches) {
+      return false;
+    }
+    final expectedOverallComplete =
+        rawHouseholdComplete &&
+        rawHasHead &&
+        rawHeadValid &&
+        rawHeadMatches &&
+        rawAllMembersEntered &&
+        rawMembersValid;
+    if (rawIsComplete != expectedOverallComplete) {
+      return false;
+    }
+
+    return true;
+  }
+
+  bool get _hasValidCompleteness =>
+      !_completenessLoading &&
+      !_completenessFailed &&
+      _completeness != null &&
+      _hasValidCompletenessFields(_completeness!);
+
+  int? get _effectiveMemberCount {
+    if (_hasValidCompleteness) {
+      final rpcActual = _toWholeInt(
+        _completeness!['actual_member_count'],
+        min: 0,
+      );
+      if (rpcActual != null) return rpcActual;
+    }
+    return _memberCount;
+  }
+
+  Future<void> _openAddHeadMember() async {
+    await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => MemberFormPage(
+          houseId: widget.houseId,
+          initialHouseStatus: _status,
+          isAddingHead: true,
+          initialHeadName: _houseDetails?['head_name']?.toString(),
+          initialHouseHasHead: false,
+        ),
+      ),
+    );
+    if (mounted) {
+      await _refreshAllData();
+    }
+  }
+
+  Map<String, dynamic>? _extractValidCompleteness(Map<String, dynamic>? raw) {
+    if (raw == null) return null;
+    final dynamic nested = raw.containsKey('completeness')
+        ? raw['completeness']
+        : raw;
+    if (nested is! Map) return null;
+    final map = Map<String, dynamic>.from(nested);
+    return _hasValidCompletenessFields(map) ? map : null;
+  }
+
+  Future<void> _fetchCompletionStatus(int generation) async {
+    try {
+      final Map<String, dynamic>? raw;
+      if (HomePage.testFetchCompletionStatusHandler != null) {
+        raw = await HomePage.testFetchCompletionStatusHandler!(widget.houseId);
+      } else if (HomePage.testFetchStatusHandler != null ||
+          HomePage.testFetchHouseDetailsHandler != null ||
+          HomePage.testFetchMemberCountHandler != null) {
+        raw = null;
+      } else {
+        final res = await Supabase.instance.client.rpc(
+          'get_household_completion_status',
+          params: {'p_house_id': widget.houseId},
+        );
+        raw = res is Map ? Map<String, dynamic>.from(res) : null;
+      }
+      final validated = _extractValidCompleteness(raw);
+      final rawRpcStatus = raw?['household_status'] ?? validated?['household_status'];
+      final normalizedRpcStatus = _normalizeHouseholdStatus(rawRpcStatus);
+      final hasMalformedRpcStatus =
+          rawRpcStatus != null &&
+          rawRpcStatus.toString().trim().isNotEmpty &&
+          normalizedRpcStatus == null;
+      if (!mounted || generation != _refreshGeneration) return;
+      if (raw == null || validated == null || hasMalformedRpcStatus) {
+        setState(() {
+          _completeness = null;
+          _completenessFailed = true;
+          _completenessLoading = false;
+          if (!_statusFromCompleteness) {
+            _status = _fallbackStatus;
+          }
+        });
+        return;
+      }
+      setState(() {
+        if (normalizedRpcStatus != null) {
+          _status = normalizedRpcStatus;
+          _statusFromCompleteness = true;
+          _statusLoading = false;
+        } else if (!_statusFromCompleteness) {
+          _status = _fallbackStatus;
+        }
+        _completeness = validated;
+        _completenessFailed = false;
+        _completenessLoading = false;
+      });
+    } catch (e) {
+      debugPrint('Fetch completion status error: $e');
+      if (!mounted || generation != _refreshGeneration) return;
+      setState(() {
+        _completeness = null;
+        _completenessFailed = true;
+        _completenessLoading = false;
+        if (!_statusFromCompleteness) {
+          _status = _fallbackStatus;
+        }
+      });
+    }
+  }
+
+  Future<void> _fetchMemberCount(int generation) async {
     try {
       if (HomePage.testFetchMemberCountHandler != null) {
         final count = await HomePage.testFetchMemberCountHandler!(
           widget.houseId,
         );
-        if (!mounted) return;
+        if (!mounted || generation != _refreshGeneration) return;
         setState(() => _memberCount = count);
         return;
       }
@@ -60,11 +315,11 @@ class _HomePageState extends State<HomePage> {
           .from('members')
           .count()
           .eq('house_id', widget.houseId);
-      if (!mounted) return;
+      if (!mounted || generation != _refreshGeneration) return;
       setState(() => _memberCount = count);
     } catch (e) {
       debugPrint('Fetch member count error: $e');
-      if (!mounted) return;
+      if (!mounted || generation != _refreshGeneration) return;
       _showSnack('Error loading member count: $e', isError: true);
     }
   }
@@ -87,36 +342,42 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  Future<void> _checkHouseDetails() async {
-    setState(() => _houseDetailsLoading = true);
+  Future<void> _checkHouseDetails(int generation) async {
     final row = await _fetchHouseDetailsRow();
-    if (!mounted) return;
+    if (!mounted || generation != _refreshGeneration) return;
     setState(() {
       _houseDetails = row;
       _houseDetailsLoading = false;
     });
   }
 
-  Future<void> _fetchStatus() async {
+  Future<void> _fetchStatus(int generation) async {
+    String? fallback;
     try {
       if (HomePage.testFetchStatusHandler != null) {
-        final status = await HomePage.testFetchStatusHandler!(widget.houseId);
-        if (!mounted) return;
-        setState(() => _status = status ?? 'draft');
-        return;
+        fallback = _normalizeHouseholdStatus(
+          await HomePage.testFetchStatusHandler!(widget.houseId),
+        );
+      } else {
+        final data = await Supabase.instance.client
+            .from('houses')
+            .select('status')
+            .eq('id', widget.houseId)
+            .single();
+        fallback = _normalizeHouseholdStatus(data['status']);
       }
-      final data = await Supabase.instance.client
-          .from('houses')
-          .select('status')
-          .eq('id', widget.houseId)
-          .single();
-      if (!mounted) return;
-      setState(() => _status = data['status']?.toString() ?? 'draft');
     } catch (e) {
       debugPrint('Fetch status error: $e');
-      if (!mounted) return;
-      setState(() => _status = null);
+      fallback = null;
     }
+    if (!mounted || generation != _refreshGeneration) return;
+    setState(() {
+      _fallbackStatus = fallback;
+      _statusLoading = false;
+      if (!_completenessLoading && !_statusFromCompleteness) {
+        _status = fallback;
+      }
+    });
   }
 
   Future<void> _showModuleSelectorDialog() async {
@@ -356,40 +617,336 @@ class _HomePageState extends State<HomePage> {
 
   // ── Guidance banner ───────────────────────────────────────
 
+  int? _parsePositiveInt(dynamic value) {
+    if (value is int) return value >= 1 ? value : null;
+    if (value is num) {
+      final asInt = value.toInt();
+      return asInt >= 1 ? asInt : null;
+    }
+    if (value is String) {
+      final parsed = int.tryParse(value.trim());
+      return (parsed != null && parsed >= 1) ? parsed : null;
+    }
+    return null;
+  }
+
   Widget _guidanceBanner() {
-    final status = _status?.toLowerCase() ?? 'draft';
-    if (status != 'draft') {
-      return const SizedBox.shrink();
+    final status = _normalizeHouseholdStatus(_status);
+    final completeness = _completeness;
+    final hasValidCompleteness =
+        !_completenessLoading &&
+        !_completenessFailed &&
+        completeness != null &&
+        _hasValidCompletenessFields(completeness);
+    final rpcExpectedCount = hasValidCompleteness
+        ? _toWholeInt(completeness['expected_member_count'], min: 1)
+        : null;
+    final rpcActualCount = hasValidCompleteness
+        ? _toWholeInt(completeness['actual_member_count'], min: 0)
+        : null;
+    final expectedCount =
+        rpcExpectedCount ??
+        _parsePositiveInt(_houseDetails?['expected_member_count']);
+    final actualCount = rpcActualCount ?? _memberCount ?? 0;
+    final int incompleteMemberCount = hasValidCompleteness
+        ? (_toWholeInt(completeness['incomplete_member_count'], min: 0) ?? 0)
+        : 0;
+    final bool membersValid =
+        hasValidCompleteness &&
+        completeness['members_valid'] == true &&
+        incompleteMemberCount == 0;
+    final bool countsMatch =
+        hasValidCompleteness &&
+        rpcExpectedCount != null &&
+        rpcExpectedCount >= 1 &&
+        rpcActualCount != null &&
+        rpcActualCount >= 1 &&
+        rpcActualCount == rpcExpectedCount &&
+        completeness['all_members_entered'] == true;
+    final bool allMembersEntered =
+        hasValidCompleteness &&
+        countsMatch &&
+        membersValid &&
+        incompleteMemberCount == 0;
+    final bool hasHeadMember =
+        hasValidCompleteness && completeness['has_head_member'] == true;
+    final bool headMemberValid =
+        hasValidCompleteness && completeness['head_member_valid'] == true;
+    final bool headNameMatches =
+        hasValidCompleteness && completeness['head_name_matches'] == true;
+    final bool headReady = hasHeadMember && headMemberValid && headNameMatches;
+    final bool isChecking =
+        _completenessLoading || (status == null && _statusLoading);
+    final bool showRetryAction =
+        !isChecking &&
+        status != 'approved' &&
+        (status == null || !hasValidCompleteness);
+
+    late final Color bgColor;
+    late final Color borderColor;
+    late final Color iconBgColor;
+    late final Color accentColor;
+    late final IconData icon;
+    late final String badgeText;
+    late final String headline;
+    late final String message;
+
+    if (status == null) {
+      bgColor = const Color(0xFFFFFBEB);
+      borderColor = const Color(0xFFFDE68A);
+      iconBgColor = const Color(0xFFFEF3C7);
+      accentColor = const Color(0xFFB45309);
+      if (isChecking) {
+        icon = Icons.hourglass_top_rounded;
+        badgeText = 'Checking status';
+        headline = 'Checking household completion';
+        message =
+            'Loading household member and details verification status...';
+      } else {
+        icon = Icons.warning_amber_rounded;
+        badgeText = 'Verification unavailable';
+        headline = 'Could not verify household completion';
+        message =
+            'Household status and completion could not be verified right now. Tap Retry to refresh.';
+      }
+    } else if (status == 'approved') {
+      bgColor = const Color(0xFFF0FDF4);
+      borderColor = const Color(0xFFBBF7D0);
+      iconBgColor = const Color(0xFFDCFCE7);
+      accentColor = _green;
+      icon = Icons.verified_outlined;
+      badgeText = 'Approved';
+      headline = 'Approved';
+      message =
+          'Your household registration has been approved by the Mahall Committee.';
+    } else if (status == 'pending') {
+      if (!hasValidCompleteness) {
+        if (_completenessLoading) {
+          bgColor = const Color(0xFFF0FDF4);
+          borderColor = const Color(0xFFBBF7D0);
+          iconBgColor = const Color(0xFFDCFCE7);
+          accentColor = _green;
+          icon = Icons.hourglass_top_rounded;
+          badgeText = 'Pending review';
+          headline = 'Pending review';
+          message = 'Checking detailed household completion status...';
+        } else {
+          bgColor = const Color(0xFFFFFBEB);
+          borderColor = const Color(0xFFFDE68A);
+          iconBgColor = const Color(0xFFFEF3C7);
+          accentColor = const Color(0xFFB45309);
+          icon = Icons.warning_amber_rounded;
+          badgeText = 'Pending review';
+          headline = 'Completion check unavailable';
+          message =
+              'Your household is pending review, but member completion status could not be verified right now. Tap Retry to refresh.';
+        }
+      } else {
+        bgColor = const Color(0xFFF0FDF4);
+        borderColor = const Color(0xFFBBF7D0);
+        iconBgColor = const Color(0xFFDCFCE7);
+        accentColor = _green;
+        icon = Icons.check_circle_outline_rounded;
+        badgeText = 'Pending review';
+        headline = 'Pending review';
+        if (incompleteMemberCount > 0 || (actualCount > 0 && !membersValid)) {
+          final countLabel = incompleteMemberCount > 0
+              ? '$incompleteMemberCount family member${incompleteMemberCount == 1 ? '' : 's'} ${incompleteMemberCount == 1 ? 'is' : 'are'} missing'
+              : 'One or more family members are missing';
+          message =
+              '$countLabel Full Name or Gender. Tap View / Manage Members to complete member details.';
+        } else if (!hasHeadMember) {
+          message =
+              'Household Head member record is missing. Open View / Manage Members or contact staff.';
+        } else if (!headMemberValid || !headNameMatches) {
+          message =
+              'Verify the Household Head member record has valid Full Name and Gender matching House Details.';
+        } else if (allMembersEntered) {
+          message =
+              'All household members entered. Your household is waiting for committee review.';
+        } else {
+          message =
+              'Your household information is complete and waiting for committee review.';
+        }
+      }
+    } else if (!hasValidCompleteness) {
+      bgColor = const Color(0xFFFFFBEB);
+      borderColor = const Color(0xFFFDE68A);
+      iconBgColor = const Color(0xFFFEF3C7);
+      accentColor = const Color(0xFFB45309);
+      if (_completenessLoading) {
+        icon = Icons.hourglass_top_rounded;
+        badgeText = 'Checking status';
+        headline = 'Checking household completion';
+        message =
+            'Loading household member and details verification status...';
+      } else {
+        icon = Icons.warning_amber_rounded;
+        badgeText = 'Verification unavailable';
+        headline = 'Could not verify household completion';
+        message =
+            'Household completion status could not be verified right now. Tap Retry to refresh.';
+      }
+    } else {
+      bgColor = const Color(0xFFFFFBEB);
+      borderColor = const Color(0xFFFDE68A);
+      iconBgColor = const Color(0xFFFEF3C7);
+      accentColor = const Color(0xFFB45309);
+      icon = Icons.info_outline_rounded;
+      badgeText = 'Incomplete';
+      headline = 'Incomplete — missing information';
+      if (allMembersEntered && headReady) {
+        message =
+            'All household members entered. Complete remaining House Details so your household moves to Pending review automatically.';
+      } else if (incompleteMemberCount > 0 ||
+          (actualCount > 0 && !membersValid)) {
+        final fieldMessage = incompleteMemberCount > 0
+            ? '$incompleteMemberCount family member${incompleteMemberCount == 1 ? '' : 's'} missing Full Name or Gender. Open View / Manage Members to complete member details.'
+            : 'Complete Full Name and Gender for all family members in View / Manage Members.';
+        if (expectedCount == null) {
+          message =
+              '$fieldMessage\nAlso set Expected Number of Members in House Details.';
+        } else if (actualCount != expectedCount) {
+          message =
+              '$fieldMessage\nMember count: $actualCount of $expectedCount expected household members entered.';
+        } else {
+          message = fieldMessage;
+        }
+      } else if (!hasHeadMember && _houseDetails != null) {
+        if (expectedCount == null) {
+          message =
+              'Add your Household Head record and set Expected Number of Members in House Details.';
+        } else if (actualCount == expectedCount && expectedCount > 0) {
+          message =
+              'Registered $actualCount of $expectedCount members, but the Household Head record is missing. Add the Household Head so the family roster is complete.';
+        } else {
+          message =
+              'Add the Household Head record first ($actualCount of $expectedCount expected members entered, including Head).';
+        }
+      } else if (hasHeadMember && (!headMemberValid || !headNameMatches)) {
+        message =
+            'Update the Household Head member record so its Full Name and Gender match House Details.';
+      } else if (_houseDetails == null) {
+        message =
+            'Fill in your house details, expected number of members, and all family members (starting with Household Head). Information saves automatically and moves to Pending review automatically once complete.';
+      } else if (expectedCount == null) {
+        message =
+            'Set your Expected Number of Members in House Details and add every member living in this household.';
+      } else if (actualCount < expectedCount) {
+        final remaining = expectedCount - actualCount;
+        message =
+            '$actualCount of $expectedCount expected household members entered (including Head). Add $remaining more member${remaining == 1 ? '' : 's'} to finish setup.';
+      } else {
+        message =
+            '$actualCount members entered (expected $expectedCount, including Head). Update Expected Number of Members or member records so they match.';
+      }
     }
 
     return Container(
+      key: const ValueKey('home_household_status_banner'),
       margin: const EdgeInsets.only(bottom: 16),
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: const Color(0xFFF0FDF4),
+        color: bgColor,
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: const Color(0xFFBBF7D0), width: 1),
+        border: Border.all(color: borderColor, width: 1),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Container(
             padding: const EdgeInsets.all(6),
-            decoration: const BoxDecoration(
+            decoration: BoxDecoration(
               shape: BoxShape.circle,
-              color: Color(0xFFDCFCE7),
+              color: iconBgColor,
             ),
-            child: const Icon(Icons.lightbulb_outline_rounded, color: _green, size: 16),
+            child: Icon(icon, color: accentColor, size: 16),
           ),
           const SizedBox(width: 12),
-          const Expanded(
-            child: Text(
-              'Complete your household and family details whenever you are ready.',
-              style: TextStyle(
-                fontSize: 13,
-                color: Color(0xFF1B5E20),
-                height: 1.4,
-              ),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: iconBgColor,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(
+                        badgeText,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: accentColor,
+                        ),
+                      ),
+                    ),
+                    if (headline != badgeText)
+                      Text(
+                        headline,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: accentColor,
+                        ),
+                      ),
+                    if (allMembersEntered && headReady && status == 'draft')
+                      const Text(
+                        '• All household members entered',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: _green,
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 5),
+                Text(
+                  message,
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: accentColor,
+                    height: 1.4,
+                  ),
+                ),
+                if (showRetryAction) ...[
+                  const SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      key: const ValueKey('home_completeness_retry_button'),
+                      onPressed: _refreshAllData,
+                      style: TextButton.styleFrom(
+                        foregroundColor: accentColor,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      icon: const Icon(Icons.refresh_rounded, size: 16),
+                      label: const Text(
+                        'Retry',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
             ),
           ),
         ],
@@ -517,7 +1074,8 @@ class _HomePageState extends State<HomePage> {
   Widget _heroCard(Map<String, dynamic> d) {
     final headName =
         d['head_name']?.toString() ?? 'House ${widget.houseNumber}';
-    final totalMembers = _memberCount?.toString();
+    final effectiveCount = _effectiveMemberCount;
+    final totalMembers = effectiveCount?.toString();
 
     return Container(
       margin: const EdgeInsets.only(bottom: 16),
@@ -645,11 +1203,7 @@ class _HomePageState extends State<HomePage> {
           IconButton(
             icon: const Icon(Icons.refresh_rounded, color: Colors.white),
             tooltip: 'Refresh',
-            onPressed: () {
-              _fetchStatus();
-              _checkHouseDetails();
-              _fetchMemberCount();
-            },
+            onPressed: _refreshAllData,
           ),
           IconButton(
             icon: const Icon(Icons.logout_rounded, color: Colors.white),
@@ -676,13 +1230,7 @@ class _HomePageState extends State<HomePage> {
                 constraints: const BoxConstraints(maxWidth: 480),
                 child: RefreshIndicator(
                   color: _green,
-                  onRefresh: () async {
-                    await Future.wait([
-                      _fetchStatus(),
-                      _checkHouseDetails(),
-                      _fetchMemberCount(),
-                    ]);
-                  },
+                  onRefresh: _refreshAllData,
                   child: SingleChildScrollView(
                     physics: const AlwaysScrollableScrollPhysics(),
                     padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
@@ -746,12 +1294,12 @@ class _HomePageState extends State<HomePage> {
                   builder: (_) => HouseDetailsPage(
                     houseId: widget.houseId,
                     houseNumber: widget.houseNumber,
+                    initialHouseStatus: _status,
                   ),
                 ),
               );
               if (mounted) {
-                _checkHouseDetails();
-                _fetchMemberCount();
+                await _refreshAllData();
               }
             },
             child: const Text(
@@ -768,6 +1316,12 @@ class _HomePageState extends State<HomePage> {
 
   Widget _buildFullView() {
     final d = _houseDetails!;
+    final effectiveCount = _effectiveMemberCount;
+    final hasValidCompleteness = _hasValidCompleteness;
+    final normalizedStatus = _normalizeHouseholdStatus(_status) ?? 'draft';
+    final progressSummary = hasValidCompleteness
+        ? HouseholdProgressSummary.fromCompleteness(_completeness)
+        : const HouseholdProgressSummary.unverified();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -776,6 +1330,19 @@ class _HomePageState extends State<HomePage> {
 
         // Friendly guidance banner (only if incomplete/draft)
         _guidanceBanner(),
+
+        if (!_completenessLoading)
+          HouseholdPopulationProgressCard(
+            summary: progressSummary,
+            householdStatus: normalizedStatus,
+            onAddHead:
+                progressSummary.isVerified &&
+                    !progressSummary.hasHeadMember &&
+                    normalizedStatus == 'draft'
+                ? () => unawaited(_openAddHeadMember())
+                : null,
+            margin: const EdgeInsets.only(bottom: 16),
+          ),
 
         // Basic Information
         _infoCard('BASIC INFORMATION', [
@@ -792,7 +1359,11 @@ class _HomePageState extends State<HomePage> {
           _infoRow('Locality', d['locality']?.toString()),
           _infoRow('Phone', d['phone_number']?.toString()),
           _infoRow('WhatsApp Number', d['whatsapp_number']?.toString()),
-          _infoRow('Total Members', _memberCount?.toString()),
+          _infoRow(
+            'Expected Household Members',
+            d['expected_member_count']?.toString(),
+          ),
+          _infoRow('Total Members', effectiveCount?.toString()),
         ]),
 
         // House Information
@@ -811,17 +1382,18 @@ class _HomePageState extends State<HomePage> {
           fg: _green,
           border: _green,
           onPressed: () async {
-            final result = await Navigator.of(context).push<bool>(
+            await Navigator.of(context).push<bool>(
               MaterialPageRoute(
                 builder: (_) => HouseDetailsPage(
                   houseId: widget.houseId,
                   houseNumber: widget.houseNumber,
                   existingData: _houseDetails,
+                  initialHouseStatus: _status,
                 ),
               ),
             );
-            if (result == true && mounted) {
-              _checkHouseDetails();
+            if (mounted) {
+              await _refreshAllData();
             }
           },
         ),
@@ -835,7 +1407,7 @@ class _HomePageState extends State<HomePage> {
           bg: _green,
           fg: Colors.white,
           border: _green,
-          badge: _memberCount?.toString(),
+          badge: effectiveCount?.toString(),
           onPressed: () async {
             await Navigator.of(context).push(
               MaterialPageRoute(
@@ -847,11 +1419,7 @@ class _HomePageState extends State<HomePage> {
               ),
             );
             if (mounted) {
-              await Future.wait([
-                _fetchStatus(),
-                _checkHouseDetails(),
-                _fetchMemberCount(),
-              ]);
+              await _refreshAllData();
             }
           },
         ),

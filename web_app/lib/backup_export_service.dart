@@ -119,7 +119,6 @@ class BackupExportService {
         BackupFieldSpec('phone_number', 'text'),
         BackupFieldSpec('is_approved', 'boolean'),
         BackupFieldSpec('status', 'text'),
-        BackupFieldSpec('is_committee_managed', 'boolean'),
         BackupFieldSpec('claimed_at', 'timestamptz'),
         BackupFieldSpec('mahall_ward_number', 'text'),
         BackupFieldSpec('locality', 'text'),
@@ -144,6 +143,7 @@ class BackupExportService {
         BackupFieldSpec('house_type', 'text'),
         BackupFieldSpec('ration_card_type', 'text'),
         BackupFieldSpec('created_at', 'timestamptz'),
+        BackupFieldSpec('expected_member_count', 'integer'),
       ],
     ),
     BackupTableSpec(

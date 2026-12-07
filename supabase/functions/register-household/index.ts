@@ -190,7 +190,7 @@ Deno.serve(async (req: Request) => {
   // --- 1. Verify house eligibility & prevent claiming houses with pre-existing records ---
   const { data: house, error: houseErr } = await adminClient
     .from("houses")
-    .select("id, mahall_house_number, status, phone_number, is_committee_managed")
+    .select("id, mahall_house_number, status, phone_number")
     .eq("mahall_house_number", rawHouseNumber)
     .maybeSingle();
 
@@ -223,8 +223,7 @@ Deno.serve(async (req: Request) => {
 
   const isHouseIneligible =
     house !== null &&
-    (house.is_committee_managed ||
-      house.status !== "unclaimed" ||
+    (house.status !== "unclaimed" ||
       Boolean(house.phone_number) ||
       hasExistingData);
 
@@ -641,7 +640,7 @@ Deno.serve(async (req: Request) => {
         {
           success: true,
           message:
-            "Registration successful! Your household account has been created in draft status. Please complete your household details and family members, then submit for approval.",
+            "Registration successful! Your household account is ready. Changes autosave automatically, and your household moves to Pending review automatically once all required details and family members are entered.",
           house_id: rpcResult.house_id,
           mahall_house_number: rawHouseNumber,
           status: "draft",
@@ -684,7 +683,7 @@ Deno.serve(async (req: Request) => {
         {
           success: true,
           message:
-            "Registration successful! Your household account has been created in draft status. Please complete your household details and family members, then submit for approval.",
+            "Registration successful! Your household account is ready. Changes autosave automatically, and your household moves to Pending review automatically once all required details and family members are entered.",
           house_id: opCheck.house_id,
           mahall_house_number: rawHouseNumber,
           status: "draft",

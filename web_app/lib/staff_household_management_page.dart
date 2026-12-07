@@ -1,11 +1,30 @@
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'backup_export_service.dart';
 import 'health_conditions_section.dart';
+import 'household_population_progress_card.dart';
+import 'staff_household_details_edit_page.dart';
+
+class _StaffApiException implements Exception {
+  const _StaffApiException(
+    this.message, {
+    this.statusCode,
+    this.isVersionConflict = false,
+    this.appCode,
+  });
+
+  final String message;
+  final int? statusCode;
+  final bool isVersionConflict;
+  final String? appCode;
+
+  @override
+  String toString() => 'Exception: $message';
+}
 
 class _StaffManagementApi {
   static final _client = Supabase.instance.client;
@@ -27,22 +46,45 @@ class _StaffManagementApi {
       );
     } on FunctionException catch (error) {
       final details = error.details;
+      final isVersionConflict =
+          error.status == 409 && details is Map && details['conflict'] == true;
+      final appCode = details is Map && details['code'] is String
+          ? details['code'] as String
+          : null;
 
       if (details is Map && details['error'] is String) {
-        throw Exception(details['error'] as String);
+        throw _StaffApiException(
+          details['error'] as String,
+          statusCode: error.status,
+          isVersionConflict: isVersionConflict,
+          appCode: appCode,
+        );
       }
 
-      throw Exception('The secure household service could not be reached.');
+      throw _StaffApiException(
+        'The secure household service could not be reached.',
+        statusCode: error.status,
+      );
     }
 
     final data = response.data;
 
     if (response.status < 200 || response.status >= 300) {
+      final isVersionConflict =
+          response.status == 409 && data is Map && data['conflict'] == true;
       final message = data is Map && data['error'] is String
           ? data['error'] as String
           : 'The request could not be completed.';
+      final appCode = data is Map && data['code'] is String
+          ? data['code'] as String
+          : null;
 
-      throw Exception(message);
+      throw _StaffApiException(
+        message,
+        statusCode: response.status,
+        isVersionConflict: isVersionConflict,
+        appCode: appCode,
+      );
     }
 
     if (data is! Map) {
@@ -63,6 +105,34 @@ String _display(Object? value, {String fallback = 'Not provided'}) {
   if (value == null || value.toString().trim().isEmpty) return fallback;
 
   return value.toString();
+}
+
+Widget _buildDesignateHeadButton({
+  required Key buttonKey,
+  required bool busy,
+  required VoidCallback? onPressed,
+}) {
+  const green = Color(0xFF2E7D32);
+  return OutlinedButton.icon(
+    key: buttonKey,
+    style: OutlinedButton.styleFrom(
+      foregroundColor: green,
+      side: const BorderSide(color: green, width: 1.2),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(30)),
+    ),
+    onPressed: onPressed,
+    icon: busy
+        ? const SizedBox(
+            width: 15,
+            height: 15,
+            child: CircularProgressIndicator(strokeWidth: 2, color: green),
+          )
+        : const Icon(Icons.verified_user_outlined, size: 17),
+    label: Text(
+      busy ? 'Designating Head' : 'Designate as Household Head',
+      style: const TextStyle(fontWeight: FontWeight.w600),
+    ),
+  );
 }
 
 String _householdStatusLabel(Map<String, dynamic> household) {
@@ -138,11 +208,12 @@ class StaffHouseholdManagementPage extends StatelessWidget {
   static Widget buildStaffHouseholdDetailPage({
     required Map<String, dynamic> household,
     bool isAdmin = true,
+    Future<void> Function()? onStatusChanged,
   }) {
     return _HouseholdDetailPage(
       household: household,
       isAdmin: isAdmin,
-      onStatusChanged: () async {},
+      onStatusChanged: onStatusChanged ?? () async {},
     );
   }
 
@@ -364,7 +435,7 @@ class _HouseholdListPageState extends State<_HouseholdListPage> {
         ),
         content: const Text(
           'This backup exports all Mahall household records across all statuses '
-          '(official, incomplete, pending, approved, unclaimed, committee-managed, '
+          '(official, incomplete, pending, approved, unclaimed, '
           'and archived), regardless of the current search or filter.\n\n'
           'Warning: The archive contains sensitive personal, contact, and medical/'
           'health information. Store it securely and never share it over insecure '
@@ -1006,6 +1077,78 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
   bool _removing = false;
   bool _approving = false;
   bool _submitting = false;
+  bool _reconciling = false;
+  bool _addingHead = false;
+  bool _addingFamilyMember = false;
+  bool _designatingHead = false;
+  int _loadRequestSequence = 0;
+
+  bool get _anyMutationBusy =>
+      _removing ||
+      _approving ||
+      _submitting ||
+      _reconciling ||
+      _addingHead ||
+      _addingFamilyMember ||
+      _designatingHead;
+
+  static bool _isHeadMemberMap(Map<String, dynamic> m) =>
+      (m['relation']?.toString().trim().toLowerCase() ?? '') == 'head';
+
+  static bool _isCanonicalUuid(Object? value) => RegExp(
+    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+  ).hasMatch(value?.toString().trim() ?? '');
+
+  static String? _normalizedNameForHeadMatch(Object? value) {
+    final trimmed = value?.toString().trim().toLowerCase() ?? '';
+    return trimmed.isEmpty ? null : trimmed;
+  }
+
+  static bool _isMemberEligibleForHeadDesignation(
+    Map<String, dynamic> member, {
+    required Map<String, dynamic> house,
+    required Map<String, dynamic>? details,
+    required List<Map<String, dynamic>> members,
+    required Map<String, dynamic> completeness,
+  }) {
+    if (!_isCanonicalUuid(house['id'])) return false;
+    final status = house['status']?.toString().trim().toLowerCase();
+    if (status != 'approved' || house['is_approved'] != true) {
+      return false;
+    }
+    if (details == null || details['expected_member_count'] == null) {
+      return false;
+    }
+    final hasHeadFromCompleteness =
+        completeness['has_head_member'] == true ||
+        ((completeness['head_member_count'] as num?)?.toInt() ?? 0) > 0;
+    if (hasHeadFromCompleteness || members.any(_isHeadMemberMap)) {
+      return false;
+    }
+    return _isMemberRecordEligibleForHeadDesignation(
+      member,
+      expectedHeadName: details['head_name'],
+    );
+  }
+
+  static bool _isMemberRecordEligibleForHeadDesignation(
+    Map<String, dynamic> member, {
+    required Object? expectedHeadName,
+  }) {
+    final memberId = member['id']?.toString().trim() ?? '';
+    if (!_isCanonicalUuid(memberId)) return false;
+    const validGenders = {'Male', 'Female', 'Other'};
+    if (!validGenders.contains(member['gender']?.toString().trim())) {
+      return false;
+    }
+    final relation = member['relation']?.toString().trim() ?? '';
+    if (relation.isNotEmpty) return false;
+    if (_parsePositiveRowVersion(member) == null) return false;
+
+    final headName = _normalizedNameForHeadMatch(expectedHeadName);
+    final memberName = _normalizedNameForHeadMatch(member['full_name']);
+    return headName != null && memberName != null && headName == memberName;
+  }
 
   String get _houseId => widget.household['id'].toString();
 
@@ -1016,6 +1159,7 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
   }
 
   Future<void> _load({bool rethrowOnError = false}) async {
+    final requestSequence = ++_loadRequestSequence;
     if (mounted) {
       setState(() {
         _loading = true;
@@ -1028,28 +1172,113 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
         'get_household',
         values: {'house_id': _houseId},
       );
-      if (!mounted) return;
+      if (!mounted || requestSequence != _loadRequestSequence) return;
       setState(() {
         _householdResponse = response;
         _error = null;
       });
       widget.onHouseholdRefreshed?.call(response);
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || requestSequence != _loadRequestSequence) return;
       setState(() {
         _error = error.toString().replaceFirst('Exception: ', '');
       });
       if (rethrowOnError) rethrow;
     } finally {
-      if (mounted) {
+      if (mounted && requestSequence == _loadRequestSequence) {
         setState(() => _loading = false);
       }
     }
   }
 
   Future<void> _refresh() async {
-    if (_loading) return;
+    if (_loading || _anyMutationBusy) return;
     await _load();
+  }
+
+  Future<void> _editHouseholdDetails(
+    Map<String, dynamic> house,
+    Map<String, dynamic> details,
+  ) async {
+    var transitionedToPending = false;
+    final saved = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => StaffHouseholdDetailsEditPage(
+          houseId: _houseId,
+          household: house,
+          details: details,
+          onSave: ({
+            required int expectedRowVersion,
+            required Map<String, dynamic> updates,
+          }) async {
+            try {
+              final res = await _StaffManagementApi.call(
+                'save_house_details',
+                values: {
+                  'house_id': _houseId,
+                  'expected_row_version': expectedRowVersion,
+                  'updates': updates,
+                },
+              );
+              if (res['transitioned_to_pending'] == true) {
+                transitionedToPending = true;
+              }
+              return res;
+            } on _StaffApiException catch (error) {
+              if (error.isVersionConflict) {
+                throw StaffHouseholdSaveConflictException(error.message);
+              }
+              rethrow;
+            } on Exception catch (error) {
+              final text = error.toString().toLowerCase();
+              if (text.contains('modified by someone else') ||
+                  text.contains('updated by someone else')) {
+                throw StaffHouseholdSaveConflictException(
+                  error.toString().replaceFirst('Exception: ', ''),
+                );
+              }
+              rethrow;
+            }
+          },
+          onReload: () async {
+            final latest = await _StaffManagementApi.call(
+              'get_household',
+              values: {'house_id': _houseId},
+            );
+            if (mounted) {
+              setState(() {
+                _householdResponse = latest;
+                _error = null;
+              });
+              widget.onHouseholdRefreshed?.call(latest);
+            }
+            return latest;
+          },
+        ),
+      ),
+    );
+
+    if (saved == true && mounted) {
+      try {
+        await _load(rethrowOnError: true);
+        if (!mounted) return;
+        if (transitionedToPending) {
+          await widget.onStatusChanged();
+        }
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              transitionedToPending
+                  ? 'Household details updated and moved to Pending review'
+                  : 'Household details updated successfully',
+            ),
+          ),
+        );
+      } catch (_) {
+        // Error banner already updated by _load().
+      }
+    }
   }
 
   void _applyRefreshedMember(Map<String, dynamic> updatedMember) {
@@ -1083,13 +1312,29 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
     widget.onHouseholdRefreshed?.call(nextResponse);
   }
 
-  void _openMember(Map<String, dynamic> member) {
+  void _openMember(
+    Map<String, dynamic> member, {
+    required Map<String, dynamic> house,
+    required Map<String, dynamic>? details,
+    required bool canDesignateAsHead,
+  }) {
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => _StaffMemberDetailPage(
           member: member,
           resolvedAge: _resolveMemberAge(member),
           onMemberRefreshed: _applyRefreshedMember,
+          designationHouseholdResponse: _householdResponse,
+          onDesignateAsHead: canDesignateAsHead
+              ? (latestMember, onExecutionStarted, onReloaded, onEligibilityReloaded) =>
+                    _designateApprovedExistingHead(
+                      latestMember,
+                      house: house,
+                      onExecutionStarted: onExecutionStarted,
+                      onMemberUpdatedAfterReload: onReloaded,
+                      onHouseholdEligibilityReloaded: onEligibilityReloaded,
+                    )
+              : null,
         ),
       ),
     );
@@ -1192,6 +1437,463 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
       );
     } finally {
       if (mounted) setState(() => _submitting = false);
+    }
+  }
+
+  static int? _parsePositiveRowVersion(Map<String, dynamic> details) {
+    final rawVersion = details['row_version'];
+    final parsed = rawVersion is int
+        ? rawVersion
+        : (rawVersion is num && rawVersion == rawVersion.truncateToDouble()
+              ? rawVersion.toInt()
+              : int.tryParse(rawVersion?.toString() ?? ''));
+    return (parsed != null && parsed >= 1) ? parsed : null;
+  }
+
+  static bool _isVersionConflictError(Object error) {
+    if (error is _StaffApiException && error.isVersionConflict) return true;
+    final text = error.toString().toLowerCase();
+    return text.contains('modified by someone else') ||
+        text.contains('changed concurrently');
+  }
+
+  void _showFeedback(String message, {bool isError = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          backgroundColor: isError ? Theme.of(context).colorScheme.error : null,
+        ),
+      );
+  }
+
+  Future<int?> _requireDetailsRowVersion(Map<String, dynamic> details) async {
+    final parsed = _parsePositiveRowVersion(details);
+    if (parsed != null) return parsed;
+    try {
+      await _load(rethrowOnError: true);
+      if (!mounted) return null;
+      final refreshedDetails = _householdResponse?['details'];
+      final refreshedVersion = refreshedDetails is Map
+          ? _parsePositiveRowVersion(_map(refreshedDetails))
+          : null;
+      _showFeedback(
+        refreshedVersion != null
+            ? 'Household version metadata was unavailable and has now been reloaded. Please retry your action.'
+            : 'Missing household version metadata after reload. Refresh and try again.',
+        isError: true,
+      );
+    } catch (error) {
+      _showFeedback(
+        'Missing household version metadata and reload failed: ${error.toString().replaceFirst('Exception: ', '')}',
+        isError: true,
+      );
+    }
+    return null;
+  }
+
+  Future<void> _reconcileExpectedMemberCount(
+    Map<String, dynamic> details,
+    List<Map<String, dynamic>> members, {
+    required bool isApproved,
+  }) async {
+    if (_loading || _anyMutationBusy) return;
+    final actualMembers = members.length;
+    if (actualMembers < 1) {
+      _showFeedback(
+        'Cannot reconcile expected member count before at least one family member is registered.',
+        isError: true,
+      );
+      return;
+    }
+    if (!members.any(_isHeadMemberMap)) {
+      _showFeedback(
+        'Add the verified Household Head record before reconciling the expected member count.',
+        isError: true,
+      );
+      return;
+    }
+
+    final expectedRowVersion = await _requireDetailsRowVersion(details);
+    if (expectedRowVersion == null || !mounted) return;
+
+    final confirmedCount = await showDialog<int>(
+      context: context,
+      builder: (_) => _ReconcileExpectedCountDialog(
+        actualMembers: actualMembers,
+        isApproved: isApproved,
+      ),
+    );
+
+    if (confirmedCount == null || !mounted) return;
+
+    setState(() => _reconciling = true);
+    try {
+      await _StaffManagementApi.call(
+        'reconcile_expected_member_count',
+        values: {
+          'house_id': _houseId,
+          'expected_member_count': confirmedCount,
+          'expected_row_version': expectedRowVersion,
+        },
+      );
+      if (!mounted) return;
+      await _load(rethrowOnError: true);
+      if (!mounted) return;
+      await widget.onStatusChanged();
+      _showFeedback('Expected member count reconciled');
+    } catch (error) {
+      _showFeedback(
+        error.toString().replaceFirst('Exception: ', ''),
+        isError: true,
+      );
+      if (_isVersionConflictError(error)) {
+        try {
+          await _load(rethrowOnError: true);
+        } catch (_) {}
+      }
+    } finally {
+      if (mounted) setState(() => _reconciling = false);
+    }
+  }
+
+  Future<void> _addLegacyApprovedMember(
+    Map<String, dynamic> details, {
+    required bool asHead,
+  }) async {
+    if (_loading || _anyMutationBusy) return;
+
+    final expectedRowVersion = await _requireDetailsRowVersion(details);
+    if (expectedRowVersion == null || !mounted) return;
+
+    final initialHeadName = details['head_name']?.toString().trim() ?? '';
+    final memberPayload = await showDialog<Map<String, dynamic>>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _AddLegacyApprovedMemberDialog(
+        asHead: asHead,
+        initialHeadName: asHead ? initialHeadName : '',
+      ),
+    );
+
+    if (memberPayload == null || !mounted) return;
+
+    setState(() {
+      if (asHead) {
+        _addingHead = true;
+      } else {
+        _addingFamilyMember = true;
+      }
+    });
+    try {
+      await _StaffManagementApi.call(
+        asHead ? 'add_legacy_approved_head' : 'add_legacy_approved_family_member',
+        values: {
+          'house_id': _houseId,
+          'expected_row_version': expectedRowVersion,
+          'member': memberPayload,
+        },
+      );
+      if (!mounted) return;
+      await _load(rethrowOnError: true);
+      if (!mounted) return;
+      await widget.onStatusChanged();
+      _showFeedback(
+        asHead ? 'Household Head member added' : 'Legacy family member added',
+      );
+    } catch (error) {
+      _showFeedback(
+        error.toString().replaceFirst('Exception: ', ''),
+        isError: true,
+      );
+      if (_isVersionConflictError(error)) {
+        try {
+          await _load(rethrowOnError: true);
+        } catch (_) {}
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _addingHead = false;
+          _addingFamilyMember = false;
+        });
+      }
+    }
+  }
+
+  static bool _shouldRefreshAfterDesignationError(
+    Object error,
+    int? statusCode,
+  ) {
+    if (error is _StaffApiException && error.isVersionConflict) return true;
+    final appCode = error is _StaffApiException ? error.appCode : null;
+    if (const {
+      'STALE_MEMBER_ROW_VERSION',
+      'HOUSEHOLD_HEAD_EXISTS',
+      'HOUSEHOLD_NO_LONGER_ELIGIBLE',
+      'MEMBER_NOT_FOUND_OR_INELIGIBLE',
+    }.contains(appCode)) {
+      return true;
+    }
+    if (statusCode == 409 || statusCode == 404) return true;
+    final lower = error.toString().toLowerCase();
+    return lower.contains('changed') ||
+        lower.contains('concurrent') ||
+        lower.contains('modified by someone else') ||
+        lower.contains('already exists') ||
+        lower.contains('cannot be designated') ||
+        lower.contains('no longer') ||
+        lower.contains('approved') ||
+        lower.contains('not found') ||
+        lower.contains('40001') ||
+        lower.contains('23505') ||
+        lower.contains('p0002') ||
+        lower.contains('p0004') ||
+        lower.contains('23514');
+  }
+
+  static String _safeDesignationErrorMessage(Object error, int? statusCode) {
+    final raw = (error is _StaffApiException
+            ? error.message
+            : error
+                  .toString()
+                  .replaceFirst('Exception: ', '')
+                  .replaceFirst('Bad state: ', ''))
+        .trim();
+    final lower = raw.toLowerCase();
+    final appCode = error is _StaffApiException ? error.appCode : null;
+
+    switch (appCode) {
+      case 'HEAD_NAME_MISMATCH':
+        return 'Existing member full name must match the household Head Name.';
+      case 'MEMBER_GENDER_INVALID':
+        return 'The existing member must have a valid gender before Head designation.';
+      case 'STALE_MEMBER_ROW_VERSION':
+        return 'The member record changed elsewhere. Latest household details have been refreshed \u2014 please try again.';
+      case 'HOUSEHOLD_HEAD_EXISTS':
+        return 'A Household Head already exists for this household.';
+      case 'HOUSEHOLD_NO_LONGER_ELIGIBLE':
+        return 'Existing Head designation is restricted to eligible Approved households.';
+      case 'MEMBER_NOT_FOUND_OR_INELIGIBLE':
+        return 'The selected member is no longer eligible for Head designation.';
+      case 'UNAUTHORIZED_STAFF':
+        return 'Only active Admin or Committee staff members can designate an existing Household Head.';
+      case 'TEMPORARY_DATABASE_CONTENTION':
+        return 'Temporary database contention occurred. Please try again.';
+      case 'INVALID_DESIGNATION_REQUEST':
+      case 'UNKNOWN_DESIGNATION_ERROR':
+        return 'Could not designate this member as Household Head. Please try again.';
+    }
+
+    if (error is _StaffApiException && error.isVersionConflict ||
+        lower.contains('40001') ||
+        lower.contains('modified by someone else') ||
+        lower.contains('changed concurrently') ||
+        lower.contains('record changed')) {
+      return 'The member record changed elsewhere. Latest household details have been refreshed — please try again.';
+    }
+    if (lower.contains('40p01') ||
+        lower.contains('contention') ||
+        lower.contains('try again')) {
+      return 'Temporary database contention occurred. Please try again.';
+    }
+    if (lower.contains('23505') ||
+        (lower.contains('head') && lower.contains('already exists'))) {
+      return 'A Household Head already exists for this household.';
+    }
+    if (lower.contains('gender')) {
+      return 'The existing member must have a valid gender before Head designation.';
+    }
+    if (lower.contains('name') &&
+        (lower.contains('match') || lower.contains('mismatch'))) {
+      return 'Existing member full name must match the household Head Name.';
+    }
+    if (lower.contains('not approved') ||
+        lower.contains('no longer approved') ||
+        lower.contains('restricted to approved')) {
+      return 'Existing Head designation is restricted to Approved households.';
+    }
+    if (statusCode == 404 ||
+        lower.contains('p0002') ||
+        lower.contains('not found')) {
+      return 'Household or member record was not found.';
+    }
+    if (statusCode == 401 ||
+        statusCode == 403 ||
+        lower.contains('42501') ||
+        lower.contains('forbidden') ||
+        lower.contains('unauthorized') ||
+        lower.contains('active staff') ||
+        lower.contains('inactive')) {
+      return 'Only active Admin or Committee staff members can designate an existing Household Head.';
+    }
+    if (lower.contains('p0004') ||
+        lower.contains('23514') ||
+        lower.contains('cannot be designated') ||
+        lower.contains('blank')) {
+      return 'This member cannot be designated as Head for the household\'s current state.';
+    }
+
+    return 'Could not designate this member as Household Head. Please try again.';
+  }
+
+  Future<void> _designateApprovedExistingHead(
+    Map<String, dynamic> member, {
+    required Map<String, dynamic> house,
+    VoidCallback? onExecutionStarted,
+    ValueChanged<Map<String, dynamic>>? onMemberUpdatedAfterReload,
+    ValueChanged<Map<String, dynamic>>? onHouseholdEligibilityReloaded,
+  }) async {
+    if (_loading || _anyMutationBusy) return;
+
+    final memberId = member['id']?.toString().trim() ?? '';
+    final expectedMemberRowVersion = _parsePositiveRowVersion(member);
+    if (!_isCanonicalUuid(_houseId) ||
+        !_isCanonicalUuid(memberId) ||
+        expectedMemberRowVersion == null) {
+      _showFeedback(
+        'Member or household metadata is invalid. Refresh the household and try again.',
+        isError: true,
+      );
+      return;
+    }
+
+    final memberName = _display(member['full_name'], fallback: 'this member');
+    final houseNumber = _display(house['mahall_house_number'], fallback: _houseId);
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text('Designate as Household Head?'),
+        content: Text(
+          'Designate $memberName as the Household Head for Household $houseNumber?\n\n'
+          '• Updates $memberName\'s existing member record relationship to Head.\n'
+          '• Does not create a new member record.\n'
+          '• Keeps the Approved status and expected member count unchanged.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFF2E7D32),
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(30),
+              ),
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Designate as Head'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    onExecutionStarted?.call();
+    setState(() => _designatingHead = true);
+    var designated = false;
+
+    void notifyReloadedMember() {
+      if (onMemberUpdatedAfterReload == null) return;
+      final refreshedMembers = (_householdResponse?['members'] as List? ?? const [])
+          .map(_map)
+          .toList();
+      for (final m in refreshedMembers) {
+        if (m['id']?.toString().trim() == memberId) {
+          onMemberUpdatedAfterReload(m);
+          return;
+        }
+      }
+    }
+
+    void notifyReloadedEligibility() {
+      final response = _householdResponse;
+      if (response != null) onHouseholdEligibilityReloaded?.call(response);
+    }
+
+    try {
+      final result = await _StaffManagementApi.call(
+        'designate_approved_existing_head',
+        values: {
+          'house_id': _houseId,
+          'member_id': memberId,
+          'expected_member_row_version': expectedMemberRowVersion,
+        },
+      );
+      final rawError = result['error'];
+      final appCode = result['code'];
+      if (result['success'] == false ||
+          (rawError is String && rawError.trim().isNotEmpty)) {
+        throw _StaffApiException(
+          rawError is String && rawError.trim().isNotEmpty
+              ? rawError.trim()
+              : 'Could not designate this member as Household Head.',
+          appCode: appCode is String ? appCode : null,
+          isVersionConflict: appCode == 'STALE_MEMBER_ROW_VERSION',
+        );
+      }
+
+      designated = true;
+      if (!mounted) return;
+      try {
+        await _load(rethrowOnError: true);
+        if (!mounted) return;
+        notifyReloadedMember();
+        notifyReloadedEligibility();
+      } catch (_) {
+        _showFeedback(
+          'Household Head was designated, but latest household details could not be refreshed.',
+          isError: true,
+        );
+        return;
+      }
+      try {
+        await widget.onStatusChanged();
+      } catch (_) {
+        _showFeedback(
+          '$memberName was designated as Household Head, but the dashboard could not be refreshed.',
+          isError: true,
+        );
+        return;
+      }
+      if (!mounted) return;
+      _showFeedback('$memberName designated as Household Head');
+    } catch (error) {
+      final statusCode = error is _StaffApiException ? error.statusCode : null;
+      if (designated) {
+        _showFeedback(
+          'Household Head was designated, but a follow-up action could not be completed.',
+          isError: true,
+        );
+      } else {
+        if (_shouldRefreshAfterDesignationError(error, statusCode)) {
+          try {
+            await _load(rethrowOnError: true);
+            notifyReloadedMember();
+            notifyReloadedEligibility();
+          } catch (_) {}
+        }
+        if (mounted) {
+          _showFeedback(
+            _safeDesignationErrorMessage(error, statusCode),
+            isError: true,
+          );
+        }
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _designatingHead = false);
+      }
     }
   }
 
@@ -1306,6 +2008,7 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
           ),
         ),
         leading: IconButton(
+          tooltip: MaterialLocalizations.of(context).backButtonTooltip,
           icon: const Icon(Icons.arrow_back_rounded),
           onPressed: () => Navigator.of(context).pop(),
         ),
@@ -1326,7 +2029,7 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
           ),
           IconButton(
             tooltip: 'Refresh details',
-            onPressed: _removing || _approving || _loading ? null : _refresh,
+            onPressed: _loading || _anyMutationBusy ? null : _refresh,
             icon: const Icon(Icons.refresh_rounded),
           ),
           const SizedBox(width: 8),
@@ -1359,10 +2062,94 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
     final members = (response['members'] as List? ?? const [])
         .map(_map)
         .toList();
-    final isDraft =
-        house['status'] == 'draft' && house['is_approved'] != true;
-    final isPending =
-        house['status'] == 'pending' && house['is_approved'] != true;
+    final isApproved =
+        house['is_approved'] == true || house['status'] == 'approved';
+    final isDraft = house['status'] == 'draft' && !isApproved;
+    final isPending = house['status'] == 'pending' && !isApproved;
+    final orderedMembers = [
+      ...members.where(_isHeadMemberMap),
+      ...members.where((m) => !_isHeadMemberMap(m)),
+    ];
+    final completeness = _map(response['completeness']);
+    final progressSummary = HouseholdProgressSummary.fromCompleteness(
+      completeness.isEmpty ? null : completeness,
+    );
+    final hasHeadMember = completeness.containsKey('has_head_member') &&
+            completeness['has_head_member'] is bool
+        ? completeness['has_head_member'] == true
+        : members.any(_isHeadMemberMap);
+    final headMemberValid = completeness['head_member_valid'] == true;
+    final headNameMatches = completeness['head_name_matches'] == true;
+    final incompleteMemberCount =
+        (completeness['incomplete_member_count'] as num?)?.toInt() ?? 0;
+    final allMembersValidAndEntered =
+        progressSummary.isVerified &&
+        progressSummary.allMembersEntered &&
+        progressSummary.membersValid &&
+        progressSummary.hasHeadMember &&
+        progressSummary.headMemberValid &&
+        progressSummary.headNameMatches;
+    final legacyMissingCount =
+        (isPending || isApproved) &&
+        details != null &&
+        details['expected_member_count'] == null;
+    final legacyPendingMissingCount = isPending && legacyMissingCount;
+    final legacyApprovedMissingCount = isApproved && legacyMissingCount;
+    final legacyApprovedMissingHead =
+        isApproved && details != null && !hasHeadMember;
+    final showStatusOrLegacyBanner =
+        isDraft ||
+        isPending ||
+        legacyApprovedMissingHead ||
+        legacyApprovedMissingCount;
+    final pendingIncompleteWarning =
+        isPending && completeness.isNotEmpty && completeness['is_complete'] != true;
+
+    String statusBannerText() {
+      if (isDraft) {
+        if (incompleteMemberCount > 0) {
+          return 'Incomplete — missing information. $incompleteMemberCount family member(s) still need Full Name or Gender.';
+        }
+        if (!hasHeadMember) {
+          return 'Incomplete — missing information. Household Head member record must be registered before submission.';
+        }
+        if (!headMemberValid || !headNameMatches) {
+          return 'Incomplete — missing information. Verify Household Head Full Name and Gender match House Details.';
+        }
+        if (allMembersValidAndEntered) {
+          return 'Incomplete — missing information. All household members entered; complete remaining details so it moves to Pending review automatically.';
+        }
+        return 'Incomplete — missing information. Once household details, expected member count, and all family members are entered, it moves to Pending review automatically.';
+      }
+      if (isApproved) {
+        if (legacyApprovedMissingHead && legacyApprovedMissingCount) {
+          return 'Approved legacy household — Household Head member record and expected count need verification. Add the Household Head and any missing family members first, then reconcile exact expected member count.';
+        }
+        if (legacyApprovedMissingHead) {
+          return 'Approved legacy household — Household Head member record is missing. Add the verified Household Head without affecting approval status or existing members.';
+        }
+        return 'Approved legacy household — expected member count is unset. Add any missing family members first, then reconcile expected count to match total registered members (${members.length}).';
+      }
+      if (!hasHeadMember) {
+        return 'Pending review — Household Head member record is missing and must be registered before approval.';
+      }
+      if (!headMemberValid || !headNameMatches) {
+        return 'Pending review — Household Head Full Name and Gender must match House Details before approval.';
+      }
+      if (legacyPendingMissingCount) {
+        return 'Pending review — legacy household missing expected member count. Reconcile the expected count before approving.';
+      }
+      if (pendingIncompleteWarning) {
+        if (incompleteMemberCount > 0) {
+          return 'Pending review — $incompleteMemberCount member(s) missing Full Name or Gender; complete before approval.';
+        }
+        return 'Pending review — household completeness requirements must be met before approval.';
+      }
+      if (allMembersValidAndEntered) {
+        return 'Pending review — All household members entered.';
+      }
+      return 'Pending review';
+    }
 
     return Column(
       children: [
@@ -1381,7 +2168,7 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
             child: ListView(
               padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
               children: [
-                if (isDraft || isPending)
+                if (showStatusOrLegacyBanner)
                   Container(
                     margin: const EdgeInsets.only(bottom: 16),
                     padding: const EdgeInsets.all(18),
@@ -1426,9 +2213,7 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
                               child: Padding(
                                 padding: const EdgeInsets.only(top: 4),
                                 child: Text(
-                                  isDraft
-                                      ? 'This household is currently incomplete. It must be submitted for approval before it can be approved.'
-                                      : 'This household is pending review.',
+                                  statusBannerText(),
                                   style: TextStyle(
                                     fontWeight: FontWeight.w600,
                                     fontSize: 13.5,
@@ -1460,7 +2245,11 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
                                   ),
                                 ),
                                 onPressed:
-                                    _submitting || _approving || _removing
+                                    _submitting ||
+                                        _approving ||
+                                        _removing ||
+                                        _reconciling ||
+                                        _addingHead
                                     ? null
                                     : _submitHousehold,
                                 icon: _submitting
@@ -1482,6 +2271,142 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
                                   ),
                                 ),
                               ),
+                            if (legacyApprovedMissingHead)
+                              FilledButton.icon(
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: const Color(0xFFB45309),
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 16,
+                                    vertical: 11,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(30),
+                                  ),
+                                ),
+                                onPressed: _anyMutationBusy
+                                    ? null
+                                    : () => _addLegacyApprovedMember(
+                                        details,
+                                        asHead: true,
+                                      ),
+                                icon: _addingHead
+                                    ? const SizedBox(
+                                        width: 16,
+                                        height: 16,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: Colors.white,
+                                        ),
+                                      )
+                                    : const Icon(
+                                        Icons.person_add_alt_1_rounded,
+                                        size: 18,
+                                      ),
+                                label: Text(
+                                  _addingHead
+                                      ? 'Adding Head'
+                                      : 'Add Household Head',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            if (legacyApprovedMissingCount)
+                              OutlinedButton.icon(
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: const Color(0xFF2E7D32),
+                                  backgroundColor: Colors.white,
+                                  side: const BorderSide(
+                                    color: Color(0xFF2E7D32),
+                                    width: 1.3,
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 16,
+                                    vertical: 11,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(30),
+                                  ),
+                                ),
+                                onPressed: _anyMutationBusy
+                                    ? null
+                                    : () => _addLegacyApprovedMember(
+                                        details,
+                                        asHead: false,
+                                      ),
+                                icon: _addingFamilyMember
+                                    ? const SizedBox(
+                                        width: 16,
+                                        height: 16,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: Color(0xFF2E7D32),
+                                        ),
+                                      )
+                                    : const Icon(
+                                        Icons.group_add_outlined,
+                                        size: 18,
+                                      ),
+                                label: Text(
+                                  _addingFamilyMember
+                                      ? 'Adding Member'
+                                      : 'Add Family Member',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            if (legacyMissingCount)
+                              OutlinedButton.icon(
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: const Color(0xFFB45309),
+                                  backgroundColor: Colors.white,
+                                  side: const BorderSide(
+                                    color: Color(0xFFF59E0B),
+                                    width: 1.3,
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 16,
+                                    vertical: 11,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(30),
+                                  ),
+                                ),
+                                onPressed:
+                                    _anyMutationBusy ||
+                                        !hasHeadMember ||
+                                        members.isEmpty ||
+                                        incompleteMemberCount > 0
+                                    ? null
+                                    : () => _reconcileExpectedMemberCount(
+                                        details,
+                                        members,
+                                        isApproved: isApproved,
+                                      ),
+                                icon: _reconciling
+                                    ? const SizedBox(
+                                        width: 16,
+                                        height: 16,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: Color(0xFFB45309),
+                                        ),
+                                      )
+                                    : const Icon(
+                                        Icons.groups_outlined,
+                                        size: 18,
+                                      ),
+                                label: Text(
+                                  _reconciling
+                                      ? 'Reconciling'
+                                      : 'Reconcile Expected Count',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
                             if (isPending)
                               FilledButton.icon(
                                 style: FilledButton.styleFrom(
@@ -1495,7 +2420,7 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
                                     borderRadius: BorderRadius.circular(30),
                                   ),
                                 ),
-                                onPressed: _approving || _removing
+                                onPressed: _approving || _removing || _reconciling
                                     ? null
                                     : _approveHousehold,
                                 icon: _approving
@@ -1518,45 +2443,46 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
                                   ),
                                 ),
                               ),
-                            OutlinedButton.icon(
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: const Color(0xFFDC2626),
-                                backgroundColor: Colors.white,
-                                side: const BorderSide(
-                                  color: Color(0xFFFCA5A5),
-                                  width: 1.3,
+                            if (isDraft || isPending)
+                              OutlinedButton.icon(
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: const Color(0xFFDC2626),
+                                  backgroundColor: Colors.white,
+                                  side: const BorderSide(
+                                    color: Color(0xFFFCA5A5),
+                                    width: 1.3,
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 18,
+                                    vertical: 11,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(30),
+                                  ),
                                 ),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 18,
-                                  vertical: 11,
-                                ),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(30),
-                                ),
-                              ),
-                              onPressed: _approving || _removing
-                                  ? null
-                                  : _removeHousehold,
-                              icon: _removing
-                                  ? const SizedBox(
-                                      width: 18,
-                                      height: 18,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                        color: Color(0xFFDC2626),
+                                onPressed: _approving || _removing
+                                    ? null
+                                    : _removeHousehold,
+                                icon: _removing
+                                    ? const SizedBox(
+                                        width: 18,
+                                        height: 18,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: Color(0xFFDC2626),
+                                        ),
+                                      )
+                                    : const Icon(
+                                        Icons.delete_outline_rounded,
+                                        size: 18,
                                       ),
-                                    )
-                                  : const Icon(
-                                      Icons.delete_outline_rounded,
-                                      size: 18,
-                                    ),
-                              label: Text(
-                                _removing ? 'Removing' : 'Remove',
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w600,
+                                label: Text(
+                                  _removing ? 'Removing' : 'Remove',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w600,
+                                  ),
                                 ),
                               ),
-                            ),
                           ],
                         ),
                       ],
@@ -1564,7 +2490,40 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
                   ),
                 _InfoCard(
                   title: 'Household details',
+                  trailing:
+                      (details != null &&
+                          const {'draft', 'pending', 'approved'}.contains(
+                            house['status']?.toString().trim().toLowerCase() ??
+                                '',
+                          ))
+                      ? TextButton.icon(
+                          key: const ValueKey(
+                            'staff_edit_household_details_button',
+                          ),
+                          onPressed: _loading || _anyMutationBusy
+                              ? null
+                              : () => _editHouseholdDetails(house, details),
+                          icon: const Icon(Icons.edit_outlined, size: 17),
+                          label: const Text('Edit'),
+                          style: TextButton.styleFrom(
+                            foregroundColor: const Color(0xFF2E7D32),
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                          ),
+                        )
+                      : null,
                   children: [
+                    if (details == null)
+                      const Padding(
+                        padding: EdgeInsets.only(bottom: 8),
+                        child: Text(
+                          'Household details have not been entered yet and cannot be edited here.',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: Color(0xFF6B7280),
+                          ),
+                        ),
+                      ),
                     _InfoRow(
                       label: 'House number',
                       value: _display(house['mahall_house_number']),
@@ -1620,6 +2579,10 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
                       label: 'Card type',
                       value: _display(details?['ration_card_type']),
                     ),
+                    _InfoRow(
+                      label: 'Expected members',
+                      value: _display(details?['expected_member_count']),
+                    ),
                   ],
                 ),
                 const SizedBox(height: 20),
@@ -1651,9 +2614,19 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
                     message: 'No members are recorded for this household.',
                   )
                 else
-                  ...members.map((member) {
+                  ...orderedMembers.map((member) {
+                    final isHead = _isHeadMemberMap(member);
+                    final canDesignateAsHead =
+                        _isMemberEligibleForHeadDesignation(
+                          member,
+                          house: house,
+                          details: details,
+                          members: members,
+                          completeness: completeness,
+                        );
                     final age = _resolveMemberAge(member);
                     final isFemale = member['gender'] == 'Female';
+                    final memberId = member['id']?.toString().trim() ?? '';
                     return Container(
                       margin: const EdgeInsets.only(bottom: 10),
                       decoration: BoxDecoration(
@@ -1672,87 +2645,176 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
                         color: Colors.transparent,
                         borderRadius: BorderRadius.circular(18),
                         clipBehavior: Clip.antiAlias,
-                        child: InkWell(
-                          onTap: () => _openMember(member),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 16,
-                              vertical: 14,
-                            ),
-                            child: Row(
-                              children: [
-                                Container(
-                                  width: 44,
-                                  height: 44,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: isFemale
-                                        ? const Color(0xFFFCE7F3)
-                                        : const Color(0xFFE8F5E9),
-                                  ),
-                                  child: Icon(
-                                    isFemale
-                                        ? Icons.female_rounded
-                                        : member['gender'] == 'Male'
-                                        ? Icons.male_rounded
-                                        : Icons.person_outline_rounded,
-                                    color: isFemale
-                                        ? const Color(0xFFDB2777)
-                                        : const Color(0xFF2E7D32),
-                                    size: 22,
-                                  ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            InkWell(
+                              onTap: () => _openMember(
+                                member,
+                                house: house,
+                                details: details,
+                                canDesignateAsHead: canDesignateAsHead,
+                              ),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                  vertical: 14,
                                 ),
-                                const SizedBox(width: 14),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        _display(member['full_name']),
-                                        style: const TextStyle(
-                                          fontSize: 15,
-                                          fontWeight: FontWeight.w700,
-                                          color: Color(0xFF111827),
-                                        ),
+                                child: Row(
+                                  children: [
+                                    Container(
+                                      width: 44,
+                                      height: 44,
+                                      decoration: BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        color: isFemale
+                                            ? const Color(0xFFFCE7F3)
+                                            : const Color(0xFFE8F5E9),
                                       ),
-                                      const SizedBox(height: 4),
-                                      Text(
-                                        [
-                                          if (member['gender'] != null)
-                                            member['gender'],
-                                          if (age != null) '$age years',
-                                          if (member['relation'] != null)
-                                            member['relation'],
-                                        ].join(' • ').ifEmpty('Member details'),
-                                        style: const TextStyle(
-                                          fontSize: 12.5,
-                                          color: Color(0xFF6B7280),
-                                        ),
+                                      child: Icon(
+                                        isFemale
+                                            ? Icons.female_rounded
+                                            : member['gender'] == 'Male'
+                                            ? Icons.male_rounded
+                                            : Icons.person_outline_rounded,
+                                        color: isFemale
+                                            ? const Color(0xFFDB2777)
+                                            : const Color(0xFF2E7D32),
+                                        size: 22,
                                       ),
-                                    ],
-                                  ),
+                                    ),
+                                    const SizedBox(width: 14),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Wrap(
+                                            spacing: 8,
+                                            runSpacing: 4,
+                                            crossAxisAlignment:
+                                                WrapCrossAlignment.center,
+                                            children: [
+                                              Text(
+                                                _display(member['full_name']),
+                                                style: const TextStyle(
+                                                  fontSize: 15,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: Color(0xFF111827),
+                                                ),
+                                              ),
+                                              if (isHead)
+                                                Container(
+                                                  padding:
+                                                      const EdgeInsets.symmetric(
+                                                        horizontal: 8,
+                                                        vertical: 2,
+                                                      ),
+                                                  decoration: BoxDecoration(
+                                                    color: const Color(
+                                                      0xFFE8F5E9,
+                                                    ),
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                          20,
+                                                        ),
+                                                    border: Border.all(
+                                                      color: const Color(
+                                                        0xFF2E7D32,
+                                                      ).withValues(alpha: 0.4),
+                                                    ),
+                                                  ),
+                                                  child: const Text(
+                                                    'Household Head',
+                                                    style: TextStyle(
+                                                      fontSize: 11,
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                      color: Color(0xFF2E7D32),
+                                                    ),
+                                                  ),
+                                                ),
+                                            ],
+                                          ),
+                                          const SizedBox(height: 4),
+                                          Text(
+                                            [
+                                              if (member['gender'] != null)
+                                                member['gender'],
+                                              if (age != null) '$age years',
+                                              if (member['relation'] != null)
+                                                member['relation'],
+                                            ].join(' • ').ifEmpty(
+                                              'Member details',
+                                            ),
+                                            style: const TextStyle(
+                                              fontSize: 12.5,
+                                              color: Color(0xFF6B7280),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    Container(
+                                      width: 28,
+                                      height: 28,
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFFF3F4F6),
+                                        borderRadius: BorderRadius.circular(9),
+                                      ),
+                                      child: const Icon(
+                                        Icons.chevron_right_rounded,
+                                        color: Color(0xFF6B7280),
+                                        size: 18,
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                                Container(
-                                  width: 28,
-                                  height: 28,
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFFF3F4F6),
-                                    borderRadius: BorderRadius.circular(9),
-                                  ),
-                                  child: const Icon(
-                                    Icons.chevron_right_rounded,
-                                    color: Color(0xFF6B7280),
-                                    size: 18,
-                                  ),
-                                ),
-                              ],
+                              ),
                             ),
-                          ),
+                            if (canDesignateAsHead) ...[
+                              const Divider(
+                                height: 1,
+                                color: Color(0xFFF3F4F6),
+                              ),
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  16,
+                                  10,
+                                  16,
+                                  12,
+                                ),
+                                child: Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: _buildDesignateHeadButton(
+                                    buttonKey: ValueKey(
+                                      'designate_existing_head_button_$memberId',
+                                    ),
+                                    busy: _designatingHead,
+                                    onPressed: _loading || _anyMutationBusy
+                                        ? null
+                                        : () => _designateApprovedExistingHead(
+                                            member,
+                                            house: house,
+                                          ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
                         ),
                       ),
                     );
                   }),
+                if (details != null) ...[
+                  const SizedBox(height: 16),
+                  HouseholdPopulationProgressCard(
+                    summary: progressSummary,
+                    householdStatus: isApproved
+                        ? 'approved'
+                        : (isPending ? 'pending' : 'draft'),
+                  ),
+                ],
               ],
             ),
           ),
@@ -1766,11 +2828,21 @@ class _StaffMemberDetailPage extends StatefulWidget {
   final Map<String, dynamic> member;
   final int? resolvedAge;
   final ValueChanged<Map<String, dynamic>>? onMemberRefreshed;
+  final Map<String, dynamic>? designationHouseholdResponse;
+  final Future<void> Function(
+    Map<String, dynamic> member,
+    VoidCallback onExecutionStarted,
+    ValueChanged<Map<String, dynamic>> onMemberUpdatedAfterReload,
+    ValueChanged<Map<String, dynamic>> onHouseholdEligibilityReloaded,
+  )?
+  onDesignateAsHead;
 
   const _StaffMemberDetailPage({
     required this.member,
     required this.resolvedAge,
     this.onMemberRefreshed,
+    this.designationHouseholdResponse,
+    this.onDesignateAsHead,
   });
 
   @override
@@ -1781,18 +2853,41 @@ class _StaffMemberDetailPageState extends State<_StaffMemberDetailPage> {
   static const _green = Color(0xFF2E7D32);
 
   late Map<String, dynamic> _member;
+  Map<String, dynamic>? _designationHouseholdResponse;
   bool _hasRefreshed = false;
   bool _refreshing = false;
+  bool _awaitingConfirmation = false;
+  bool _designating = false;
   String? _refreshError;
 
   @override
   void initState() {
     super.initState();
     _member = Map<String, dynamic>.from(widget.member);
+    _designationHouseholdResponse = widget.designationHouseholdResponse == null
+        ? null
+        : Map<String, dynamic>.from(widget.designationHouseholdResponse!);
+  }
+
+  bool get _canDesignateAsHead {
+    final response = _designationHouseholdResponse;
+    if (response == null) return false;
+    final house = _map(response['household']);
+    final details = response['details'] is Map ? _map(response['details']) : null;
+    final members = (response['members'] as List? ?? const [])
+        .map(_map)
+        .toList();
+    return _HouseholdDetailPageState._isMemberEligibleForHeadDesignation(
+      _member,
+      house: house,
+      details: details,
+      members: members,
+      completeness: _map(response['completeness']),
+    );
   }
 
   Future<void> _refresh() async {
-    if (_refreshing) return;
+    if (_refreshing || _awaitingConfirmation || _designating) return;
     final memberId = _member['id']?.toString().trim() ?? '';
     if (memberId.isEmpty) {
       setState(() {
@@ -1831,6 +2926,51 @@ class _StaffMemberDetailPageState extends State<_StaffMemberDetailPage> {
     } finally {
       if (mounted) {
         setState(() => _refreshing = false);
+      }
+    }
+  }
+
+  Future<void> _handleDesignateAsHead() async {
+    final callback = widget.onDesignateAsHead;
+    if (callback == null ||
+        _refreshing ||
+        _awaitingConfirmation ||
+        _designating) {
+      return;
+    }
+    setState(() => _awaitingConfirmation = true);
+    try {
+      await callback(
+        _member,
+        () {
+          if (!mounted) return;
+          setState(() {
+            _awaitingConfirmation = false;
+            _designating = true;
+          });
+        },
+        (updatedMember) {
+          if (!mounted) return;
+          setState(() {
+            _member = Map<String, dynamic>.from(updatedMember);
+            _hasRefreshed = true;
+            _refreshError = null;
+          });
+        },
+        (updatedEligibility) {
+          if (!mounted) return;
+          setState(() {
+            _designationHouseholdResponse =
+                Map<String, dynamic>.from(updatedEligibility);
+          });
+        },
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _awaitingConfirmation = false;
+          _designating = false;
+        });
       }
     }
   }
@@ -1882,13 +3022,16 @@ class _StaffMemberDetailPageState extends State<_StaffMemberDetailPage> {
           ),
         ),
         leading: IconButton(
+          tooltip: MaterialLocalizations.of(context).backButtonTooltip,
           icon: const Icon(Icons.arrow_back_rounded),
           onPressed: () => Navigator.of(context).pop(),
         ),
         actions: [
           IconButton(
             tooltip: 'Refresh member',
-            onPressed: _refreshing ? null : _refresh,
+            onPressed: _refreshing || _awaitingConfirmation || _designating
+                ? null
+                : _refresh,
             icon: _refreshing
                 ? const SizedBox(
                     width: 20,
@@ -1954,6 +3097,22 @@ class _StaffMemberDetailPageState extends State<_StaffMemberDetailPage> {
                             label: 'Relation to head',
                             value: _display(_member['relation']),
                           ),
+                          if (widget.onDesignateAsHead != null &&
+                              _canDesignateAsHead) ...[
+                            const SizedBox(height: 12),
+                            _buildDesignateHeadButton(
+                              buttonKey: const ValueKey(
+                                'member_detail_designate_existing_head_button',
+                              ),
+                              busy: _designating,
+                              onPressed:
+                                  _refreshing ||
+                                      _awaitingConfirmation ||
+                                      _designating
+                                  ? null
+                                  : _handleDesignateAsHead,
+                            ),
+                          ],
                         ],
                       ),
                       const SizedBox(height: 12),
@@ -2194,8 +3353,13 @@ extension on String {
 class _InfoCard extends StatelessWidget {
   final String title;
   final List<Widget> children;
+  final Widget? trailing;
 
-  const _InfoCard({required this.title, required this.children});
+  const _InfoCard({
+    required this.title,
+    required this.children,
+    this.trailing,
+  });
 
   IconData _iconForTitle() {
     final lower = title.toLowerCase();
@@ -2261,6 +3425,7 @@ class _InfoCard extends StatelessWidget {
                     ),
                   ),
                 ),
+                if (trailing != null) trailing!,
               ],
             ),
             const Divider(height: 22, color: Color(0xFFF3F4F6)),
@@ -2309,6 +3474,585 @@ class _InfoRow extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _ReconcileExpectedCountDialog extends StatefulWidget {
+  final int actualMembers;
+  final bool isApproved;
+
+  const _ReconcileExpectedCountDialog({
+    required this.actualMembers,
+    required this.isApproved,
+  });
+
+  @override
+  State<_ReconcileExpectedCountDialog> createState() =>
+      _ReconcileExpectedCountDialogState();
+}
+
+class _ReconcileExpectedCountDialogState
+    extends State<_ReconcileExpectedCountDialog> {
+  static const int _maxExpectedMemberCount = 2147483647;
+  late final TextEditingController _controller;
+  final _formKey = GlobalKey<FormState>();
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: '${widget.actualMembers}');
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: Colors.white,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      title: const Text('Reconcile Expected Member Count'),
+      content: SingleChildScrollView(
+        child: Form(
+          key: _formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Confirm the one-time verified expected member count (must equal all ${widget.actualMembers} registered members including Household Head) for this legacy ${widget.isApproved ? 'approved' : 'pending'} household. If any family members are missing, add them first.',
+                style: const TextStyle(fontSize: 13, color: Color(0xFF4B5563)),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _controller,
+                keyboardType: TextInputType.number,
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                decoration: const InputDecoration(
+                  labelText: 'Expected Number of Members *',
+                  hintText: 'Must equal registered member count',
+                  border: OutlineInputBorder(),
+                ),
+                validator: (value) {
+                  final trimmed = value?.trim() ?? '';
+                  final parsed = int.tryParse(trimmed);
+                  if (parsed == null || parsed < 1) {
+                    return 'Enter a whole number of 1 or more';
+                  }
+                  if (parsed > _maxExpectedMemberCount) {
+                    return 'Cannot exceed $_maxExpectedMemberCount';
+                  }
+                  if (parsed < widget.actualMembers) {
+                    return 'Cannot be fewer than ${widget.actualMembers} registered member(s)';
+                  }
+                  if (parsed > widget.actualMembers) {
+                    final missing = parsed - widget.actualMembers;
+                    return '$missing member record(s) still missing — add missing members first before reconciling.';
+                  }
+                  return null;
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, null),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: const Color(0xFF2E7D32),
+            foregroundColor: Colors.white,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(30),
+            ),
+          ),
+          onPressed: () {
+            if (!(_formKey.currentState?.validate() ?? false)) return;
+            final parsed = int.tryParse(_controller.text.trim());
+            if (parsed != null) {
+              Navigator.pop(context, parsed);
+            }
+          },
+          child: const Text('Save One-Time Count'),
+        ),
+      ],
+    );
+  }
+}
+
+class _AddLegacyApprovedMemberDialog extends StatefulWidget {
+  final bool asHead;
+  final String initialHeadName;
+
+  const _AddLegacyApprovedMemberDialog({
+    required this.asHead,
+    this.initialHeadName = '',
+  });
+
+  @override
+  State<_AddLegacyApprovedMemberDialog> createState() =>
+      _AddLegacyApprovedMemberDialogState();
+}
+
+class _AddLegacyApprovedMemberDialogState
+    extends State<_AddLegacyApprovedMemberDialog> {
+  static const List<String> _genderOptions = ['Male', 'Female', 'Other'];
+  static const List<String> _maritalOptions = [
+    'Single',
+    'Married',
+    'Divorced',
+    'Widowed',
+  ];
+  static const List<String> _bloodGroupOptions = [
+    'A+',
+    'A-',
+    'B+',
+    'B-',
+    'AB+',
+    'AB-',
+    'O+',
+    'O-',
+  ];
+
+  final _formKey = GlobalKey<FormState>();
+  late final TextEditingController _fullNameController;
+  final _relationController = TextEditingController();
+  final _dobController = TextEditingController();
+  final _ageController = TextEditingController();
+  final _educationController = TextEditingController();
+  final _occupationController = TextEditingController();
+  final _madrasaController = TextEditingController();
+  final _remarksController = TextEditingController();
+  final _healthController = HealthConditionsController();
+
+  String? _gender;
+  DateTime? _selectedDob;
+  String? _maritalStatus;
+  String? _bloodGroup;
+  bool? _isOrphanUnder18;
+  bool? _interestedInBloodDonation;
+  String? _inlineHealthError;
+
+  @override
+  void initState() {
+    super.initState();
+    _fullNameController = TextEditingController(
+      text: widget.asHead ? widget.initialHeadName : '',
+    );
+  }
+
+  @override
+  void dispose() {
+    _fullNameController.dispose();
+    _relationController.dispose();
+    _dobController.dispose();
+    _ageController.dispose();
+    _educationController.dispose();
+    _occupationController.dispose();
+    _madrasaController.dispose();
+    _remarksController.dispose();
+    _healthController.dispose();
+    super.dispose();
+  }
+
+  static int _computeAgeFromDob(DateTime dob) {
+    final now = DateTime.now();
+    var age = now.year - dob.year;
+    if (now.month < dob.month ||
+        (now.month == dob.month && now.day < dob.day)) {
+      age--;
+    }
+    return age < 0 ? 0 : age;
+  }
+
+  static String _toIsoDate(DateTime dt) =>
+      '${dt.year.toString().padLeft(4, '0')}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: Colors.white,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      title: Text(
+        widget.asHead
+            ? 'Add Verified Household Head'
+            : 'Add Legacy Family Member',
+      ),
+      content: SizedBox(
+        width: 500,
+        child: SingleChildScrollView(
+          child: Form(
+            key: _formKey,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Container(
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFE8F5E9),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.verified_user_rounded,
+                        size: 18,
+                        color: Color(0xFF2E7D32),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          widget.asHead
+                              ? 'Adds a complete Household Head member record (relation: Head) without altering existing members or approval status.'
+                              : 'Adds an additional verified family member (relation cannot be Head) without altering approval status or existing records.',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: Color(0xFF1B5E20),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                TextFormField(
+                  controller: _fullNameController,
+                  decoration: const InputDecoration(
+                    labelText: 'Full Name *',
+                    border: OutlineInputBorder(),
+                  ),
+                  validator: (v) =>
+                      (v == null || v.trim().isEmpty) ? 'Full Name is required' : null,
+                ),
+                if (!widget.asHead) ...[
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: _relationController,
+                    decoration: const InputDecoration(
+                      labelText: 'Relation to Head *',
+                      hintText: 'e.g. Wife, Son, Daughter, Mother',
+                      border: OutlineInputBorder(),
+                    ),
+                    validator: (v) {
+                      final trimmed = v?.trim() ?? '';
+                      if (trimmed.isEmpty) {
+                        return 'Relation to Head is required';
+                      }
+                      if (trimmed.length > 80) {
+                        return 'Relation must not exceed 80 characters';
+                      }
+                      if (trimmed.toLowerCase() == 'head') {
+                        return 'Relation cannot be Head here. Use Add Household Head instead.';
+                      }
+                      return null;
+                    },
+                  ),
+                ],
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  value: _gender,
+                  decoration: const InputDecoration(
+                    labelText: 'Gender *',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: _genderOptions
+                      .map((g) => DropdownMenuItem(value: g, child: Text(g)))
+                      .toList(),
+                  onChanged: (v) => setState(() => _gender = v),
+                  validator: (v) =>
+                      (v == null || v.isEmpty) ? 'Gender is required' : null,
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextFormField(
+                        controller: _dobController,
+                        readOnly: true,
+                        decoration: InputDecoration(
+                          labelText: 'Date of Birth (Optional)',
+                          hintText: 'Tap calendar',
+                          border: const OutlineInputBorder(),
+                          suffixIcon: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (_selectedDob != null)
+                                IconButton(
+                                  icon: const Icon(Icons.clear, size: 18),
+                                  onPressed: () {
+                                    setState(() {
+                                      _selectedDob = null;
+                                      _dobController.clear();
+                                      _ageController.clear();
+                                    });
+                                  },
+                                ),
+                              IconButton(
+                                icon: const Icon(
+                                  Icons.calendar_today_outlined,
+                                  size: 18,
+                                ),
+                                onPressed: () async {
+                                  final picked = await showDatePicker(
+                                    context: context,
+                                    initialDate:
+                                        _selectedDob ?? DateTime(1980, 1, 1),
+                                    firstDate: DateTime(1900, 1, 1),
+                                    lastDate: DateTime.now(),
+                                  );
+                                  if (picked != null && mounted) {
+                                    setState(() {
+                                      _selectedDob = picked;
+                                      _dobController.text = _toIsoDate(picked);
+                                      _ageController.text =
+                                          '${_computeAgeFromDob(picked)}';
+                                    });
+                                  }
+                                },
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: TextFormField(
+                        controller: _ageController,
+                        readOnly: _selectedDob != null,
+                        keyboardType: TextInputType.number,
+                        inputFormatters: [
+                          FilteringTextInputFormatter.digitsOnly,
+                        ],
+                        decoration: const InputDecoration(
+                          labelText: 'Age (Optional)',
+                          border: OutlineInputBorder(),
+                        ),
+                        validator: (v) {
+                          final t = v?.trim() ?? '';
+                          if (t.isEmpty) return null;
+                          final parsed = int.tryParse(t);
+                          if (parsed == null || parsed < 0 || parsed > 130) {
+                            return '0–130';
+                          }
+                          return null;
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String?>(
+                  value: _maritalStatus,
+                  decoration: const InputDecoration(
+                    labelText: 'Marital Status (Optional)',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: [
+                    const DropdownMenuItem<String?>(
+                      value: null,
+                      child: Text('Not specified'),
+                    ),
+                    ..._maritalOptions.map(
+                      (m) =>
+                          DropdownMenuItem<String?>(value: m, child: Text(m)),
+                    ),
+                  ],
+                  onChanged: (v) => setState(() => _maritalStatus = v),
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _educationController,
+                  decoration: const InputDecoration(
+                    labelText: 'Education (Optional)',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _occupationController,
+                  decoration: const InputDecoration(
+                    labelText: 'Occupation (Optional)',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _madrasaController,
+                  decoration: const InputDecoration(
+                    labelText: 'Madrasa Education (Optional)',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                HealthConditionsSection(controller: _healthController),
+                if (_inlineHealthError != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: Text(
+                      _inlineHealthError!,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: Color(0xFFC62828),
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                DropdownButtonFormField<String?>(
+                  value: _bloodGroup,
+                  decoration: const InputDecoration(
+                    labelText: 'Blood Group (Optional)',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: [
+                    const DropdownMenuItem<String?>(
+                      value: null,
+                      child: Text('Not specified'),
+                    ),
+                    ..._bloodGroupOptions.map(
+                      (b) =>
+                          DropdownMenuItem<String?>(value: b, child: Text(b)),
+                    ),
+                  ],
+                  onChanged: (v) => setState(() => _bloodGroup = v),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: DropdownButtonFormField<bool?>(
+                        value: _interestedInBloodDonation,
+                        decoration: const InputDecoration(
+                          labelText: 'Blood Donation',
+                          border: OutlineInputBorder(),
+                        ),
+                        items: const [
+                          DropdownMenuItem<bool?>(
+                            value: null,
+                            child: Text('Not answered'),
+                          ),
+                          DropdownMenuItem<bool?>(
+                            value: true,
+                            child: Text('Yes'),
+                          ),
+                          DropdownMenuItem<bool?>(
+                            value: false,
+                            child: Text('No'),
+                          ),
+                        ],
+                        onChanged: (v) =>
+                            setState(() => _interestedInBloodDonation = v),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: DropdownButtonFormField<bool?>(
+                        value: _isOrphanUnder18,
+                        decoration: const InputDecoration(
+                          labelText: 'Orphan (<18)',
+                          border: OutlineInputBorder(),
+                        ),
+                        items: const [
+                          DropdownMenuItem<bool?>(
+                            value: null,
+                            child: Text('Not answered'),
+                          ),
+                          DropdownMenuItem<bool?>(
+                            value: true,
+                            child: Text('Yes'),
+                          ),
+                          DropdownMenuItem<bool?>(
+                            value: false,
+                            child: Text('No'),
+                          ),
+                        ],
+                        onChanged: (v) => setState(() => _isOrphanUnder18 = v),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _remarksController,
+                  maxLines: 2,
+                  decoration: const InputDecoration(
+                    labelText: 'Remarks (Optional)',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, null),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: const Color(0xFF2E7D32),
+            foregroundColor: Colors.white,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(30),
+            ),
+          ),
+          onPressed: () {
+            if (!(_formKey.currentState?.validate() ?? false)) return;
+            if (_healthController.isOtherSelected &&
+                _healthController.otherDetailsController.text.trim().isEmpty) {
+              setState(() {
+                _inlineHealthError =
+                    'Please describe the other health condition before saving.';
+              });
+              return;
+            }
+            setState(() => _inlineHealthError = null);
+
+            String? optText(TextEditingController c) {
+              final t = c.text.trim();
+              return t.isEmpty ? null : t;
+            }
+
+            final parsedAge = _ageController.text.trim().isNotEmpty
+                ? int.tryParse(_ageController.text.trim())
+                : null;
+
+            Navigator.pop(context, <String, dynamic>{
+              'full_name': _fullNameController.text.trim(),
+              'gender': _gender,
+              'relation': widget.asHead ? 'Head' : _relationController.text.trim(),
+              'date_of_birth': _selectedDob != null
+                  ? _toIsoDate(_selectedDob!)
+                  : null,
+              'age': parsedAge,
+              'marital_status': _maritalStatus,
+              'education': optText(_educationController),
+              'occupation': optText(_occupationController),
+              'madrasa_education': optText(_madrasaController),
+              ..._healthController.toPayload(),
+              'blood_group': _bloodGroup,
+              'interested_in_blood_donation': _interestedInBloodDonation,
+              'is_orphan_under_18': _isOrphanUnder18,
+              'remarks': optText(_remarksController),
+            });
+          },
+          child: Text(
+            widget.asHead ? 'Save Household Head' : 'Save Family Member',
+          ),
+        ),
+      ],
     );
   }
 }
