@@ -1270,7 +1270,7 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
           _fieldLabel(label, required: required),
           DropdownButtonFormField<String>(
             key: ValueKey('house_details_dropdown_$label'),
-            value: value,
+            initialValue: value,
             style: const TextStyle(fontSize: 14, color: Color(0xFF111827)),
             dropdownColor: Colors.white,
             borderRadius: BorderRadius.circular(16),

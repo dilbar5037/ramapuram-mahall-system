@@ -3257,11 +3257,11 @@ void main() {
       ]) {
         expect(
           tester.getSemantics(find.bySemanticsLabel('$label: Yes')),
-          containsSemantics(isSelected: false),
+          isSemantics(isSelected: false),
         );
         expect(
           tester.getSemantics(find.bySemanticsLabel('$label: No')),
-          containsSemantics(isSelected: false),
+          isSemantics(isSelected: false),
         );
       }
       // Verify ordering: Disability above 40% is after Serious illness and before Other health condition
@@ -3274,7 +3274,7 @@ void main() {
       expect(disabilityY < otherY, isTrue);
       expect(
         tester.getSemantics(find.bySemanticsLabel('None of these')),
-        containsSemantics(isSelected: false),
+        isSemantics(isSelected: false),
       );
       expect(find.text('Please specify'), findsNothing);
 
@@ -3292,7 +3292,7 @@ void main() {
       // Partial No answers must NOT select "None of these"
       expect(
         tester.getSemantics(find.bySemanticsLabel('None of these')),
-        containsSemantics(isSelected: false),
+        isSemantics(isSelected: false),
       );
 
       // Fill required Name & Gender, leave kidney, disability & other unanswered
@@ -3393,7 +3393,7 @@ void main() {
 
       expect(
         tester.getSemantics(find.bySemanticsLabel('None of these')),
-        containsSemantics(isSelected: true),
+        isSemantics(isSelected: true),
       );
       for (final label in const [
         'Bedridden person',
@@ -3405,7 +3405,7 @@ void main() {
       ]) {
         expect(
           tester.getSemantics(find.bySemanticsLabel('$label: No')),
-          containsSemantics(isSelected: true),
+          isSemantics(isSelected: true),
         );
       }
 
@@ -3417,15 +3417,15 @@ void main() {
 
       expect(
         tester.getSemantics(find.bySemanticsLabel('None of these')),
-        containsSemantics(isSelected: false),
+        isSemantics(isSelected: false),
       );
       expect(
         tester.getSemantics(find.bySemanticsLabel('Disability above 40%: Yes')),
-        containsSemantics(isSelected: true),
+        isSemantics(isSelected: true),
       );
       expect(
         tester.getSemantics(find.bySemanticsLabel('Cancer: No')),
-        containsSemantics(isSelected: true),
+        isSemantics(isSelected: true),
       );
 
       // Re-select None of these, verify all six persist as false
@@ -3634,29 +3634,29 @@ void main() {
       // Structured states restored faithfully
       expect(
         tester.getSemantics(find.bySemanticsLabel('Bedridden person: No')),
-        containsSemantics(isSelected: true),
+        isSemantics(isSelected: true),
       );
       expect(
         tester.getSemantics(find.bySemanticsLabel('Cancer: Yes')),
-        containsSemantics(isSelected: true),
+        isSemantics(isSelected: true),
       );
       expect(
         tester.getSemantics(find.bySemanticsLabel('Kidney disease: Yes')),
-        containsSemantics(isSelected: false),
+        isSemantics(isSelected: false),
       );
       expect(
         tester.getSemantics(find.bySemanticsLabel('Kidney disease: No')),
-        containsSemantics(isSelected: false),
+        isSemantics(isSelected: false),
       );
       expect(
         tester.getSemantics(find.bySemanticsLabel('Disability above 40%: Yes')),
-        containsSemantics(isSelected: true),
+        isSemantics(isSelected: true),
       );
       expect(
         tester.getSemantics(
           find.bySemanticsLabel('Other health condition: Yes'),
         ),
-        containsSemantics(isSelected: true),
+        isSemantics(isSelected: true),
       );
       expect(find.text('Hypertension medication'), findsOneWidget);
 
@@ -3697,29 +3697,29 @@ void main() {
       );
       expect(
         tester.getSemantics(find.bySemanticsLabel('Bedridden person: No')),
-        containsSemantics(isSelected: true),
+        isSemantics(isSelected: true),
       );
       expect(
         tester.getSemantics(find.bySemanticsLabel('Cancer: Yes')),
-        containsSemantics(isSelected: true),
+        isSemantics(isSelected: true),
       );
       expect(
         tester.getSemantics(find.bySemanticsLabel('Kidney disease: Yes')),
-        containsSemantics(isSelected: false),
+        isSemantics(isSelected: false),
       );
       expect(
         tester.getSemantics(find.bySemanticsLabel('Kidney disease: No')),
-        containsSemantics(isSelected: false),
+        isSemantics(isSelected: false),
       );
       expect(
         tester.getSemantics(find.bySemanticsLabel('Disability above 40%: Yes')),
-        containsSemantics(isSelected: true),
+        isSemantics(isSelected: true),
       );
       expect(
         tester.getSemantics(
           find.bySemanticsLabel('Other health condition: Yes'),
         ),
-        containsSemantics(isSelected: true),
+        isSemantics(isSelected: true),
       );
       expect(find.text('Hypertension medication'), findsOneWidget);
 
@@ -4454,11 +4454,11 @@ void main() {
       ]) {
         expect(
           tester.getSemantics(find.bySemanticsLabel('$label: Yes')),
-          containsSemantics(isSelected: false),
+          isSemantics(isSelected: false),
         );
         expect(
           tester.getSemantics(find.bySemanticsLabel('$label: No')),
-          containsSemantics(isSelected: false),
+          isSemantics(isSelected: false),
         );
       }
       expect(find.byTooltip('Clear Blood Group'), findsNothing);
@@ -4478,13 +4478,13 @@ void main() {
         tester.getSemantics(
           find.bySemanticsLabel('Orphan (under 18 years old): Yes'),
         ),
-        containsSemantics(isSelected: false),
+        isSemantics(isSelected: false),
       );
       expect(
         tester.getSemantics(
           find.bySemanticsLabel('Orphan (under 18 years old): No'),
         ),
-        containsSemantics(isSelected: false),
+        isSemantics(isSelected: false),
       );
 
       // 3. Blood Group dropdown contains exact 8 options and no Unknown
@@ -4556,13 +4556,13 @@ void main() {
         tester.getSemantics(
           find.bySemanticsLabel('Orphan (under 18 years old): No'),
         ),
-        containsSemantics(isSelected: true),
+        isSemantics(isSelected: true),
       );
       expect(
         tester.getSemantics(
           find.bySemanticsLabel('Interested in donating blood?: No'),
         ),
-        containsSemantics(isSelected: true),
+        isSemantics(isSelected: true),
       );
 
       // Switch Orphan to Yes and Interested in donating blood to Yes, select AB-
@@ -4590,19 +4590,19 @@ void main() {
 
       expect(
         tester.getSemantics(find.bySemanticsLabel('None of these')),
-        containsSemantics(isSelected: true),
+        isSemantics(isSelected: true),
       );
       expect(
         tester.getSemantics(
           find.bySemanticsLabel('Orphan (under 18 years old): Yes'),
         ),
-        containsSemantics(isSelected: true),
+        isSemantics(isSelected: true),
       );
       expect(
         tester.getSemantics(
           find.bySemanticsLabel('Interested in donating blood?: Yes'),
         ),
-        containsSemantics(isSelected: true),
+        isSemantics(isSelected: true),
       );
       expect(find.text('AB-'), findsOneWidget);
 
@@ -4671,14 +4671,14 @@ void main() {
         tester.getSemantics(
           find.bySemanticsLabel('Orphan (under 18 years old): No'),
         ),
-        containsSemantics(isSelected: true),
+        isSemantics(isSelected: true),
       );
       expect(find.text('B+'), findsOneWidget);
       expect(
         tester.getSemantics(
           find.bySemanticsLabel('Interested in donating blood?: Yes'),
         ),
-        containsSemantics(isSelected: true),
+        isSemantics(isSelected: true),
       );
       expect(
         find.byKey(const ValueKey('additional_blood_group_clear')),

@@ -1463,7 +1463,7 @@ class _SetUpOwnHouseholdPageState extends State<SetUpOwnHouseholdPage> {
                 ),
                 const SizedBox(height: 14),
                 DropdownButtonFormField<String>(
-                  value: _ward,
+                  initialValue: _ward,
                   decoration: const InputDecoration(
                     labelText: 'Mahall Ward *',
                     border: OutlineInputBorder(),
@@ -1487,7 +1487,7 @@ class _SetUpOwnHouseholdPageState extends State<SetUpOwnHouseholdPage> {
                 ),
                 const SizedBox(height: 14),
                 DropdownButtonFormField<String>(
-                  value: _locality,
+                  initialValue: _locality,
                   decoration: const InputDecoration(
                     labelText: 'Locality *',
                     border: OutlineInputBorder(),

@@ -1138,7 +1138,9 @@ class _StaffHouseholdDetailsEditPageState
           ),
           const SizedBox(height: 6),
           DropdownButtonFormField<String?>(
-            value: (value != null && items.contains(value)) ? value : null,
+            initialValue: (value != null && items.contains(value))
+                ? value
+                : null,
             isExpanded: true,
             decoration: InputDecoration(
               helperText: helperText,

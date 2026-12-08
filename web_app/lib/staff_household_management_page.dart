@@ -3760,7 +3760,7 @@ class _AddLegacyApprovedMemberDialogState
                 ],
                 const SizedBox(height: 12),
                 DropdownButtonFormField<String>(
-                  value: _gender,
+                  initialValue: _gender,
                   decoration: const InputDecoration(
                     labelText: 'Gender *',
                     border: OutlineInputBorder(),
@@ -3853,7 +3853,7 @@ class _AddLegacyApprovedMemberDialogState
                 ),
                 const SizedBox(height: 12),
                 DropdownButtonFormField<String?>(
-                  value: _maritalStatus,
+                  initialValue: _maritalStatus,
                   decoration: const InputDecoration(
                     labelText: 'Marital Status (Optional)',
                     border: OutlineInputBorder(),
@@ -3909,7 +3909,7 @@ class _AddLegacyApprovedMemberDialogState
                     ),
                   ),
                 DropdownButtonFormField<String?>(
-                  value: _bloodGroup,
+                  initialValue: _bloodGroup,
                   decoration: const InputDecoration(
                     labelText: 'Blood Group (Optional)',
                     border: OutlineInputBorder(),
@@ -3931,7 +3931,7 @@ class _AddLegacyApprovedMemberDialogState
                   children: [
                     Expanded(
                       child: DropdownButtonFormField<bool?>(
-                        value: _interestedInBloodDonation,
+                        initialValue: _interestedInBloodDonation,
                         decoration: const InputDecoration(
                           labelText: 'Blood Donation',
                           border: OutlineInputBorder(),
@@ -3957,7 +3957,7 @@ class _AddLegacyApprovedMemberDialogState
                     const SizedBox(width: 10),
                     Expanded(
                       child: DropdownButtonFormField<bool?>(
-                        value: _isOrphanUnder18,
+                        initialValue: _isOrphanUnder18,
                         decoration: const InputDecoration(
                           labelText: 'Orphan (<18)',
                           border: OutlineInputBorder(),
