@@ -1907,9 +1907,15 @@ class _MemberFormPageState extends State<MemberFormPage> {
             dropdownColor: Colors.white,
             borderRadius: BorderRadius.circular(16),
             menuMaxHeight: 320,
-            icon: const Icon(
-              Icons.keyboard_arrow_down_rounded,
-              color: Color(0xFF9CA3AF),
+            icon: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (suffixIcon != null) suffixIcon,
+                const Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  color: Color(0xFF9CA3AF),
+                ),
+              ],
             ),
             hint: hint != null
                 ? Text(
@@ -1923,7 +1929,6 @@ class _MemberFormPageState extends State<MemberFormPage> {
                 : null,
             decoration: InputDecoration(
               prefixIcon: Icon(icon, color: _green, size: 18),
-              suffixIcon: suffixIcon,
               filled: true,
               fillColor: const Color(0xFFF9FAFB),
               contentPadding: const EdgeInsets.symmetric(

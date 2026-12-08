@@ -1676,7 +1676,12 @@ void main() {
       await tester.tap(find.text('Approve'));
       await tester.pumpAndSettle();
       expect(find.text('Approve household?'), findsOneWidget);
-      await tester.tap(find.widgetWithText(FilledButton, 'Approve'));
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AlertDialog).last,
+          matching: find.widgetWithText(FilledButton, 'Approve'),
+        ),
+      );
       await tester.pumpAndSettle();
       expect(calledActions, contains('approve_household'));
 
@@ -4174,6 +4179,7 @@ void main() {
   testWidgets(
     'Successful household claim refreshes modules, preserves staff activeModule, hides setup action, and enables Switch Module',
     (tester) async {
+      final transitionObserver = TransitionDurationObserver();
       tester.view.physicalSize = const Size(1200, 900);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
@@ -4200,6 +4206,7 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
+          navigatorObservers: [transitionObserver],
           home: StaffDashboardPage(
             profile: const StaffProfile(
               name: 'Committee Staff',
@@ -4255,8 +4262,7 @@ void main() {
       await tester.tap(
         find.byKey(const ValueKey('setup_own_household_submit')),
       );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
+      await transitionObserver.pumpPastTransition(tester);
 
       // Returned to StaffDashboardPage with active staff module preserved
       expect(app_session.Session.instance.activeModule, 'committee');
@@ -4525,6 +4531,10 @@ void main() {
       await tester.ensureVisible(oPlusOption);
       await tester.tap(oPlusOption);
       await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('additional_blood_group_clear')),
+        findsOneWidget,
+      );
       expect(find.byTooltip('Clear Blood Group'), findsOneWidget);
 
       // Clear blood group back to null, then verify AB- can be chosen later
@@ -4670,10 +4680,19 @@ void main() {
         ),
         containsSemantics(isSelected: true),
       );
+      expect(
+        find.byKey(const ValueKey('additional_blood_group_clear')),
+        findsOneWidget,
+      );
 
       // Clear Blood Group and change Interested in donating blood to No -> autosaves immediately
       await tester.ensureVisible(find.byTooltip('Clear Blood Group'));
       await tester.tap(find.byTooltip('Clear Blood Group'));
+      await tester.pump(const Duration(milliseconds: 750));
+      await tester.pumpAndSettle();
+      expect(updatedPayload, isNotNull);
+      expect(updatedPayload!['blood_group'], isNull);
+
       await tester.tap(
         find.byKey(
           const ValueKey('additional_interested_in_blood_donation_no'),
@@ -7323,7 +7342,12 @@ void main() {
 
       await tester.tap(find.text('Approve'));
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(FilledButton, 'Approve'));
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AlertDialog).last,
+          matching: find.widgetWithText(FilledButton, 'Approve'),
+        ),
+      );
       await tester.pumpAndSettle();
 
       expect(approveCalls, 1);

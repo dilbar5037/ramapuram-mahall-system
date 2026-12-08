@@ -644,31 +644,35 @@ class _StaffHouseholdDetailsEditPageState
                                 color: Color(0xFF78350F),
                               ),
                             ),
-                            CheckboxListTile(
-                              key: const ValueKey(
-                                'staff_house_reconcile_mismatch_checkbox',
-                              ),
-                              value: _reconcileOfficialMismatch,
-                              onChanged: (_saving || _reloading)
-                                  ? null
-                                  : (checked) {
-                                      setState(() {
-                                        _reconcileOfficialMismatch =
-                                            checked == true;
-                                        if (_reconcileOfficialMismatch) {
-                                          _errorMessage = null;
-                                        }
-                                      });
-                                    },
-                              contentPadding: EdgeInsets.zero,
-                              dense: true,
-                              controlAffinity: ListTileControlAffinity.leading,
-                              title: const Text(
-                                'Align stored household details with official house assignment on save',
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: Color(0xFF92400E),
+                            Material(
+                              color: Colors.transparent,
+                              child: CheckboxListTile(
+                                key: const ValueKey(
+                                  'staff_house_reconcile_mismatch_checkbox',
+                                ),
+                                value: _reconcileOfficialMismatch,
+                                onChanged: (_saving || _reloading)
+                                    ? null
+                                    : (checked) {
+                                        setState(() {
+                                          _reconcileOfficialMismatch =
+                                              checked == true;
+                                          if (_reconcileOfficialMismatch) {
+                                            _errorMessage = null;
+                                          }
+                                        });
+                                      },
+                                contentPadding: EdgeInsets.zero,
+                                dense: true,
+                                controlAffinity:
+                                    ListTileControlAffinity.leading,
+                                title: const Text(
+                                  'Align stored household details with official house assignment on save',
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: Color(0xFF92400E),
+                                  ),
                                 ),
                               ),
                             ),
