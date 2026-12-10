@@ -24,6 +24,7 @@ import 'package:web_app/staff_committee_accounts_page.dart';
 import 'package:web_app/staff_household_details_edit_page.dart';
 import 'package:web_app/staff_household_management_page.dart';
 import 'package:web_app/staff_login_page.dart';
+import 'package:web_app/staff_member_edit_page.dart';
 
 void main() {
   Finder committeeDialogInput(int index) => find
@@ -1686,18 +1687,22 @@ void main() {
       await tester.pumpAndSettle();
       expect(calledActions, contains('approve_household'));
 
-      // 3. Tapping a member opens read-only details with health & legacy notes
+      // 3. Tapping a member opens details page (no inline TextFormFields) with Edit action opening StaffMemberEditPage separately
       await tester.tap(find.text('Abdul Karim').last);
       await tester.pumpAndSettle();
 
       expect(find.text('Dialysis care'), findsOneWidget);
       expect(find.text('Legacy asthma note'), findsOneWidget);
-      expect(find.text('Edit'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('staff_edit_member_button')),
+        findsOneWidget,
+      );
       expect(find.text('Edit Member'), findsNothing);
       expect(find.text('Save Member'), findsNothing);
       expect(find.text('Update Member'), findsNothing);
       expect(find.byType(TextFormField), findsNothing);
       expect(calledActions.contains('save_member'), isFalse);
+      expect(calledActions.contains('update_member'), isFalse);
       expect(calledActions.contains('save_house_details'), isFalse);
     },
   );
@@ -8964,7 +8969,7 @@ void main() {
       expect(calls.first['payload']['relation'], 'Head');
       expect(calls.first['payload']['gender'], 'Male');
 
-      // 2. Existing Head is locked cleanly and cannot be demoted
+      // 2. Existing Head renders unlocked free-typing Relation to Head with normalized 'Head' and can demote directly
       await tester.pumpWidget(
         const MaterialApp(
           key: ValueKey('existing-head-form'),
@@ -8986,9 +8991,21 @@ void main() {
       expect(find.text('Edit Household Head'), findsOneWidget);
       expect(
         find.byKey(const ValueKey('member_head_locked_card')),
-        findsOneWidget,
+        findsNothing,
       );
-      expect(find.text('Relation to Head: Head (Locked)'), findsOneWidget);
+      expect(find.text('Relation to Head: Head (Locked)'), findsNothing);
+      expect(find.widgetWithText(TextFormField, 'Head'), findsOneWidget);
+
+      calls.clear();
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Head'),
+        'Father',
+      );
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(calls, hasLength(1));
+      expect(calls.single['isEdit'], isTrue);
+      expect(calls.single['payload']['relation'], 'Father');
 
       // 3. Household already having Head has no Household Head chip, blocks duplicate Head, and accepts custom relations
       calls.clear();
@@ -10398,7 +10415,7 @@ void main() {
   testWidgets(
     'StaffHouseholdManagementPage lets Admin and Committee members edit only expected_member_count on Approved and Pending households, preserves status/members, handles conflicts, and updates progress',
     (tester) async {
-      tester.view.physicalSize = const Size(900, 1800);
+      tester.view.physicalSize = const Size(900, 2400);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
@@ -10567,7 +10584,7 @@ void main() {
   testWidgets(
     'Headless households (without relation=Head) render completion status, update expected_member_count across Approved/Pending/Draft without fabrication or status change, and handle row_version conflicts',
     (tester) async {
-      tester.view.physicalSize = const Size(900, 1800);
+      tester.view.physicalSize = const Size(900, 2400);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
@@ -11295,32 +11312,6 @@ void main() {
 
       await tester.ensureVisible(relationField());
       await tester.enterText(relationField(), '  head ');
-      await tester.pump(const Duration(seconds: 2));
-      await tester.pumpAndSettle();
-
-      expect(calls, isEmpty);
-      expect(
-        find.byKey(const ValueKey('pending_head_transfer_card')),
-        findsOneWidget,
-      );
-      expect(
-        find.byKey(const ValueKey('member_form_transfer_head_button')),
-        findsOneWidget,
-      );
-      expect(find.byType(ChoiceChip), findsNothing);
-
-      // Back flush must also NOT issue an RPC call before Head designation is confirmed
-      await tester.tap(find.byIcon(Icons.arrow_back_rounded));
-      await tester.pumpAndSettle();
-      expect(calls, isEmpty);
-      expect(find.text('Confirm Household Head Change'), findsOneWidget);
-
-      await tester.tap(find.text('Stay & Confirm'));
-      await tester.pumpAndSettle();
-
-      // Recover with an allowed free-text relation -> saves cleanly
-      await tester.ensureVisible(relationField());
-      await tester.enterText(relationField(), "Brother's Son");
       await tester.pump(const Duration(seconds: 1));
       await tester.pumpAndSettle();
 
@@ -11328,7 +11319,23 @@ void main() {
       expect(calls.single['isEdit'], isTrue);
       expect(calls.single['recordId'], 'member-appr-son');
       expect(calls.single['expectedRowVersion'], 3);
-      expect(calls.single['payload']['relation'], "Brother's Son");
+      expect(calls.single['payload']['relation'], 'Head');
+      expect(
+        find.byKey(const ValueKey('pending_head_transfer_card')),
+        findsNothing,
+      );
+
+      // Head can also step back cleanly to an ordinary relationship without deleting the member
+      await tester.ensureVisible(relationField());
+      await tester.enterText(relationField(), "Brother's Son");
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+
+      expect(calls, hasLength(2));
+      expect(calls.last['isEdit'], isTrue);
+      expect(calls.last['recordId'], 'member-appr-son');
+      expect(calls.last['expectedRowVersion'], 4);
+      expect(calls.last['payload']['relation'], "Brother's Son");
       expect(
         find.byKey(const ValueKey('invalid_head_conversion_error_banner')),
         findsNothing,
@@ -11338,8 +11345,9 @@ void main() {
         findsNothing,
       );
 
-      // 2. Approved existing member with blank (null) relation & Retry guard:
-      //    unconverted valid edit failure + typing 'Head' + tapping Retry NEVER sends relation='Head'.
+      // 2. Approved existing member when ANOTHER Head already exists & Retry guard:
+      //    typing 'Head' activates pending_head_transfer_card, holds Occupation without
+      //    partial silent save, and restoring an ordinary relation + Retry saves both cleanly.
       calls.clear();
       var failNext = true;
       MemberFormPage.testVersionedSaveHandler =
@@ -11371,7 +11379,7 @@ void main() {
           home: MemberFormPage(
             houseId: 'house-appr-blank',
             initialHouseStatus: 'approved',
-            initialHouseHasHead: false,
+            initialHouseHasHead: true,
             existingMember: {
               'id': 'member-appr-blank',
               'row_version': 2,
@@ -11425,7 +11433,7 @@ void main() {
       expect(calls.last['payload']['relation'], 'Son');
       expect(calls.last['payload']['occupation'], 'Driver');
 
-      // 3. Pending review existing non-Head member (both 'Daughter' and blank relation) -> 0 RPCs
+      // 3. Pending review existing non-Head member when household is truly headless -> saves 'Head' directly
       for (final rel in <String?>['Daughter', null]) {
         calls.clear();
         await tester.pumpWidget(
@@ -11449,26 +11457,23 @@ void main() {
 
         await tester.ensureVisible(relationField());
         await tester.enterText(relationField(), 'Head');
-        await tester.pump(const Duration(seconds: 2));
+        await tester.pump(const Duration(seconds: 1));
         await tester.pumpAndSettle();
 
-        expect(calls, isEmpty);
+        expect(calls, hasLength(1));
+        expect(calls.single['payload']['relation'], 'Head');
         expect(
           find.byKey(const ValueKey('pending_head_transfer_card')),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(const ValueKey('member_form_transfer_head_button')),
-          findsOneWidget,
+          findsNothing,
         );
       }
 
-      // 4. Draft existing member:
-      //    - Non-blank persisted relation ('Son') -> routes through Set as Household Head (0 autosave RPCs)
+      // 4. Draft existing member without existing Head:
+      //    - Non-blank persisted relation ('Son') AND blank relation -> both promote directly to 'Head'
       calls.clear();
       await tester.pumpWidget(
         const MaterialApp(
-          key: ValueKey('draft-son-blocked'),
+          key: ValueKey('draft-son-allowed'),
           home: MemberFormPage(
             houseId: 'house-draft-no-head',
             initialHouseStatus: 'draft',
@@ -11487,16 +11492,13 @@ void main() {
 
       await tester.ensureVisible(relationField());
       await tester.enterText(relationField(), 'head');
-      await tester.pump(const Duration(seconds: 2));
+      await tester.pump(const Duration(seconds: 1));
       await tester.pumpAndSettle();
-      expect(calls, isEmpty);
+      expect(calls, hasLength(1));
+      expect(calls.single['payload']['relation'], 'Head');
       expect(
         find.byKey(const ValueKey('pending_head_transfer_card')),
-        findsOneWidget,
-      );
-      expect(
-        find.byKey(const ValueKey('member_form_transfer_head_button')),
-        findsOneWidget,
+        findsNothing,
       );
 
       //    - Draft existing member with blank (null) relation & no Head -> permitted and saves 'Head'
@@ -11567,7 +11569,7 @@ void main() {
         findsOneWidget,
       );
 
-      // 5. Existing Head member still edits Full Name cleanly with locked Head status
+      // 5. Existing Head member still edits Full Name cleanly AND keeps Relation to Head editable without lock card
       calls.clear();
       await tester.pumpWidget(
         const MaterialApp(
@@ -11590,9 +11592,10 @@ void main() {
 
       expect(
         find.byKey(const ValueKey('member_head_locked_card')),
-        findsOneWidget,
+        findsNothing,
       );
-      expect(find.text('Relation to Head: Head (Locked)'), findsOneWidget);
+      expect(find.text('Relation to Head: Head (Locked)'), findsNothing);
+      expect(find.widgetWithText(TextFormField, 'Head'), findsOneWidget);
       await tester.enterText(
         find.widgetWithText(TextFormField, 'Member full name'),
         'Hamsa K',
@@ -11730,10 +11733,14 @@ void main() {
         '  head ',
       );
 
-      // Confirm Approved with no existing Head -> shows Set as Household Head guidance instead of obsolete error (0 autosave RPCs)
+      // Confirm Approved with an existing Head -> shows Set as Household Head guidance instead of obsolete error (0 autosave RPCs)
       approvedStatusCompleter.complete({
         'household_status': 'approved',
-        'completeness': {'has_head_member': false},
+        'completeness': {
+          'has_head_member': true,
+          'head_member_id': 'other-head',
+          'head_member_count': 1,
+        },
       });
       await tester.pump(const Duration(seconds: 2));
       await tester.pumpAndSettle();
@@ -11818,9 +11825,14 @@ void main() {
       await tester.pump(const Duration(seconds: 2));
       expect(calls, isEmpty);
 
+      // 2. Status lookup confirms Pending Review with an existing Head -> conversion remains blocked (0 RPCs)
       pendingStatusCompleter.complete({
         'household_status': 'pending',
-        'completeness': {'has_head_member': false},
+        'completeness': {
+          'has_head_member': true,
+          'head_member_id': 'other-head',
+          'head_member_count': 1,
+        },
       });
       await tester.pump(const Duration(seconds: 2));
       await tester.pumpAndSettle();
@@ -12184,7 +12196,11 @@ void main() {
       listStatusCompleter.complete('approved');
       memberFormStatusCompleter.complete({
         'household_status': 'approved',
-        'completeness': {'has_head_member': false},
+        'completeness': {
+          'has_head_member': true,
+          'head_member_id': 'other-head',
+          'head_member_count': 1,
+        },
       });
       await tester.pump(const Duration(seconds: 2));
       await tester.pumpAndSettle();
@@ -12206,7 +12222,11 @@ void main() {
         MembersListPage.testFetchStatusHandler = (_) async => status;
         MemberFormPage.testFetchHouseCompletionHandler = (_) async => {
           'household_status': status,
-          'completeness': {'has_head_member': false},
+          'completeness': {
+            'has_head_member': true,
+            'head_member_id': 'other-head',
+            'head_member_count': 1,
+          },
         };
 
         await tester.pumpWidget(
@@ -13539,7 +13559,7 @@ void main() {
   testWidgets(
     'Staff Head Transfer supports Admin and Committee roles, preserves expected count & old Head, handles duplicate taps and stale-version reload',
     (tester) async {
-      tester.view.physicalSize = const Size(900, 1800);
+      tester.view.physicalSize = const Size(900, 2400);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
@@ -14044,7 +14064,7 @@ void main() {
   testWidgets(
     'Staff Head Transfer executes in draft (including missing house_details) and pending, and maps ward/locality/age/23514 errors',
     (tester) async {
-      tester.view.physicalSize = const Size(900, 1800);
+      tester.view.physicalSize = const Size(900, 2400);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
@@ -14453,12 +14473,13 @@ void main() {
         expect(transferCalls.single['expected_previous_head_row_version'], 5);
         expect(transferCalls.single['transfer_reason'], 'Updated family head');
 
-        // MemberFormPage now shows locked Head card and green Saved banner + snackbar
+        // MemberFormPage now shows unlocked 'Head' relation and green Saved banner + snackbar
         expect(
           find.byKey(const ValueKey('member_head_locked_card')),
-          findsOneWidget,
+          findsNothing,
         );
-        expect(find.text('Relation to Head: Head (Locked)'), findsOneWidget);
+        expect(find.text('Relation to Head: Head (Locked)'), findsNothing);
+        expect(find.widgetWithText(TextFormField, 'Head'), findsOneWidget);
         expect(find.text('Saved'), findsOneWidget);
         expect(
           find.text('Household Head updated to Salim'),
@@ -14709,14 +14730,15 @@ void main() {
       inFlightCompleter.complete({'success': true, 'new_head_row_version': 13});
       pendingRpcCompleter = null;
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('member_head_locked_card')), findsOneWidget);
+      expect(find.byKey(const ValueKey('member_head_locked_card')), findsNothing);
+      expect(find.widgetWithText(TextFormField, 'Head'), findsOneWidget);
     },
   );
 
   testWidgets(
     'Resident headless households designate first Head and add new Head across draft, pending, and approved without prior relation prompt',
     (tester) async {
-      tester.view.physicalSize = const Size(900, 1800);
+      tester.view.physicalSize = const Size(900, 2400);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
@@ -14985,7 +15007,7 @@ void main() {
   testWidgets(
     'Legacy "hea" and ambiguous Head records resolve safely across MembersListPage and MemberFormPage without silent overwrites',
     (tester) async {
-      tester.view.physicalSize = const Size(900, 1800);
+      tester.view.physicalSize = const Size(900, 2400);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
@@ -15214,7 +15236,8 @@ void main() {
       expect(transferCalls, hasLength(1));
       expect(transferCalls.single['previous_head_member_id'], isNull);
       expect(transferCalls.single['new_head_member_id'], 'hea-1');
-      expect(find.byKey(const ValueKey('member_head_locked_card')), findsOneWidget);
+      expect(find.byKey(const ValueKey('member_head_locked_card')), findsNothing);
+      expect(find.widgetWithText(TextFormField, 'Head'), findsOneWidget);
 
       // Opening son-1 on MemberFormPage in a single-'hea' household asks previous 'hea' relationship
       transferCalls.clear();
@@ -15273,7 +15296,8 @@ void main() {
       expect(transferCalls.single['previous_head_member_id'], 'hea-1');
       expect(transferCalls.single['previous_head_new_relation'], 'Father');
       expect(transferCalls.single['new_head_member_id'], 'son-1');
-      expect(find.byKey(const ValueKey('member_head_locked_card')), findsOneWidget);
+      expect(find.byKey(const ValueKey('member_head_locked_card')), findsNothing);
+      expect(find.widgetWithText(TextFormField, 'Head'), findsOneWidget);
 
       // C. Ambiguous >=2 'hea' and >=2 'Head' hide actions and block silent overwrite
       for (final (label, ambiguousMembers, compHeadCount, compHeaCount) in [
@@ -15377,7 +15401,7 @@ void main() {
   testWidgets(
     'Staff Committee and Admin designate first Head, resolve single "hea", and guard ambiguous records across draft, pending, and approved',
     (tester) async {
-      tester.view.physicalSize = const Size(900, 1800);
+      tester.view.physicalSize = const Size(900, 2400);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
@@ -16474,6 +16498,566 @@ void main() {
       );
       expect(find.textContaining('Postgrest'), findsNothing);
       expect(detailFetchCount, greaterThan(1));
+    },
+  );
+
+  testWidgets(
+    'MemberFormPage supports unlocked Head demotion to ordinary relation without deleting member and holds transient Hea while backspacing Head',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(900, 2400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        MemberFormPage.testFetchHouseCompletionHandler = null;
+        MemberFormPage.testVersionedSaveHandler = null;
+      });
+
+      MemberFormPage.testFetchHouseCompletionHandler = (_) async => {
+        'household_status': 'approved',
+        'completeness': {
+          'has_head_member': true,
+          'head_member_id': 'm-head-1',
+          'head_member_count': 1,
+          'legacy_hea_member_count': 0,
+        },
+      };
+
+      final savedCalls = <Map<String, dynamic>>[];
+      MemberFormPage.testVersionedSaveHandler =
+          (
+            payload, {
+            required bool isEdit,
+            String? recordId,
+            int? expectedRowVersion,
+          }) async {
+            savedCalls.add({
+              'isEdit': isEdit,
+              'recordId': recordId,
+              'expectedRowVersion': expectedRowVersion,
+              'payload': Map<String, dynamic>.from(payload),
+            });
+            return {
+              'id': recordId,
+              'row_version': (expectedRowVersion ?? 1) + 1,
+              'full_name': payload['full_name'] ?? 'Hameed',
+              'gender': 'Male',
+              'relation': payload['relation'],
+              'household_status': 'approved',
+            };
+          };
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: MemberFormPage(
+            houseId: '11111111-1111-4111-8111-111111111111',
+            initialHouseStatus: 'approved',
+            initialHouseHasHead: true,
+            existingMember: {
+              'id': 'm-head-1',
+              'row_version': 5,
+              'full_name': 'Hameed',
+              'gender': 'Male',
+              'relation': 'Head',
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final relField = find.widgetWithText(
+        TextFormField,
+        'Head, Wife, Son, Daughter, Brother, Nephew, Uncle...',
+      );
+      expect(find.byKey(const ValueKey('member_head_locked_card')), findsNothing);
+      expect(relField, findsOneWidget);
+
+      // Backspacing Head -> Hea must hold 'hea' safely without autosave
+      await tester.ensureVisible(relField);
+      await tester.enterText(relField, 'Hea');
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+      expect(savedCalls, isEmpty);
+      expect(find.text('Incomplete relationship not saved'), findsOneWidget);
+
+      // Entering 'Late' (or 'Father') saves relation demotion cleanly
+      await tester.enterText(relField, 'Late');
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(savedCalls, hasLength(1));
+      expect(savedCalls.single['expectedRowVersion'], 5);
+      expect(savedCalls.single['payload'], {'relation': 'Late'});
+
+      // Since this member was demoted, household is now headless -> typing 'Head' promotes back directly
+      await tester.enterText(relField, 'Head');
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(savedCalls, hasLength(2));
+      expect(savedCalls.last['expectedRowVersion'], 6);
+      expect(savedCalls.last['payload'], {'relation': 'Head'});
+    },
+  );
+
+  testWidgets(
+    'Staff member edit works for Admin and Committee roles with field diffing, Head demotion/promotion, 409 Reload latest conflict recovery, discard guard, and status gating',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(900, 2400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        StaffHouseholdManagementPage.testApiHandler = null;
+      });
+
+      const houseId = '22222222-2222-4222-8222-222222222222';
+      const headMemberId = '33333333-3333-4333-8333-333333333333';
+      const sonMemberId = '44444444-4444-4444-8444-444444444444';
+
+      var statusChanges = 0;
+      var updateCalls = <Map<String, dynamic>>[];
+
+      // Mutable backing store matching production RPC effects
+      var houseRow = <String, dynamic>{
+        'id': houseId,
+        'mahall_house_number': '510',
+        'status': 'approved',
+        'is_approved': true,
+        'mahall_ward_number': '1',
+        'locality': 'East',
+      };
+      var detailsRow = <String, dynamic>{
+        'id': '55555555-5555-4555-8555-555555555555',
+        'house_id': houseId,
+        'mahall_house_number': '510',
+        'head_name': 'Yusuf',
+        'expected_member_count': 2,
+        'row_version': 4,
+      };
+      var membersList = <Map<String, dynamic>>[
+        {
+          'id': headMemberId,
+          'house_id': houseId,
+          'full_name': 'Yusuf',
+          'gender': 'Male',
+          'age': 68,
+          'relation': 'Head',
+          'occupation': 'Retired',
+          'is_bedridden': false,
+          'has_other_health_condition': false,
+          'blood_group': 'O+',
+          'remarks': 'Initial note',
+          'row_version': 3,
+        },
+        {
+          'id': sonMemberId,
+          'house_id': houseId,
+          'full_name': 'Anas',
+          'gender': 'Male',
+          'age': 32,
+          'relation': 'Son',
+          'row_version': 1,
+        },
+      ];
+
+      StaffHouseholdManagementPage.testApiHandler = (action, values) async {
+        if (action == 'get_household') {
+          return {
+            'household': Map<String, dynamic>.from(houseRow),
+            'details': Map<String, dynamic>.from(detailsRow),
+            'members': membersList
+                .map((m) => Map<String, dynamic>.from(m))
+                .toList(),
+            'completeness': {
+              'is_complete': detailsRow['head_name'] != null,
+              'expected_member_count': detailsRow['expected_member_count'],
+            },
+          };
+        }
+        if (action == 'get_member') {
+          final mid = values['member_id']?.toString();
+          final found = membersList.firstWhere((m) => m['id'] == mid);
+          return {'member': Map<String, dynamic>.from(found)};
+        }
+        if (action == 'update_member') {
+          updateCalls.add(Map<String, dynamic>.from(values));
+          final mid = values['member_id']?.toString();
+          final expectedVer = values['expected_row_version'];
+          final updates = Map<String, dynamic>.from(
+            values['updates'] as Map,
+          );
+          final idx = membersList.indexWhere((m) => m['id'] == mid);
+          final target = Map<String, dynamic>.from(membersList[idx]);
+          if (target['row_version'] != expectedVer) {
+            throw Exception(
+              'This member record was modified elsewhere. Reload the latest data and try again.',
+            );
+          }
+          final prevRel = (target['relation'] ?? '').toString().toLowerCase();
+          final nextRel = (updates['relation'] ?? target['relation'] ?? '')
+              .toString();
+          target.addAll(updates);
+          target['row_version'] = (target['row_version'] as int) + 1;
+          membersList[idx] = target;
+
+          if (prevRel == 'head' && nextRel.toLowerCase() != 'head') {
+            detailsRow['head_name'] = null;
+            houseRow['status'] = 'pending';
+            houseRow['is_approved'] = false;
+          } else if (nextRel.toLowerCase() == 'head') {
+            detailsRow['head_name'] = target['full_name'];
+          }
+
+          return {
+            'success': true,
+            'member': Map<String, dynamic>.from(target),
+            'details': Map<String, dynamic>.from(detailsRow),
+            'household': Map<String, dynamic>.from(houseRow),
+            'household_status': houseRow['status'],
+            'previous_status': 'approved',
+            'transitioned_to_pending':
+                prevRel == 'head' && nextRel.toLowerCase() != 'head',
+            'completeness': {'is_complete': false},
+          };
+        }
+        return {};
+      };
+
+      // 1. Committee role (isAdmin: false) opens _HouseholdDetailPage -> Yusuf -> Edit Member -> demote Head -> Late
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StaffHouseholdManagementPage.buildStaffHouseholdDetailPage(
+            isAdmin: false,
+            household: houseRow,
+            onStatusChanged: () async => statusChanges++,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Yusuf').last);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('staff_edit_member_button')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const ValueKey('staff_edit_member_button')));
+      await tester.pumpAndSettle();
+
+      // Pre-populated fields including unlocked Relation to Head = 'Head'
+      expect(
+        find.widgetWithText(TextFormField, 'Head'),
+        findsOneWidget,
+      );
+
+      // Entering 'hea' triggers local validation without API call
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('staff_member_edit_relation')),
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('staff_member_edit_relation')),
+        'hea',
+      );
+      await tester.pump();
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('staff_member_edit_save_button')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('staff_member_edit_save_button')),
+      );
+      await tester.pumpAndSettle();
+      expect(updateCalls, isEmpty);
+      expect(
+        find.textContaining('Relationship cannot be incomplete "hea"'),
+        findsOneWidget,
+      );
+
+      // Update Relation -> 'Late', toggle Health & Blood Group -> tap Back to test Discard dialog -> Keep Editing -> Save Changes
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('staff_member_edit_relation')),
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('staff_member_edit_relation')),
+        'Late',
+      );
+      await tester.pump();
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('staff_member_edit_remarks')),
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('staff_member_edit_remarks')),
+        'Passed away in 2026',
+      );
+      await tester.pump();
+
+      await tester.tap(
+        find.byKey(const ValueKey('staff_member_edit_back_button')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Discard Changes?'), findsOneWidget);
+      await tester.tap(find.text('Keep Editing'));
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('staff_member_edit_save_button')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('staff_member_edit_save_button')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(updateCalls, hasLength(1));
+      expect(updateCalls.single['expected_row_version'], 3);
+      expect(updateCalls.single['updates'], {
+        'relation': 'Late',
+        'remarks': 'Passed away in 2026',
+      });
+      // Returned to _StaffMemberDetailPage showing preserved name & updated Late relation,
+      // head_name cleared to null, expected_member_count still 2, onStatusChanged called.
+      expect(find.text('Yusuf'), findsWidgets);
+      expect(find.text('Late'), findsOneWidget);
+      expect(find.text('Passed away in 2026'), findsOneWidget);
+      expect(detailsRow['head_name'], isNull);
+      expect(detailsRow['expected_member_count'], 2);
+      expect(statusChanges, 1);
+
+      // Wait for the previous save SnackBar to dismiss before navigating to the next member
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+
+      // 2. Navigate back to household detail, open Anas -> simulate 409 conflict -> Reload latest -> Save as Head (Admin role)
+      await tester.tap(find.byIcon(Icons.arrow_back_rounded));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Anas').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('staff_edit_member_button')));
+      await tester.pumpAndSettle();
+
+      // Simulate concurrent edit bumping Anas row_version from 1 -> 2 on backend
+      membersList[1]['row_version'] = 2;
+      membersList[1]['occupation'] = 'Supervisor';
+
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('staff_member_edit_relation')),
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('staff_member_edit_relation')),
+        'Head',
+      );
+      await tester.pump();
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('staff_member_edit_save_button')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('staff_member_edit_save_button')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(updateCalls, hasLength(2));
+      expect(
+        find.byKey(const ValueKey('staff_member_conflict_banner')),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('staff_member_reload_latest_button')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(TextFormField, 'Supervisor'), findsOneWidget);
+
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('staff_member_edit_relation')),
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('staff_member_edit_relation')),
+        'Head',
+      );
+      await tester.pump();
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('staff_member_edit_save_button')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('staff_member_edit_save_button')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(updateCalls.last['expected_row_version'], 2);
+      expect(updateCalls.last['updates'], {'relation': 'Head'});
+      expect(detailsRow['head_name'], 'Anas');
+      expect(detailsRow['expected_member_count'], 2);
+
+      // 3. Unclaimed household hides staff_edit_member_button
+      houseRow['status'] = 'unclaimed';
+      houseRow['is_approved'] = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('staff-unclaimed-house-detail'),
+          home: StaffHouseholdManagementPage.buildStaffHouseholdDetailPage(
+            isAdmin: true,
+            household: houseRow,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Anas').last);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('staff_edit_member_button')),
+        findsNothing,
+      );
+    },
+  );
+
+  testWidgets(
+    'StaffMemberEditPage validates age range, saves personal/additional fields via minimal diff, and surfaces StaffMemberSaveConflictException cleanly',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(900, 2400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final capturedPayloads = <Map<String, dynamic>>[];
+      var failWithConflict = true;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StaffMemberEditPage(
+            houseId: 'house-direct-1',
+            mahallHouseNumber: '777',
+            householdStatus: 'draft',
+            initialMember: const {
+              'id': 'member-direct-1',
+              'full_name': 'Nadia',
+              'gender': 'Female',
+              'age': 24,
+              'relation': 'Daughter',
+              'row_version': 5,
+            },
+            onSave: (payload) async {
+              capturedPayloads.add(Map<String, dynamic>.from(payload));
+              if (failWithConflict) {
+                throw const StaffMemberSaveConflictException(
+                  'Another member is already designated as Household Head.',
+                  appCode: 'DUPLICATE_HEAD',
+                );
+              }
+              return {
+                'success': true,
+                'member': {
+                  'id': 'member-direct-1',
+                  'row_version': 6,
+                },
+              };
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Out-of-range manual age fails client validation before calling onSave
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('staff_member_edit_age')),
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('staff_member_edit_age')),
+        '999',
+      );
+      await tester.pump();
+      await tester.tap(
+        find.byKey(const ValueKey('staff_member_edit_save_button')),
+      );
+      await tester.pumpAndSettle();
+      expect(capturedPayloads, isEmpty);
+      expect(
+        find.text('Age must be a whole number from 0 to 130'),
+        findsOneWidget,
+      );
+
+      // Fill valid personal, additional & age edits and trigger StaffMemberSaveConflictException first
+      await tester.enterText(
+        find.byKey(const ValueKey('staff_member_edit_age')),
+        '25',
+      );
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('staff_member_edit_education')),
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('staff_member_edit_education')),
+        'B.Tech',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('staff_member_edit_occupation')),
+        'Designer',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('staff_member_edit_madrasa_education')),
+        '7th Class',
+      );
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('staff_member_edit_marital_status')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('staff_member_edit_marital_status')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Married').last);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('staff_member_edit_blood_group')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('staff_member_edit_blood_group')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('AB+').last);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(
+        find.byKey(
+          const ValueKey('staff_member_edit_interested_in_blood_donation_yes'),
+        ),
+      );
+      await tester.tap(
+        find.byKey(
+          const ValueKey('staff_member_edit_interested_in_blood_donation_yes'),
+        ),
+      );
+      await tester.pump();
+
+      await tester.tap(
+        find.byKey(const ValueKey('staff_member_edit_save_button')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(capturedPayloads, hasLength(1));
+      expect(
+        find.byKey(const ValueKey('staff_member_conflict_banner')),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Another member is already designated as Household Head.'),
+        findsWidgets,
+      );
+
+      // Retry cleanly -> sends exact changed fields with row_version = 5
+      failWithConflict = false;
+      await tester.tap(
+        find.byKey(const ValueKey('staff_member_edit_save_button')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(capturedPayloads, hasLength(2));
+      expect(capturedPayloads.last['expected_row_version'], 5);
+      expect(capturedPayloads.last['updates'], {
+        'age': 25,
+        'marital_status': 'Married',
+        'education': 'B.Tech',
+        'occupation': 'Designer',
+        'madrasa_education': '7th Class',
+        'blood_group': 'AB+',
+        'interested_in_blood_donation': true,
+      });
     },
   );
 }

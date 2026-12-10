@@ -967,3 +967,44 @@ Deno.test("mapLegacyMemberInsertRpcError maps legacy 'hea' Head conflict (409) a
   const leakBody = await rawConstraintLeak.json();
   assert.equal(String(leakBody.error).includes("secret_chk"), false);
 });
+
+Deno.test("manage-committee-members index.ts wires update_member securely while keeping save_member read-only", () => {
+  const indexSource = Deno.readTextFileSync(
+    new URL("./index.ts", import.meta.url),
+  );
+  assert.equal(indexSource.includes('case "save_member":'), true);
+  assert.equal(indexSource.includes('case "update_member":'), true);
+  assert.equal(indexSource.includes('"staff_update_member_safely"'), true);
+  assert.equal(indexSource.includes("sanitizeStaffMemberUpdates"), true);
+  assert.equal(indexSource.includes("mapStaffMemberUpdateRpcError"), true);
+  assert.equal(indexSource.includes("ALLOWED_UPDATE_MEMBER_TOP_KEYS"), true);
+  assert.equal(
+    indexSource.includes('lower === "hea"') &&
+      indexSource.includes('lower === "head" ? "Head" : parsed.value'),
+    true,
+  );
+  assert.equal(indexSource.includes("save_member | update_member | export_backup"), true);
+});
+
+Deno.test("migration 20261211000000 preserves service_role-only staff member edit RPC and clears head_name on demotion", () => {
+  const migrationSql = Deno.readTextFileSync(
+    new URL(
+      "../../migrations/20261211000000_unlock_head_relation_and_staff_member_edit.sql",
+      import.meta.url,
+    ),
+  );
+  assert.equal(
+    migrationSql.includes("public.apply_member_update_internal"),
+    true,
+  );
+  assert.equal(
+    migrationSql.includes("from public, anon, authenticated, service_role;"),
+    true,
+  );
+  assert.equal(
+    migrationSql.includes("grant execute on function public.staff_update_member_safely(\n  uuid, uuid, uuid, bigint, jsonb\n) to service_role;"),
+    true,
+  );
+  assert.equal(migrationSql.includes("set head_name = null"), true);
+  assert.equal(migrationSql.includes("expected_member_count"), true);
+});

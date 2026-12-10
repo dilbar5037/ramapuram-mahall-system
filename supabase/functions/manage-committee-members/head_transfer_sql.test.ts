@@ -245,16 +245,25 @@ class InMemoryHeadTransferDatabase {
         throw new SimDbError("P0004", "Invalid status");
       }
       const isDraft = house.status === "draft";
-      const heads = [...this.members.values()].filter(
-        (m) => m.house_id === params.houseId && (m.relation ?? "").trim().toLowerCase() === "head",
+      const otherHeads = [...this.members.values()].filter(
+        (m) =>
+          m.house_id === params.houseId &&
+          m.id !== params.memberId &&
+          (m.relation ?? "").trim().toLowerCase() === "head",
       );
-      const heas = [...this.members.values()].filter(
-        (m) => m.house_id === params.houseId && (m.relation ?? "").trim().toLowerCase() === "hea",
+      const otherHeas = [...this.members.values()].filter(
+        (m) =>
+          m.house_id === params.houseId &&
+          m.id !== params.memberId &&
+          (m.relation ?? "").trim().toLowerCase() === "hea",
       );
       const cleanRel = params.payload.relation?.trim() ?? null;
       const isHeaRel = cleanRel !== null && cleanRel.toLowerCase() === "hea";
       const willBeHead = cleanRel !== null && cleanRel.toLowerCase() === "head";
       const normalizedRel = willBeHead ? "Head" : cleanRel;
+      const houseDetails = [...this.details.values()].find(
+        (d) => d.house_id === params.houseId,
+      ) ?? null;
 
       if (params.isUpdate) {
         const existing = this.members.get(params.memberId);
@@ -272,27 +281,30 @@ class InMemoryHeadTransferDatabase {
           );
         }
         const wasHead = existingNorm === "head";
-        if (wasHead && !willBeHead && params.payload.relation !== undefined) {
-          throw new SimDbError("P0004", "Cannot un-Head here");
-        }
-        if (!wasHead && willBeHead) {
-          if (!isDraft) {
-            throw new SimDbError("P0004", "Use Set as Household Head");
+        const effectiveRel =
+          params.payload.relation !== undefined ? normalizedRel : existing.relation;
+        const effectiveWillBeHead =
+          (effectiveRel ?? "").trim().toLowerCase() === "head";
+
+        if (!wasHead && effectiveWillBeHead) {
+          if (otherHeads.length > 0) {
+            throw new SimDbError("23505", "A Household Head record already exists for this household.");
           }
-          if ((existing.relation ?? "").trim().length > 0) {
-            throw new SimDbError("P0004", "Use Set as Household Head");
-          }
-          if (heads.length > 0 && heads[0].id !== params.memberId) {
-            throw new SimDbError("23505", "Head already exists");
-          }
-          if (heas.length > 0 && heas[0].id !== params.memberId) {
-            throw new SimDbError("P0004", 'Legacy incomplete Head ("hea") record exists');
+          if (otherHeas.length > 0) {
+            throw new SimDbError("P0004", 'Legacy incomplete Head ("hea") record exists for this household.');
           }
         }
         if (params.payload.relation !== undefined) existing.relation = normalizedRel;
         if (params.payload.full_name !== undefined) existing.full_name = params.payload.full_name;
         if (params.payload.gender !== undefined) existing.gender = params.payload.gender;
         existing.row_version += 1;
+
+        if (wasHead && !effectiveWillBeHead && houseDetails) {
+          houseDetails.head_name = null;
+        } else if (effectiveWillBeHead && houseDetails && existing.full_name) {
+          houseDetails.head_name = existing.full_name;
+        }
+
         this.enforceUniqueHeadIndex();
         return { ...existing };
       }
@@ -305,10 +317,10 @@ class InMemoryHeadTransferDatabase {
       }
 
       if (willBeHead) {
-        if (heads.length > 0) {
+        if (otherHeads.length > 0) {
           throw new SimDbError("23505", "A Household Head record already exists");
         }
-        if (heas.length > 0) {
+        if (otherHeas.length > 0) {
           throw new SimDbError("P0004", 'Legacy incomplete Head ("hea") record exists');
         }
       }
@@ -323,6 +335,105 @@ class InMemoryHeadTransferDatabase {
       this.members.set(created.id, created);
       this.enforceUniqueHeadIndex();
       return { ...created };
+    });
+  }
+
+  staffUpdateMemberSafely(
+    staffUserId: string | null,
+    params: {
+      houseId: string;
+      memberId: string;
+      expectedRowVersion: number;
+      updates: {
+        full_name?: string | null;
+        gender?: string | null;
+        relation?: string | null;
+      };
+    },
+  ) {
+    return this.runTransaction(() => {
+      if (!staffUserId) {
+        throw new SimDbError("42501", "Unauthorized");
+      }
+      const staff = this.committeeMembers.get(staffUserId);
+      if (
+        !staff ||
+        !staff.is_active ||
+        (staff.role !== "admin" && staff.role !== "committee")
+      ) {
+        throw new SimDbError(
+          "42501",
+          "Forbidden: active Admin or Committee account required",
+        );
+      }
+      const house = this.houses.get(params.houseId);
+      if (!house) {
+        throw new SimDbError("P0002", "Household not found");
+      }
+      if (!["draft", "pending", "approved"].includes(house.status)) {
+        throw new SimDbError("P0004", "Invalid status");
+      }
+      const existing = this.members.get(params.memberId);
+      if (!existing || existing.house_id !== params.houseId) {
+        throw new SimDbError("40001", "Not found");
+      }
+      if (existing.row_version !== params.expectedRowVersion) {
+        throw new SimDbError("40001", "Stale version");
+      }
+
+      const otherHeads = [...this.members.values()].filter(
+        (m) =>
+          m.house_id === params.houseId &&
+          m.id !== params.memberId &&
+          (m.relation ?? "").trim().toLowerCase() === "head",
+      );
+      const otherHeas = [...this.members.values()].filter(
+        (m) =>
+          m.house_id === params.houseId &&
+          m.id !== params.memberId &&
+          (m.relation ?? "").trim().toLowerCase() === "hea",
+      );
+      const existingNorm = (existing.relation ?? "").trim().toLowerCase();
+      const wasHead = existingNorm === "head";
+      const cleanRel =
+        params.updates.relation !== undefined
+          ? (params.updates.relation?.trim() ?? null)
+          : existing.relation;
+      const isHeaRel = cleanRel !== null && cleanRel.toLowerCase() === "hea";
+      if (params.updates.relation !== undefined && isHeaRel && existingNorm !== "hea") {
+        throw new SimDbError(
+          "22023",
+          'Relationship cannot be incomplete value "hea". Enter a full family relationship or Household Head.',
+        );
+      }
+      const willBeHead = cleanRel !== null && cleanRel.toLowerCase() === "head";
+      const normalizedRel = willBeHead ? "Head" : cleanRel;
+
+      if (!wasHead && willBeHead) {
+        if (otherHeads.length > 0) {
+          throw new SimDbError("23505", "A Household Head record already exists for this household.");
+        }
+        if (otherHeas.length > 0) {
+          throw new SimDbError("P0004", 'Legacy incomplete Head ("hea") record exists for this household.');
+        }
+      }
+
+      if (params.updates.relation !== undefined) existing.relation = normalizedRel;
+      if (params.updates.full_name !== undefined) existing.full_name = params.updates.full_name;
+      if (params.updates.gender !== undefined) existing.gender = params.updates.gender;
+      existing.row_version += 1;
+
+      const houseDetails = [...this.details.values()].find(
+        (d) => d.house_id === params.houseId,
+      ) ?? null;
+      if (wasHead && !willBeHead && houseDetails) {
+        houseDetails.head_name = null;
+      } else if (willBeHead && houseDetails && existing.full_name) {
+        houseDetails.head_name = existing.full_name;
+      }
+
+      this.enforceUniqueHeadIndex();
+      return { ...existing };
     });
   }
 
@@ -1291,18 +1402,27 @@ Deno.test("Headless first-Head designation, subsequent transfer, legacy hea norm
     db.members.set("m-child", { id: "m-child", house_id: "h1", full_name: "Bilal", gender: "Male", relation: "Son", row_version: 1 });
     db.householdUsers.set("u1", "h1");
 
-    // Ordinary UPDATE cannot promote m-child in approved
-    assert.throws(
-      () =>
-        db.autosaveMemberAsResident("u1", {
-          houseId: "h1",
-          memberId: "m-child",
-          isUpdate: true,
-          expectedRowVersion: 1,
-          payload: { relation: "Head" },
-        }),
-      (err: unknown) => err instanceof SimDbError && err.code === "P0004",
-    );
+    // Unlocked Relation to Head: when approved household is truly headless, UPDATE can promote m-child directly to Head
+    const promoted = db.autosaveMemberAsResident("u1", {
+      houseId: "h1",
+      memberId: "m-child",
+      isUpdate: true,
+      expectedRowVersion: 1,
+      payload: { relation: "Head" },
+    });
+    assert.equal(promoted.relation, "Head");
+    assert.equal(db.details.get("d1")!.head_name, "Bilal");
+    // Demote m-child back -> Son clears head_name and leaves household headless again for next assertion
+    const demoted = db.autosaveMemberAsResident("u1", {
+      houseId: "h1",
+      memberId: "m-child",
+      isUpdate: true,
+      expectedRowVersion: 2,
+      payload: { relation: "Son" },
+    });
+    assert.equal(demoted.relation, "Son");
+    assert.equal(db.details.get("d1")!.head_name, null);
+    assert.equal(db.details.get("d1")!.expected_member_count, 2);
 
     // Brand-new Head INSERT works cleanly in approved
     const inserted = db.autosaveMemberAsResident("u1", {
@@ -1447,4 +1567,74 @@ Deno.test("Simulator verifies coexistence rejection, demotion-to-hea rejection, 
   assert.equal(okTransfer.operation_type, "transfer");
   assert.equal(db.members.get("m1")!.relation, "Father");
   assert.equal(db.members.get("m3")!.relation, "Head");
+});
+
+Deno.test("SQL simulation: free-typing Head demotion/promotion and staffUpdateMemberSafely preserve uniqueness and counts", () => {
+  const db = new InMemoryHeadTransferDatabase();
+  db.houses.set("h1", { id: "h1", mahall_house_number: "901", status: "approved", is_approved: true });
+  db.details.set("d1", { id: "d1", house_id: "h1", head_name: "Rashid", expected_member_count: 3, row_version: 1 });
+  db.members.set("m1", { id: "m1", house_id: "h1", full_name: "Rashid", gender: "Male", relation: "Head", row_version: 1 });
+  db.members.set("m2", { id: "m2", house_id: "h1", full_name: "Salma", gender: "Female", relation: "Wife", row_version: 1 });
+  db.householdUsers.set("u1", "h1");
+  db.committeeMembers.set("admin-1", { user_id: "admin-1", role: "admin", is_active: true });
+  db.committeeMembers.set("comm-1", { user_id: "comm-1", role: "committee", is_active: true });
+
+  // Staff Admin demotes Head -> Late without deleting member record or changing expected_member_count
+  const demoted = db.staffUpdateMemberSafely("admin-1", {
+    houseId: "h1",
+    memberId: "m1",
+    expectedRowVersion: 1,
+    updates: { relation: "Late" },
+  });
+  assert.equal(demoted.relation, "Late");
+  assert.equal(demoted.full_name, "Rashid");
+  assert.equal(db.details.get("d1")!.head_name, null);
+  assert.equal(db.details.get("d1")!.expected_member_count, 3);
+
+  // Committee promotes m2 -> Head now that household is headless
+  const promoted = db.staffUpdateMemberSafely("comm-1", {
+    houseId: "h1",
+    memberId: "m2",
+    expectedRowVersion: 1,
+    updates: { relation: "head" },
+  });
+  assert.equal(promoted.relation, "Head");
+  assert.equal(db.details.get("d1")!.head_name, "Salma");
+  assert.equal(db.details.get("d1")!.expected_member_count, 3);
+
+  // Duplicate Head blocked with 23505
+  assert.throws(
+    () =>
+      db.staffUpdateMemberSafely("admin-1", {
+        houseId: "h1",
+        memberId: "m1",
+        expectedRowVersion: 2,
+        updates: { relation: "Head" },
+      }),
+    (err: unknown) => err instanceof SimDbError && err.code === "23505",
+  );
+
+  // Stale row_version rejected with 40001
+  assert.throws(
+    () =>
+      db.staffUpdateMemberSafely("admin-1", {
+        houseId: "h1",
+        memberId: "m1",
+        expectedRowVersion: 99,
+        updates: { relation: "Father" },
+      }),
+    (err: unknown) => err instanceof SimDbError && err.code === "40001",
+  );
+
+  // Resident cannot execute staff RPC (42501)
+  assert.throws(
+    () =>
+      db.staffUpdateMemberSafely("u1", {
+        houseId: "h1",
+        memberId: "m1",
+        expectedRowVersion: 2,
+        updates: { relation: "Father" },
+      }),
+    (err: unknown) => err instanceof SimDbError && err.code === "42501",
+  );
 });

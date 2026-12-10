@@ -9,6 +9,7 @@ import 'health_conditions_section.dart';
 import 'household_head_transfer_dialog.dart';
 import 'household_population_progress_card.dart';
 import 'staff_household_details_edit_page.dart';
+import 'staff_member_edit_page.dart';
 
 class _StaffApiException implements Exception {
   const _StaffApiException(
@@ -1327,12 +1328,156 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
     widget.onHouseholdRefreshed?.call(nextResponse);
   }
 
+  void _applyMemberEditResponse(Map<String, dynamic> response) {
+    final current = _householdResponse;
+    if (current == null) return;
+
+    final nextResponse = Map<String, dynamic>.from(current);
+    final rawMember = response['member'];
+    if (rawMember is Map) {
+      final updatedMember = Map<String, dynamic>.from(rawMember);
+      final updatedId = updatedMember['id']?.toString();
+      if (updatedId != null && updatedId.isNotEmpty) {
+        final existingMembers = (current['members'] as List? ?? const [])
+            .map(_map)
+            .toList();
+        final nextMembers = <Map<String, dynamic>>[];
+        var replaced = false;
+        for (final m in existingMembers) {
+          if (m['id']?.toString() == updatedId) {
+            nextMembers.add(updatedMember);
+            replaced = true;
+          } else {
+            nextMembers.add(m);
+          }
+        }
+        if (replaced) {
+          nextResponse['members'] = nextMembers;
+        }
+      }
+    }
+    if (response['details'] is Map) {
+      nextResponse['details'] = Map<String, dynamic>.from(
+        response['details'] as Map,
+      );
+    }
+    if (response['household'] is Map) {
+      nextResponse['household'] = Map<String, dynamic>.from(
+        response['household'] as Map,
+      );
+    }
+    if (response['completeness'] is Map) {
+      nextResponse['completeness'] = Map<String, dynamic>.from(
+        response['completeness'] as Map,
+      );
+    }
+    if (!mounted) return;
+    setState(() {
+      _householdResponse = nextResponse;
+    });
+    widget.onHouseholdRefreshed?.call(nextResponse);
+  }
+
+  Future<Map<String, dynamic>?> _editMemberDetails(
+    Map<String, dynamic> member, {
+    required Map<String, dynamic> house,
+  }) async {
+    final liveHouse = _householdResponse?['household'] is Map
+        ? _map(_householdResponse!['household'])
+        : house;
+    final houseNumber = liveHouse['mahall_house_number']?.toString() ?? '';
+    final houseStatus =
+        liveHouse['status']?.toString().trim().toLowerCase() ?? '';
+    if (!const {'draft', 'pending', 'approved'}.contains(houseStatus)) {
+      return null;
+    }
+
+    final result = await Navigator.of(context).push<Map<String, dynamic>?>(
+      MaterialPageRoute(
+        builder: (_) => StaffMemberEditPage(
+          houseId: _houseId,
+          mahallHouseNumber: houseNumber,
+          householdStatus: houseStatus,
+          initialMember: Map<String, dynamic>.from(member),
+          onSave: (payload) async {
+            try {
+              return await _StaffManagementApi.call(
+                'update_member',
+                values: payload,
+              );
+            } on _StaffApiException catch (error) {
+              if (error.isVersionConflict) {
+                throw StaffMemberSaveConflictException(
+                  error.message,
+                  appCode: error.appCode,
+                );
+              }
+              rethrow;
+            } on Exception catch (error) {
+              final text = error.toString().toLowerCase();
+              if (text.contains('modified elsewhere') ||
+                  text.contains('already designated') ||
+                  text.contains('legacy incomplete head') ||
+                  text.contains('ward or locality conflicts')) {
+                throw StaffMemberSaveConflictException(
+                  error.toString().replaceFirst('Exception: ', ''),
+                );
+              }
+              rethrow;
+            }
+          },
+          onReloadLatest: (houseId, memberId) async {
+            final res = await _StaffManagementApi.call(
+              'get_member',
+              values: {'member_id': memberId},
+            );
+            final raw = res['member'];
+            if (raw is Map) {
+              final refreshed = Map<String, dynamic>.from(raw);
+              _applyRefreshedMember(refreshed);
+              return refreshed;
+            }
+            return null;
+          },
+        ),
+      ),
+    );
+
+    if (!mounted || result == null) return null;
+
+    if (result['member'] is Map) {
+      _applyMemberEditResponse(result);
+      if (result['transitioned_to_pending'] == true) {
+        await widget.onStatusChanged();
+      }
+      if (mounted) {
+        try {
+          await _load(rethrowOnError: true);
+        } catch (_) {
+          // Local response snapshot already reflects the saved update.
+        }
+      }
+    } else if (result['id'] != null) {
+      _applyRefreshedMember(result);
+    }
+
+    return result;
+  }
+
   void _openMember(
     Map<String, dynamic> member, {
     required Map<String, dynamic> house,
     required Map<String, dynamic>? details,
     required bool canDesignateAsHead,
   }) {
+    final houseStatus =
+        house['status']?.toString().trim().toLowerCase() ?? '';
+    final canEditMember = const {
+      'draft',
+      'pending',
+      'approved',
+    }.contains(houseStatus);
+
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => _StaffMemberDetailPage(
@@ -1340,6 +1485,10 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
           resolvedAge: _resolveMemberAge(member),
           onMemberRefreshed: _applyRefreshedMember,
           designationHouseholdResponse: _householdResponse,
+          onEditMember: canEditMember
+              ? (latestMember) =>
+                    _editMemberDetails(latestMember, house: house)
+              : null,
           onDesignateAsHead: canDesignateAsHead
               ? (latestMember, onExecutionStarted, onReloaded, onEligibilityReloaded) =>
                     _designateApprovedExistingHead(
@@ -3560,6 +3709,8 @@ class _StaffMemberDetailPage extends StatefulWidget {
   final int? resolvedAge;
   final ValueChanged<Map<String, dynamic>>? onMemberRefreshed;
   final Map<String, dynamic>? designationHouseholdResponse;
+  final Future<Map<String, dynamic>?> Function(Map<String, dynamic> member)?
+  onEditMember;
   final Future<void> Function(
     Map<String, dynamic> member,
     VoidCallback onExecutionStarted,
@@ -3573,6 +3724,7 @@ class _StaffMemberDetailPage extends StatefulWidget {
     required this.resolvedAge,
     this.onMemberRefreshed,
     this.designationHouseholdResponse,
+    this.onEditMember,
     this.onDesignateAsHead,
   });
 
@@ -3589,6 +3741,7 @@ class _StaffMemberDetailPageState extends State<_StaffMemberDetailPage> {
   bool _refreshing = false;
   bool _awaitingConfirmation = false;
   bool _designating = false;
+  bool _editingMember = false;
   String? _refreshError;
 
   @override
@@ -3618,7 +3771,9 @@ class _StaffMemberDetailPageState extends State<_StaffMemberDetailPage> {
   }
 
   Future<void> _refresh() async {
-    if (_refreshing || _awaitingConfirmation || _designating) return;
+    if (_refreshing || _awaitingConfirmation || _designating || _editingMember) {
+      return;
+    }
     final memberId = _member['id']?.toString().trim() ?? '';
     if (memberId.isEmpty) {
       setState(() {
@@ -3657,6 +3812,85 @@ class _StaffMemberDetailPageState extends State<_StaffMemberDetailPage> {
     } finally {
       if (mounted) {
         setState(() => _refreshing = false);
+      }
+    }
+  }
+
+  Future<void> _handleEditMember() async {
+    final callback = widget.onEditMember;
+    if (callback == null ||
+        _refreshing ||
+        _awaitingConfirmation ||
+        _designating ||
+        _editingMember) {
+      return;
+    }
+    setState(() {
+      _editingMember = true;
+      _refreshError = null;
+    });
+    try {
+      final result = await callback(Map<String, dynamic>.from(_member));
+      if (!mounted || result == null) return;
+      final updatedMemberRaw = result['member'];
+      final updatedMember = updatedMemberRaw is Map
+          ? Map<String, dynamic>.from(updatedMemberRaw)
+          : (result['id'] != null ? Map<String, dynamic>.from(result) : null);
+      setState(() {
+        if (updatedMember != null) {
+          _member = updatedMember;
+          _hasRefreshed = true;
+        }
+        final currentDesignation = _designationHouseholdResponse;
+        if (currentDesignation != null) {
+          final nextDesignation = Map<String, dynamic>.from(
+            currentDesignation,
+          );
+          if (updatedMember != null) {
+            final nextMembers = <Map<String, dynamic>>[];
+            for (final m in (currentDesignation['members'] as List? ?? const [])) {
+              final mm = _map(m);
+              if (mm['id']?.toString() == updatedMember['id']?.toString()) {
+                nextMembers.add(updatedMember);
+              } else {
+                nextMembers.add(mm);
+              }
+            }
+            nextDesignation['members'] = nextMembers;
+          }
+          if (result['details'] is Map) {
+            nextDesignation['details'] = Map<String, dynamic>.from(
+              result['details'] as Map,
+            );
+          }
+          if (result['household'] is Map) {
+            nextDesignation['household'] = Map<String, dynamic>.from(
+              result['household'] as Map,
+            );
+          }
+          if (result['completeness'] is Map) {
+            nextDesignation['completeness'] = Map<String, dynamic>.from(
+              result['completeness'] as Map,
+            );
+          }
+          _designationHouseholdResponse = nextDesignation;
+        }
+      });
+      if (result['success'] == true) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              result['transitioned_to_pending'] == true
+                  ? 'Member updated and household moved to Pending review'
+                  : 'Member details updated successfully',
+            ),
+            backgroundColor: _green,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _editingMember = false);
       }
     }
   }
@@ -3741,6 +3975,7 @@ class _StaffMemberDetailPageState extends State<_StaffMemberDetailPage> {
         toolbarHeight: 68,
         title: Text(
           _display(_member['full_name'], fallback: 'Member Details'),
+          overflow: TextOverflow.ellipsis,
           style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
         ),
         backgroundColor: _green,
@@ -3758,9 +3993,34 @@ class _StaffMemberDetailPageState extends State<_StaffMemberDetailPage> {
           onPressed: () => Navigator.of(context).pop(),
         ),
         actions: [
+          if (widget.onEditMember != null)
+            TextButton.icon(
+              key: const ValueKey('staff_edit_member_button'),
+              onPressed: _refreshing ||
+                      _awaitingConfirmation ||
+                      _designating ||
+                      _editingMember
+                  ? null
+                  : _handleEditMember,
+              icon: const Icon(
+                Icons.edit_outlined,
+                color: Colors.white,
+                size: 18,
+              ),
+              label: const Text(
+                'Edit',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
           IconButton(
             tooltip: 'Refresh member',
-            onPressed: _refreshing || _awaitingConfirmation || _designating
+            onPressed: _refreshing ||
+                    _awaitingConfirmation ||
+                    _designating ||
+                    _editingMember
                 ? null
                 : _refresh,
             icon: _refreshing

@@ -7,10 +7,15 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import {
+  ADDITIONAL_BOOLEAN_FIELDS,
   type AdminClientForHeadTransfer,
+  ALLOWED_BLOOD_GROUPS,
+  ALLOWED_GENDERS,
+  ALLOWED_MARITAL_STATUSES,
   DESIGNATION_ERROR_CODES,
   designationError,
   handleTransferHouseholdHeadAction,
+  HEALTH_BOOLEAN_FIELDS,
   mapDesignationRpcError,
   mapLegacyMemberInsertRpcError,
   parseOptionalTrimmedText,
@@ -100,6 +105,417 @@ function mapHouseholdMutationRpcError(
     );
   }
   return jsonErr(fallbackMessage, 500);
+}
+
+const ALLOWED_UPDATE_MEMBER_TOP_KEYS = new Set([
+  "action",
+  "house_id",
+  "member_id",
+  "expected_row_version",
+  "updates",
+]);
+
+const ALLOWED_UPDATE_MEMBER_FIELDS = new Set([
+  "full_name",
+  "gender",
+  "date_of_birth",
+  "age",
+  "relation",
+  "marital_status",
+  "education",
+  "occupation",
+  "madrasa_education",
+  ...HEALTH_BOOLEAN_FIELDS,
+  "other_health_condition_details",
+  ...ADDITIONAL_BOOLEAN_FIELDS,
+  "blood_group",
+  "remarks",
+]);
+
+const UPDATE_MEMBER_TEXT_MAX_LENGTHS: Record<string, number> = {
+  full_name: 150,
+  relation: 100,
+  education: 300,
+  occupation: 300,
+  madrasa_education: 300,
+  other_health_condition_details: 500,
+  remarks: 1000,
+};
+
+function getTodayIsoInIndiaForMember(): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+}
+
+function normalizeOptionalMemberText(
+  value: unknown,
+  field: string,
+  maxLength: number,
+): { ok: true; value: string | null } | { ok: false; error: string } {
+  if (value === null) {
+    return { ok: true, value: null };
+  }
+  if (typeof value !== "string") {
+    return { ok: false, error: `'${field}' must be a string or null` };
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return { ok: true, value: null };
+  }
+  if (trimmed.length > maxLength) {
+    return {
+      ok: false,
+      error: `'${field}' must not exceed ${maxLength} characters`,
+    };
+  }
+  return { ok: true, value: trimmed };
+}
+
+function sanitizeStaffMemberUpdates(
+  rawUpdates: unknown,
+): { ok: true; updates: Record<string, unknown> } | { ok: false; error: string } {
+  if (
+    rawUpdates === null ||
+    typeof rawUpdates !== "object" ||
+    Array.isArray(rawUpdates)
+  ) {
+    return { ok: false, error: "'updates' must be a JSON object" };
+  }
+
+  const record = rawUpdates as Record<string, unknown>;
+  const keys = Object.keys(record);
+  if (keys.length === 0) {
+    return { ok: false, error: "'updates' must include at least one field" };
+  }
+
+  const sanitized: Record<string, unknown> = {};
+  const allowedBooleanSet = new Set<string>([
+    ...HEALTH_BOOLEAN_FIELDS,
+    ...ADDITIONAL_BOOLEAN_FIELDS,
+  ]);
+
+  for (const key of keys) {
+    if (!ALLOWED_UPDATE_MEMBER_FIELDS.has(key)) {
+      return {
+        ok: false,
+        error: `Field '${key}' is protected or cannot be edited`,
+      };
+    }
+
+    const val = record[key];
+
+    if (key === "gender") {
+      const parsed = normalizeOptionalMemberText(val, "gender", 20);
+      if (!parsed.ok) return parsed;
+      if (
+        parsed.value !== null &&
+        !(ALLOWED_GENDERS as readonly string[]).includes(parsed.value)
+      ) {
+        return {
+          ok: false,
+          error: "'gender' must be Male, Female, Other, or null",
+        };
+      }
+      sanitized.gender = parsed.value;
+      continue;
+    }
+
+    if (key === "marital_status") {
+      const parsed = normalizeOptionalMemberText(val, "marital_status", 30);
+      if (!parsed.ok) return parsed;
+      if (
+        parsed.value !== null &&
+        !(ALLOWED_MARITAL_STATUSES as readonly string[]).includes(parsed.value)
+      ) {
+        return {
+          ok: false,
+          error: "'marital_status' is invalid",
+        };
+      }
+      sanitized.marital_status = parsed.value;
+      continue;
+    }
+
+    if (key === "blood_group") {
+      const parsed = normalizeOptionalMemberText(val, "blood_group", 10);
+      if (!parsed.ok) return parsed;
+      if (
+        parsed.value !== null &&
+        !(ALLOWED_BLOOD_GROUPS as readonly string[]).includes(parsed.value)
+      ) {
+        return {
+          ok: false,
+          error: "'blood_group' is invalid",
+        };
+      }
+      sanitized.blood_group = parsed.value;
+      continue;
+    }
+
+    if (key === "relation") {
+      const parsed = normalizeOptionalMemberText(
+        val,
+        "relation",
+        UPDATE_MEMBER_TEXT_MAX_LENGTHS.relation,
+      );
+      if (!parsed.ok) return parsed;
+      if (parsed.value !== null) {
+        const lower = parsed.value.toLowerCase();
+        if (lower === "hea") {
+          return {
+            ok: false,
+            error:
+              'Relationship cannot be incomplete value "hea". Enter a full family relationship or Household Head.',
+          };
+        }
+        sanitized.relation = lower === "head" ? "Head" : parsed.value;
+      } else {
+        sanitized.relation = null;
+      }
+      continue;
+    }
+
+    if (key === "date_of_birth") {
+      const parsed = normalizeOptionalMemberText(val, "date_of_birth", 20);
+      if (!parsed.ok) return parsed;
+      if (parsed.value === null) {
+        sanitized.date_of_birth = null;
+        continue;
+      }
+      const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(parsed.value);
+      if (!match) {
+        return { ok: false, error: "'date_of_birth' must be YYYY-MM-DD" };
+      }
+      const year = Number(match[1]);
+      const month = Number(match[2]);
+      const day = Number(match[3]);
+      const checkDate = new Date(Date.UTC(year, month - 1, day));
+      if (
+        checkDate.getUTCFullYear() !== year ||
+        checkDate.getUTCMonth() !== month - 1 ||
+        checkDate.getUTCDate() !== day
+      ) {
+        return { ok: false, error: "'date_of_birth' is not a valid date" };
+      }
+      const todayIso = getTodayIsoInIndiaForMember();
+      if (parsed.value > todayIso) {
+        return { ok: false, error: "Date of birth cannot be in the future" };
+      }
+      const [todayY, todayM, todayD] = todayIso.split("-").map(Number);
+      let calcAge = todayY - year;
+      if (todayM < month || (todayM === month && todayD < day)) {
+        calcAge -= 1;
+      }
+      if (calcAge < 0 || calcAge > 130) {
+        return {
+          ok: false,
+          error: "Age derived from date of birth must be from 0 to 130",
+        };
+      }
+      sanitized.date_of_birth = parsed.value;
+      continue;
+    }
+
+    if (key === "age") {
+      if (val === null) {
+        sanitized.age = null;
+        continue;
+      }
+      if (
+        typeof val === "number" &&
+        Number.isSafeInteger(val) &&
+        val >= 0 &&
+        val <= 130
+      ) {
+        sanitized.age = val;
+        continue;
+      }
+      return {
+        ok: false,
+        error: "'age' must be a whole number from 0 to 130 or null",
+      };
+    }
+
+    if (allowedBooleanSet.has(key)) {
+      if (val !== null && typeof val !== "boolean") {
+        return { ok: false, error: `'${key}' must be a boolean or null` };
+      }
+      sanitized[key] = val;
+      continue;
+    }
+
+    const maxLen = UPDATE_MEMBER_TEXT_MAX_LENGTHS[key] ?? 300;
+    const parsed = normalizeOptionalMemberText(val, key, maxLen);
+    if (!parsed.ok) return parsed;
+    sanitized[key] = parsed.value;
+  }
+
+  if (Object.prototype.hasOwnProperty.call(sanitized, "has_other_health_condition")) {
+    if (sanitized.has_other_health_condition === true) {
+      if (
+        Object.prototype.hasOwnProperty.call(
+          sanitized,
+          "other_health_condition_details",
+        ) &&
+        sanitized.other_health_condition_details === null
+      ) {
+        return {
+          ok: false,
+          error: "Please describe the other health condition when marked Yes",
+        };
+      }
+    } else {
+      sanitized.other_health_condition_details = null;
+    }
+  }
+
+  return { ok: true, updates: sanitized };
+}
+
+function mapStaffMemberUpdateRpcError(
+  rpcErr: { code?: string | null; message?: string | null },
+): Response {
+  const code =
+    typeof rpcErr.code === "string" ? rpcErr.code.trim().toUpperCase() : "";
+  const msgLower =
+    typeof rpcErr.message === "string" ? rpcErr.message.toLowerCase() : "";
+  console.error("update_member rpc:", code || "unknown", rpcErr.message ?? "");
+
+  if (code === "42501") {
+    return jsonErr(
+      "Forbidden: active Admin or Committee account required",
+      403,
+    );
+  }
+  if (code === "P0002") {
+    return jsonErr("Household or member record not found", 404);
+  }
+  if (code === "40001") {
+    return jsonErr(
+      "This member record was modified elsewhere. Reload the latest data and try again.",
+      409,
+      {},
+      { conflict: true, retryable: true },
+    );
+  }
+  if (code === "23505") {
+    return jsonErr(
+      "Another member is already designated as Household Head. Change or transfer the current Head first.",
+      409,
+      {},
+      { conflict: true, code: "DUPLICATE_HEAD" },
+    );
+  }
+  if (code === "40P01") {
+    return jsonErr(
+      "The operation encountered temporary database contention and was not completed. Please try again.",
+      409,
+      {},
+      { retryable: true },
+    );
+  }
+  if (code === "P0004") {
+    if (
+      msgLower.includes("legacy incomplete head") ||
+      msgLower.includes('("hea")')
+    ) {
+      return jsonErr(
+        'A legacy incomplete Head ("hea") record must be designated or resolved before setting another Household Head.',
+        409,
+        {},
+        { conflict: true, code: "LEGACY_HEAD_RESOLUTION_REQUIRED" },
+      );
+    }
+    if (
+      msgLower.includes("stored household ward conflicts") ||
+      msgLower.includes("stored household locality conflicts")
+    ) {
+      return jsonErr(
+        "Stored household ward or locality conflicts with the official house assignment. Reconcile House Details before setting Household Head.",
+        409,
+        {},
+        { conflict: true, code: "WARD_LOCALITY_CONFLICT" },
+      );
+    }
+    if (msgLower.includes("current household status")) {
+      return jsonErr(
+        "Household members cannot be edited in the current household status.",
+        409,
+        {},
+        { conflict: true },
+      );
+    }
+    return jsonErr(
+      "Member update failed a household integrity precondition. Reload and try again.",
+      409,
+      {},
+      { conflict: true },
+    );
+  }
+  if (code === "22023") {
+    if (msgLower.includes('"hea"')) {
+      return jsonErr(
+        'Relationship cannot be incomplete value "hea". Enter a full family relationship or Household Head.',
+        400,
+      );
+    }
+    if (msgLower.includes("other health condition")) {
+      return jsonErr(
+        "Please describe the other health condition when marked Yes.",
+        400,
+      );
+    }
+    if (msgLower.includes("full name is required for pending or approved")) {
+      return jsonErr(
+        "Member full name is required for pending or approved households.",
+        400,
+      );
+    }
+    if (msgLower.includes("household head full name is required")) {
+      return jsonErr(
+        "Household Head full name is required while House Details has a Head name.",
+        400,
+      );
+    }
+    if (msgLower.includes("gender (male, female, or other) is required")) {
+      return jsonErr(
+        "Member gender (Male, Female, or Other) is required for pending or approved households.",
+        400,
+      );
+    }
+    if (msgLower.includes("cannot be in the future")) {
+      return jsonErr("Date of birth cannot be in the future.", 400);
+    }
+    if (msgLower.includes("date_of_birth must be yyyy-mm-dd")) {
+      return jsonErr("Date of birth must be YYYY-MM-DD.", 400);
+    }
+    if (msgLower.includes("0 to 130")) {
+      return jsonErr("Age must be a whole number from 0 to 130.", 400);
+    }
+    if (msgLower.includes("150 characters")) {
+      return jsonErr("Full name must not exceed 150 characters.", 400);
+    }
+    if (msgLower.includes("100 characters")) {
+      return jsonErr("Relation must not exceed 100 characters.", 400);
+    }
+    return jsonErr("Invalid member update values provided.", 400);
+  }
+  if (code === "23514") {
+    return jsonErr(
+      "Member update did not satisfy household completeness rules. Reload and verify required fields.",
+      409,
+      {},
+      { conflict: true },
+    );
+  }
+  if (code === "23503") {
+    return jsonErr("Referenced household record is no longer valid.", 409);
+  }
+  return jsonErr("Failed to update household member", 500);
 }
 
 // --- Phone normalisation ----------------------------------------------------
@@ -3478,6 +3894,81 @@ Deno.serve(async (req: Request): Promise<Response> => {
       return jsonErr("Forbidden", 403);
     }
 
+    case "update_member": {
+      if (
+        !caller.is_active ||
+        !callerUser?.id ||
+        (!isAdmin && caller.role !== "committee")
+      ) {
+        return jsonErr(
+          "Forbidden: active Admin or Committee account required",
+          403,
+        );
+      }
+
+      for (const key of Object.keys(body)) {
+        if (!ALLOWED_UPDATE_MEMBER_TOP_KEYS.has(key)) {
+          return jsonErr(`Unsupported request field '${key}'`, 400);
+        }
+      }
+
+      const houseId =
+        typeof body.house_id === "string" ? body.house_id.trim() : "";
+      if (!UUID_RE.test(houseId)) {
+        return jsonErr("Valid 'house_id' UUID is required", 400);
+      }
+
+      const memberId =
+        typeof body.member_id === "string" ? body.member_id.trim() : "";
+      if (!UUID_RE.test(memberId)) {
+        return jsonErr("Valid 'member_id' UUID is required", 400);
+      }
+
+      const parsedRowVersion = parseRequiredRowVersion(
+        body.expected_row_version,
+        "expected_row_version",
+      );
+      if (!parsedRowVersion.ok) {
+        return jsonErr(parsedRowVersion.error, 400);
+      }
+
+      const sanitized = sanitizeStaffMemberUpdates(body.updates);
+      if (!sanitized.ok) {
+        return jsonErr(sanitized.error, 400);
+      }
+
+      const { data: updateResult, error: updateErr } = await adminClient.rpc(
+        "staff_update_member_safely",
+        {
+          p_staff_user_id: callerUser.id,
+          p_house_id: houseId,
+          p_member_id: memberId,
+          p_expected_row_version: parsedRowVersion.value,
+          p_updates: sanitized.updates,
+        },
+      );
+
+      if (updateErr) {
+        return mapStaffMemberUpdateRpcError(updateErr);
+      }
+
+      if (!updateResult || typeof updateResult !== "object") {
+        return jsonErr("Failed to update household member", 500);
+      }
+
+      const payload = updateResult as Record<string, unknown>;
+      return jsonOk({
+        success: true,
+        member: payload.member ?? null,
+        details: payload.details ?? null,
+        household: payload.household ?? null,
+        household_status: payload.household_status ?? null,
+        previous_status: payload.previous_status ?? null,
+        transitioned_to_pending: payload.transitioned_to_pending === true,
+        completeness: payload.completeness ?? null,
+      });
+    }
+
     case "export_backup": {
       if (
         !callerUser?.id ||
@@ -4698,7 +5189,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     // Unknown action
     default:
       return jsonErr(
-        `Unknown action '${action}'. Valid: profile | dashboard_summary | remove_household | archive_house | approve_household | submit_household | designate_approved_existing_head | transfer_household_head | add_legacy_approved_head | add_legacy_approved_family_member | reconcile_expected_member_count | list_households | get_household | get_member | save_house_details | save_member | export_backup | list | create | update | remove | retry_auth_cleanup | reset_password | change_own_password`,
+        `Unknown action '${action}'. Valid: profile | dashboard_summary | remove_household | archive_house | approve_household | submit_household | designate_approved_existing_head | transfer_household_head | add_legacy_approved_head | add_legacy_approved_family_member | reconcile_expected_member_count | list_households | get_household | get_member | save_house_details | save_member | update_member | export_backup | list | create | update | remove | retry_auth_cleanup | reset_password | change_own_password`,
         400,
       );
   }
