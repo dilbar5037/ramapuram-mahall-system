@@ -1,0 +1,969 @@
+// manage-committee-members/head_transfer.test.ts
+// Focused unit & security tests for staff authorization and transfer_household_head.
+
+import assert from "node:assert/strict";
+import {
+  DESIGNATION_ERROR_CODES,
+  HEAD_TRANSFER_ERROR_CODES,
+  type AdminClientForHeadTransfer,
+  type RpcErrorLike,
+  type StaffCallerRow,
+  handleTransferHouseholdHeadAction,
+  mapDesignationRpcError,
+  mapLegacyMemberInsertRpcError,
+  resolveAuthorizedStaffCaller,
+  validateAndSanitizeLegacyMemberPayload,
+} from "./head_transfer.ts";
+
+const VALID_HOUSE_ID = "11111111-1111-4111-8111-111111111111";
+const VALID_OLD_HEAD_ID = "22222222-2222-4222-8222-222222222222";
+const VALID_NEW_HEAD_ID = "33333333-3333-4333-8333-333333333333";
+const ADMIN_USER_ID = "44444444-4444-4444-8444-444444444444";
+const COMMITTEE_USER_ID = "55555555-5555-4555-8555-555555555555";
+
+function jsonOk(
+  body: unknown,
+  status = 200,
+  additionalHeaders: Record<string, string> = {},
+): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "Content-Type": "application/json",
+      ...additionalHeaders,
+    },
+  });
+}
+
+function jsonErr(
+  message: string,
+  status = 400,
+  additionalHeaders: Record<string, string> = {},
+  extraFields: Record<string, unknown> = {},
+): Response {
+  return new Response(JSON.stringify({ ...extraFields, error: message }), {
+    status,
+    headers: {
+      "Content-Type": "application/json",
+      ...additionalHeaders,
+    },
+  });
+}
+
+interface MockHarnessOptions {
+  jwtUser?: { id: string; email?: string } | null;
+  authErr?: { message?: string } | null;
+  throwAuth?: boolean;
+  callerRow?: StaffCallerRow | Record<string, unknown> | null;
+  callerErr?: { message?: string } | null;
+  throwCallerQuery?: boolean;
+  rpcHandler?: (
+    fn: string,
+    params?: Record<string, unknown>,
+  ) => Promise<{ data: unknown; error: RpcErrorLike | null }>;
+}
+
+function createMockAdminClient(
+  opts: MockHarnessOptions,
+): AdminClientForHeadTransfer {
+  return {
+    auth: {
+      async getUser(_jwt: string) {
+        if (opts.throwAuth) {
+          throw new Error("internal auth connection reset: host=10.0.0.5");
+        }
+        return {
+          data: { user: opts.jwtUser ?? null },
+          error: opts.authErr ?? null,
+        };
+      },
+    },
+    from(_table: string) {
+      return {
+        select(_columns?: string) {
+          return {
+            eq(_column: string, _value: unknown) {
+              return {
+                async maybeSingle<T>() {
+                  if (opts.throwCallerQuery) {
+                    throw new Error("pg_catalog.committee_members timeout");
+                  }
+                  return {
+                    data: (opts.callerRow ?? null) as T | null,
+                    error: opts.callerErr ?? null,
+                  };
+                },
+              };
+            },
+          };
+        },
+      };
+    },
+    async rpc(fn: string, params?: Record<string, unknown>) {
+      if (opts.rpcHandler) {
+        return await opts.rpcHandler(fn, params);
+      }
+      return { data: null, error: null };
+    },
+  };
+}
+
+function validBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    action: "transfer_household_head",
+    house_id: VALID_HOUSE_ID,
+    previous_head_member_id: VALID_OLD_HEAD_ID,
+    new_head_member_id: VALID_NEW_HEAD_ID,
+    previous_head_new_relation: "Father",
+    expected_previous_head_row_version: 2,
+    expected_new_head_row_version: 3,
+    expected_details_row_version: 5,
+    transfer_reason: "Head passed away",
+    ...overrides,
+  };
+}
+
+Deno.test("resolveAuthorizedStaffCaller rejects missing or invalid JWTs with 401", async () => {
+  const client = createMockAdminClient({
+    jwtUser: { id: ADMIN_USER_ID },
+    callerRow: {
+      id: "cm-1",
+      name: "Admin",
+      phone_number: "9876543210",
+      role: "admin",
+      is_active: true,
+      user_id: ADMIN_USER_ID,
+    },
+  });
+
+  // Missing Authorization header
+  const noHeader = await resolveAuthorizedStaffCaller(
+    client,
+    new Request("https://example.test", { method: "POST" }),
+    jsonErr,
+  );
+  assert.equal(noHeader.ok, false);
+  if (!noHeader.ok) {
+    assert.equal(noHeader.response.status, 401);
+  }
+
+  // Non-Bearer scheme
+  const badScheme = await resolveAuthorizedStaffCaller(
+    client,
+    new Request("https://example.test", {
+      method: "POST",
+      headers: { Authorization: "Basic abc" },
+    }),
+    jsonErr,
+  );
+  assert.equal(badScheme.ok, false);
+  if (!badScheme.ok) {
+    assert.equal(badScheme.response.status, 401);
+  }
+
+  // auth.getUser returns error
+  const invalidJwt = await resolveAuthorizedStaffCaller(
+    createMockAdminClient({ jwtUser: null, authErr: { message: "bad jwt" } }),
+    new Request("https://example.test", {
+      method: "POST",
+      headers: { Authorization: "Bearer expired.jwt" },
+    }),
+    jsonErr,
+  );
+  assert.equal(invalidJwt.ok, false);
+  if (!invalidJwt.ok) {
+    assert.equal(invalidJwt.response.status, 401);
+  }
+
+  // auth.getUser throws transport exception without leaking internals
+  const thrownAuth = await resolveAuthorizedStaffCaller(
+    createMockAdminClient({ throwAuth: true }),
+    new Request("https://example.test", {
+      method: "POST",
+      headers: { Authorization: "Bearer some.jwt" },
+    }),
+    jsonErr,
+  );
+  assert.equal(thrownAuth.ok, false);
+  if (!thrownAuth.ok) {
+    assert.equal(thrownAuth.response.status, 401);
+    const body = await thrownAuth.response.json();
+    assert.equal(body.error, "Unauthorized");
+  }
+});
+
+Deno.test("resolveAuthorizedStaffCaller rejects non-staff, deactivated staff, and unauthorized roles with 403", async () => {
+  const req = () =>
+    new Request("https://example.test", {
+      method: "POST",
+      headers: { Authorization: "Bearer valid.jwt" },
+    });
+
+  // Not found in committee_members (e.g. household account token)
+  const nonStaff = await resolveAuthorizedStaffCaller(
+    createMockAdminClient({ jwtUser: { id: ADMIN_USER_ID }, callerRow: null }),
+    req(),
+    jsonErr,
+  );
+  assert.equal(nonStaff.ok, false);
+  if (!nonStaff.ok) {
+    assert.equal(nonStaff.response.status, 403);
+  }
+
+  // Inactive committee member
+  const inactive = await resolveAuthorizedStaffCaller(
+    createMockAdminClient({
+      jwtUser: { id: ADMIN_USER_ID },
+      callerRow: {
+        id: "cm-inactive",
+        name: "Inactive",
+        phone_number: "9876543211",
+        role: "committee",
+        is_active: false,
+        user_id: ADMIN_USER_ID,
+      },
+    }),
+    req(),
+    jsonErr,
+  );
+  assert.equal(inactive.ok, false);
+  if (!inactive.ok) {
+    assert.equal(inactive.response.status, 403);
+  }
+
+  // Invalid/non-staff role
+  const badRole = await resolveAuthorizedStaffCaller(
+    createMockAdminClient({
+      jwtUser: { id: ADMIN_USER_ID },
+      callerRow: {
+        id: "cm-badrole",
+        name: "Guest",
+        phone_number: "9876543212",
+        role: "household",
+        is_active: true,
+        user_id: ADMIN_USER_ID,
+      },
+    }),
+    req(),
+    jsonErr,
+  );
+  assert.equal(badRole.ok, false);
+  if (!badRole.ok) {
+    assert.equal(badRole.response.status, 403);
+  }
+});
+
+Deno.test("transfer_household_head allows verified Admin and Committee calls and passes JWT identity to RPC", async () => {
+  for (const actor of [
+    { id: ADMIN_USER_ID, role: "admin" as const },
+    { id: COMMITTEE_USER_ID, role: "committee" as const },
+  ]) {
+    let capturedFn = "";
+    let capturedParams: Record<string, unknown> | undefined;
+
+    const callerRow: StaffCallerRow = {
+      id: `cm-${actor.role}`,
+      name: `Staff ${actor.role}`,
+      phone_number: "9876543210",
+      role: actor.role,
+      is_active: true,
+      user_id: actor.id,
+    };
+
+    const client = createMockAdminClient({
+      jwtUser: { id: actor.id },
+      callerRow,
+      rpcHandler: async (fn, params) => {
+        capturedFn = fn;
+        capturedParams = params;
+        return {
+          data: {
+            success: true,
+            audit_id: "66666666-6666-4666-8666-666666666666",
+            previous_head: {
+              id: VALID_OLD_HEAD_ID,
+              relation: "Father",
+              row_version: 3,
+            },
+            new_head: {
+              id: VALID_NEW_HEAD_ID,
+              relation: "Head",
+              row_version: 4,
+            },
+            details: {
+              id: "77777777-7777-4777-8777-777777777777",
+              head_name: "Imran",
+              expected_member_count: null,
+              row_version: 6,
+            },
+            household: {
+              id: VALID_HOUSE_ID,
+              status: "approved",
+              is_approved: true,
+            },
+            household_status: "approved",
+            previous_status: "approved",
+            is_approved: true,
+            transitioned_to_pending: false,
+            completeness: {
+              has_head_member: true,
+              head_member_count: 1,
+              head_member_id: VALID_NEW_HEAD_ID,
+              head_name_matches: true,
+            },
+          },
+          error: null,
+        };
+      },
+    });
+
+    const auth = await resolveAuthorizedStaffCaller(
+      client,
+      new Request("https://example.test", {
+        method: "POST",
+        headers: { Authorization: "Bearer staff.jwt" },
+      }),
+      jsonErr,
+    );
+    assert.equal(auth.ok, true);
+    if (!auth.ok) continue;
+
+    const res = await handleTransferHouseholdHeadAction(
+      client,
+      auth.caller,
+      auth.callerUser,
+      validBody({
+        house_id: ` ${VALID_HOUSE_ID} `,
+        previous_head_new_relation: " Father ",
+        transfer_reason: " Head passed away ",
+      }),
+      { jsonOk, jsonErr },
+    );
+
+    assert.equal(res.status, 200);
+    assert.equal(capturedFn, "staff_transfer_household_head");
+    assert.deepEqual(capturedParams, {
+      p_staff_user_id: actor.id,
+      p_house_id: VALID_HOUSE_ID,
+      p_previous_head_member_id: VALID_OLD_HEAD_ID,
+      p_new_head_member_id: VALID_NEW_HEAD_ID,
+      p_previous_head_new_relation: "Father",
+      p_expected_previous_head_row_version: 2,
+      p_expected_new_head_row_version: 3,
+      p_expected_details_row_version: 5,
+      p_transfer_reason: "Head passed away",
+    });
+
+    const data = await res.json();
+    assert.equal(data.success, true);
+    assert.equal(data.new_head.id, VALID_NEW_HEAD_ID);
+    assert.equal(data.new_head.relation, "Head");
+    assert.equal(data.previous_head.relation, "Father");
+    assert.equal(data.details.expected_member_count, null);
+    assert.equal(data.household.status, "approved");
+  }
+});
+
+Deno.test("transfer_household_head validates IDs, relationships, row versions, and blocks forged actor fields", async () => {
+  let rpcCalls = 0;
+  const adminCaller: StaffCallerRow = {
+    id: "cm-admin",
+    name: "Admin",
+    phone_number: "9876543210",
+    role: "admin",
+    is_active: true,
+    user_id: ADMIN_USER_ID,
+  };
+  const client = createMockAdminClient({
+    rpcHandler: async () => {
+      rpcCalls += 1;
+      return { data: null, error: null };
+    },
+  });
+
+  const invalidCases: Array<Record<string, unknown>> = [
+    validBody({ staff_user_id: COMMITTEE_USER_ID }),
+    validBody({ p_staff_user_id: COMMITTEE_USER_ID }),
+    validBody({ actor_role: "admin" }),
+    validBody({ house_id: "not-a-uuid" }),
+    validBody({ previous_head_member_id: "bad-id" }),
+    validBody({ new_head_member_id: "bad-id" }),
+    validBody({ new_head_member_id: VALID_OLD_HEAD_ID }),
+    validBody({ previous_head_new_relation: "" }),
+    validBody({ previous_head_new_relation: "   " }),
+    validBody({ previous_head_new_relation: "Head" }),
+    validBody({ previous_head_new_relation: "  heAd " }),
+    validBody({ previous_head_new_relation: "hea" }),
+    validBody({ previous_head_new_relation: " HeA " }),
+    validBody({ previous_head_new_relation: "x".repeat(81) }),
+    validBody({ expected_previous_head_row_version: 0 }),
+    validBody({ expected_previous_head_row_version: "2" }),
+    validBody({ expected_new_head_row_version: 1.5 }),
+    validBody({ expected_details_row_version: 0 }),
+    validBody({ transfer_reason: "y".repeat(301) }),
+    validBody({ transfer_reason: 123 }),
+  ];
+
+  for (const invalidPayload of invalidCases) {
+    const res = await handleTransferHouseholdHeadAction(
+      client,
+      adminCaller,
+      { id: ADMIN_USER_ID },
+      invalidPayload,
+      { jsonOk, jsonErr },
+    );
+    assert.equal(res.status, 400);
+    const json = await res.json();
+    assert.equal(json.code, HEAD_TRANSFER_ERROR_CODES.invalidRequest);
+  }
+  assert.equal(rpcCalls, 0);
+});
+
+Deno.test("transfer_household_head maps stale conflicts and RPC errors safely without leaking SQL internals", async () => {
+  const adminCaller: StaffCallerRow = {
+    id: "cm-admin",
+    name: "Admin",
+    phone_number: "9876543210",
+    role: "admin",
+    is_active: true,
+    user_id: ADMIN_USER_ID,
+  };
+
+  // Stale row version (40001)
+  const staleRes = await handleTransferHouseholdHeadAction(
+    createMockAdminClient({
+      rpcHandler: async () => ({
+        data: null,
+        error: {
+          code: "40001",
+          message: "Current Household Head record changed elsewhere",
+        },
+      }),
+    }),
+    adminCaller,
+    { id: ADMIN_USER_ID },
+    validBody(),
+    { jsonOk, jsonErr },
+  );
+  assert.equal(staleRes.status, 409);
+  const staleBody = await staleRes.json();
+  assert.equal(staleBody.conflict, true);
+  assert.equal(staleBody.retryable, false);
+  assert.equal(staleBody.code, HEAD_TRANSFER_ERROR_CODES.staleVersion);
+
+  // Deadlock / temporary contention (40P01)
+  const contentionRes = await handleTransferHouseholdHeadAction(
+    createMockAdminClient({
+      rpcHandler: async () => ({
+        data: null,
+        error: { code: "40P01", message: "deadlock detected on relation public.members" },
+      }),
+    }),
+    adminCaller,
+    { id: ADMIN_USER_ID },
+    validBody(),
+    { jsonOk, jsonErr },
+  );
+  assert.equal(contentionRes.status, 409);
+  const contentionBody = await contentionRes.json();
+  assert.equal(contentionBody.retryable, true);
+  assert.equal(contentionBody.code, HEAD_TRANSFER_ERROR_CODES.temporaryContention);
+  assert.equal(String(contentionBody.error).includes("public.members"), false);
+
+  // Business P0004 (gender missing)
+  const genderRes = await handleTransferHouseholdHeadAction(
+    createMockAdminClient({
+      rpcHandler: async () => ({
+        data: null,
+        error: {
+          code: "P0004",
+          message:
+            "Selected successor member must have a valid gender (Male, Female, or Other) before becoming Household Head.",
+        },
+      }),
+    }),
+    adminCaller,
+    { id: ADMIN_USER_ID },
+    validBody(),
+    { jsonOk, jsonErr },
+  );
+  assert.equal(genderRes.status, 409);
+  const genderBody = await genderRes.json();
+  assert.equal(genderBody.code, HEAD_TRANSFER_ERROR_CODES.invalidSuccessorGender);
+
+  // Internal DB error (XX000) must NOT leak raw SQL/table details
+  const internalErrRes = await handleTransferHouseholdHeadAction(
+    createMockAdminClient({
+      rpcHandler: async () => ({
+        data: null,
+        error: {
+          code: "XX000",
+          message:
+            'DETAIL: Key (house_id)=(111) violates constraint "secret_idx" on table "public.members"',
+        },
+      }),
+    }),
+    adminCaller,
+    { id: ADMIN_USER_ID },
+    validBody(),
+    { jsonOk, jsonErr },
+  );
+  assert.equal(internalErrRes.status, 500);
+  const internalBody = await internalErrRes.json();
+  assert.equal(internalBody.code, HEAD_TRANSFER_ERROR_CODES.transferFailed);
+  assert.equal(internalBody.error, "Failed to transfer Household Head. Please try again.");
+  assert.equal(String(internalBody.error).includes("secret_idx"), false);
+
+  // Thrown transport exception must return safe 500 without leaking error string
+  const thrownRes = await handleTransferHouseholdHeadAction(
+    createMockAdminClient({
+      rpcHandler: async () => {
+        throw new Error("postgresql://postgres:secret@db.internal:5432/postgres");
+      },
+    }),
+    adminCaller,
+    { id: ADMIN_USER_ID },
+    validBody(),
+    { jsonOk, jsonErr },
+  );
+  assert.equal(thrownRes.status, 500);
+  const thrownBody = await thrownRes.json();
+  assert.equal(thrownBody.code, HEAD_TRANSFER_ERROR_CODES.transferFailed);
+  assert.equal(String(thrownBody.error).includes("postgres"), false);
+});
+
+Deno.test("transfer_household_head maps 23514, P0004 ward/locality/age/status/cardinality, and P0001 trigger errors safely", async () => {
+  const adminCaller: StaffCallerRow = {
+    id: "cm-admin",
+    name: "Admin",
+    phone_number: "9876543210",
+    role: "admin",
+    is_active: true,
+    user_id: ADMIN_USER_ID,
+  };
+
+  const cases: Array<{
+    rpcError: { code: string; message: string };
+    expectedStatus: number;
+    expectedCode: string;
+    expectedMessagePart: string;
+  }> = [
+    {
+      rpcError: {
+        code: "23514",
+        message: "Head transfer did not satisfy household completeness invariants",
+      },
+      expectedStatus: 409,
+      expectedCode: HEAD_TRANSFER_ERROR_CODES.completenessInvariantFailed,
+      expectedMessagePart: "completeness",
+    },
+    {
+      rpcError: {
+        code: "P0004",
+        message:
+          "Stored household ward conflicts with the official house assignment. Reconcile with the official house values before transferring Household Head.",
+      },
+      expectedStatus: 409,
+      expectedCode: HEAD_TRANSFER_ERROR_CODES.wardConflict,
+      expectedMessagePart: "Reconcile household ward",
+    },
+    {
+      rpcError: {
+        code: "P0004",
+        message:
+          "Stored household locality conflicts with the official house assignment. Reconcile with the official house values before transferring Household Head.",
+      },
+      expectedStatus: 409,
+      expectedCode: HEAD_TRANSFER_ERROR_CODES.localityConflict,
+      expectedMessagePart: "Reconcile household locality",
+    },
+    {
+      rpcError: {
+        code: "P0004",
+        message:
+          "Current Household Head has a future date of birth. Update the member record before transferring Household Head.",
+      },
+      expectedStatus: 409,
+      expectedCode: HEAD_TRANSFER_ERROR_CODES.invalidMemberAgeOrDob,
+      expectedMessagePart: "age or date of birth",
+    },
+    {
+      rpcError: {
+        code: "P0004",
+        message:
+          "Household status and approval state are inconsistent (approved / false). Reconcile household status before transferring Household Head.",
+      },
+      expectedStatus: 409,
+      expectedCode: HEAD_TRANSFER_ERROR_CODES.statusInconsistency,
+      expectedMessagePart: "inconsistent",
+    },
+    {
+      rpcError: {
+        code: "P0004",
+        message: "Exactly one household details record is required",
+      },
+      expectedStatus: 409,
+      expectedCode: HEAD_TRANSFER_ERROR_CODES.multipleDetailsRecords,
+      expectedMessagePart: "Multiple household details",
+    },
+    {
+      rpcError: {
+        code: "P0001",
+        message: "Submitted ward (2) does not match official house ward (1)",
+      },
+      expectedStatus: 409,
+      expectedCode: HEAD_TRANSFER_ERROR_CODES.wardConflict,
+      expectedMessagePart: "Reconcile household ward",
+    },
+    {
+      rpcError: {
+        code: "P0001",
+        message: "Submitted locality (Old) does not match official house locality (New)",
+      },
+      expectedStatus: 409,
+      expectedCode: HEAD_TRANSFER_ERROR_CODES.localityConflict,
+      expectedMessagePart: "Reconcile household locality",
+    },
+    {
+      rpcError: {
+        code: "P0001",
+        message: "Age must be a whole number from 0 to 130",
+      },
+      expectedStatus: 409,
+      expectedCode: HEAD_TRANSFER_ERROR_CODES.invalidMemberAgeOrDob,
+      expectedMessagePart: "age or date of birth",
+    },
+  ];
+
+  for (const c of cases) {
+    const res = await handleTransferHouseholdHeadAction(
+      createMockAdminClient({
+        rpcHandler: async () => ({ data: null, error: c.rpcError }),
+      }),
+      adminCaller,
+      { id: ADMIN_USER_ID },
+      validBody(),
+      { jsonOk, jsonErr },
+    );
+    assert.equal(res.status, c.expectedStatus);
+    const body = await res.json();
+    assert.equal(body.code, c.expectedCode);
+    assert.equal(String(body.error).includes(c.expectedMessagePart), true);
+    assert.equal(String(body.error).includes("Submitted ward (2)"), false);
+  }
+
+  // Broad substring trap check: P0004 with "forward" must NOT misclassify as ward conflict
+  const forwardRes = await handleTransferHouseholdHeadAction(
+    createMockAdminClient({
+      rpcHandler: async () => ({
+        data: null,
+        error: { code: "P0004", message: "Cannot move forward with pending state" },
+      }),
+    }),
+    adminCaller,
+    { id: ADMIN_USER_ID },
+    validBody(),
+    { jsonOk, jsonErr },
+  );
+  assert.equal(forwardRes.status, 409);
+  const forwardBody = await forwardRes.json();
+  assert.equal(forwardBody.code, HEAD_TRANSFER_ERROR_CODES.preconditionFailed);
+});
+
+Deno.test("manage-committee-members/index.ts wires resolveAuthorizedStaffCaller and transfer_household_head cleanly", async () => {
+  const source = await Deno.readTextFile(
+    new URL("./index.ts", import.meta.url),
+  );
+  assert.equal(source.includes("resolveAuthorizedStaffCaller"), true);
+  assert.equal(source.includes('case "transfer_household_head":'), true);
+  assert.equal(source.includes("handleTransferHouseholdHeadAction"), true);
+});
+
+Deno.test("transfer_household_head supports initial first-Head designation when prior Head params are null/omitted and validates partial prior params", async () => {
+  for (const actor of [
+    { id: ADMIN_USER_ID, role: "admin" as const },
+    { id: COMMITTEE_USER_ID, role: "committee" as const },
+  ]) {
+    let capturedParams: Record<string, unknown> | undefined;
+    const callerRow: StaffCallerRow = {
+      id: `cm-${actor.role}`,
+      name: `Staff ${actor.role}`,
+      phone_number: "9876543210",
+      role: actor.role,
+      is_active: true,
+      user_id: actor.id,
+    };
+
+    const client = createMockAdminClient({
+      jwtUser: { id: actor.id },
+      callerRow,
+      rpcHandler: async (_fn, params) => {
+        capturedParams = params;
+        return {
+          data: {
+            success: true,
+            operation_type: "initial_designation",
+            audit_id: "66666666-6666-4666-8666-666666666667",
+            previous_head: null,
+            new_head: { id: VALID_NEW_HEAD_ID, relation: "Head", row_version: 2 },
+            details: { id: "d-1", head_name: "Imran", expected_member_count: 3, row_version: 5 },
+          },
+          error: null,
+        };
+      },
+    });
+
+    const firstHeadBody = {
+      action: "transfer_household_head",
+      house_id: VALID_HOUSE_ID,
+      new_head_member_id: VALID_NEW_HEAD_ID,
+      expected_new_head_row_version: 1,
+      expected_details_row_version: 4,
+    };
+
+    const res = await handleTransferHouseholdHeadAction(
+      client,
+      callerRow,
+      { id: actor.id },
+      firstHeadBody,
+      { jsonOk, jsonErr },
+    );
+    assert.equal(res.status, 200);
+    assert.equal(capturedParams?.p_previous_head_member_id, null);
+    assert.equal(capturedParams?.p_previous_head_new_relation, null);
+    assert.equal(capturedParams?.p_expected_previous_head_row_version, null);
+    assert.equal(capturedParams?.p_new_head_member_id, VALID_NEW_HEAD_ID);
+    const body = await res.json();
+    assert.equal(body.operation_type, "initial_designation");
+    assert.equal(body.previous_head, null);
+  }
+
+  // Half-specified previous Head fields must fail cleanly with HTTP 400
+  const adminCaller: StaffCallerRow = {
+    id: "cm-admin",
+    name: "Admin",
+    phone_number: "9876543210",
+    role: "admin",
+    is_active: true,
+    user_id: ADMIN_USER_ID,
+  };
+  let rpcCalled = false;
+  for (const broken of [
+    { previous_head_member_id: VALID_OLD_HEAD_ID },
+    { previous_head_new_relation: "Father" },
+    { expected_previous_head_row_version: 2 },
+    { previous_head_member_id: VALID_OLD_HEAD_ID, expected_previous_head_row_version: 2 },
+  ]) {
+    const res = await handleTransferHouseholdHeadAction(
+      createMockAdminClient({
+        rpcHandler: async () => {
+          rpcCalled = true;
+          return { data: null, error: null };
+        },
+      }),
+      adminCaller,
+      { id: ADMIN_USER_ID },
+      {
+        action: "transfer_household_head",
+        house_id: VALID_HOUSE_ID,
+        new_head_member_id: VALID_NEW_HEAD_ID,
+        expected_new_head_row_version: 3,
+        ...broken,
+      },
+      { jsonOk, jsonErr },
+    );
+    assert.equal(res.status, 400);
+    assert.equal(rpcCalled, false);
+  }
+
+  // Maps ambiguous legacy 'hea' and unresolved single 'hea' errors cleanly without SQL leaks
+  for (const [msg, expectedCode] of [
+    [
+      'Multiple members have ambiguous incomplete legacy "hea" relationships in this household. Update those members before setting the Household Head.',
+      HEAD_TRANSFER_ERROR_CODES.ambiguousLegacyHead,
+    ],
+    [
+      'Legacy incomplete Head ("hea") record exists for this household. Specify their new family relationship or set that member as Household Head.',
+      HEAD_TRANSFER_ERROR_CODES.legacyHeadNeedsResolution,
+    ],
+    [
+      'This household has both a Household Head and unresolved incomplete legacy "hea" relationship(s). Update or remove the "hea" member records before transferring Household Head.',
+      HEAD_TRANSFER_ERROR_CODES.ambiguousLegacyHead,
+    ],
+  ]) {
+    const res = await handleTransferHouseholdHeadAction(
+      createMockAdminClient({
+        rpcHandler: async () => ({
+          data: null,
+          error: { code: "P0004", message: msg },
+        }),
+      }),
+      adminCaller,
+      { id: ADMIN_USER_ID },
+      validBody(),
+      { jsonOk, jsonErr },
+    );
+    assert.equal(res.status, 409);
+    const body = await res.json();
+    assert.equal(body.code, expectedCode);
+    assert.equal(body.conflict, true);
+  }
+
+  // Maps SQLSTATE 22023 'hea' previous-head error cleanly
+  const heaPrevRes = await handleTransferHouseholdHeadAction(
+    createMockAdminClient({
+      rpcHandler: async () => ({
+        data: null,
+        error: {
+          code: "22023",
+          message:
+            'Previous Household Head relationship cannot be incomplete value "hea". Enter a full family relationship.',
+        },
+      }),
+    }),
+    adminCaller,
+    { id: ADMIN_USER_ID },
+    validBody(),
+    { jsonOk, jsonErr },
+  );
+  assert.equal(heaPrevRes.status, 400);
+  const heaPrevBody = await heaPrevRes.json();
+  assert.equal(heaPrevBody.code, HEAD_TRANSFER_ERROR_CODES.invalidRequest);
+});
+
+Deno.test("validateAndSanitizeLegacyMemberPayload rejects 'hea' for legacy family members and allows valid values", () => {
+  for (const invalidRel of ["hea", "Hea", " hea ", "Head", "head", ""]) {
+    const res = validateAndSanitizeLegacyMemberPayload(
+      {
+        full_name: "Bilal",
+        gender: "Male",
+        relation: invalidRel,
+      },
+      { requireHead: false },
+    );
+    assert.equal(res.ok, false);
+  }
+
+  const validFamily = validateAndSanitizeLegacyMemberPayload(
+    {
+      full_name: "Bilal",
+      gender: "Male",
+      relation: " Son ",
+    },
+    { requireHead: false },
+  );
+  assert.equal(validFamily.ok, true);
+  if (validFamily.ok) {
+    assert.equal(validFamily.payload.relation, "Son");
+  }
+
+  const validHead = validateAndSanitizeLegacyMemberPayload(
+    {
+      full_name: "Sulaiman",
+      gender: "Male",
+      relation: "head",
+    },
+    { requireHead: true },
+  );
+  assert.equal(validHead.ok, true);
+  if (validHead.ok) {
+    assert.equal(validHead.payload.relation, "Head");
+  }
+});
+
+Deno.test("mapDesignationRpcError maps legacy 'hea' P0004 and 23514 completeness errors to 409 conflict without leaking SQL", async () => {
+  const heaRes = mapDesignationRpcError(
+    {
+      code: "P0004",
+      message: 'Legacy incomplete Head ("hea") record exists for this household',
+    },
+    jsonErr,
+  );
+  assert.equal(heaRes.status, 409);
+  const heaBody = await heaRes.json();
+  assert.equal(heaBody.code, DESIGNATION_ERROR_CODES.legacyHeadNeedsResolution);
+  assert.equal(heaBody.conflict, true);
+
+  const compRes = mapDesignationRpcError(
+    {
+      code: "23514",
+      message: "Head designation did not satisfy household completeness invariants",
+    },
+    jsonErr,
+  );
+  assert.equal(compRes.status, 409);
+  const compBody = await compRes.json();
+  assert.equal(compBody.code, DESIGNATION_ERROR_CODES.householdIneligible);
+  assert.equal(compBody.conflict, true);
+
+  const headExistsRes = mapDesignationRpcError(
+    {
+      code: "23505",
+      message: "A different Household Head record already exists",
+    },
+    jsonErr,
+  );
+  assert.equal(headExistsRes.status, 409);
+  assert.equal((await headExistsRes.json()).code, DESIGNATION_ERROR_CODES.headExists);
+
+  const unknownRes = mapDesignationRpcError(
+    {
+      code: "XX000",
+      message: 'DETAIL: secret relation "public.members"',
+    },
+    jsonErr,
+  );
+  assert.equal(unknownRes.status, 500);
+  const unknownBody = await unknownRes.json();
+  assert.equal(unknownBody.code, "UNKNOWN_DESIGNATION_ERROR");
+  assert.equal(String(unknownBody.error).includes("public.members"), false);
+});
+
+Deno.test("mapLegacyMemberInsertRpcError maps legacy 'hea' Head conflict (409) and invalid 'hea' relation (400) safely", async () => {
+  const headHeaConflict = mapLegacyMemberInsertRpcError(
+    "add_legacy_approved_head",
+    VALID_HOUSE_ID,
+    true,
+    {
+      code: "P0004",
+      message:
+        'Legacy incomplete Head ("hea") record exists for this household. Resolve or designate that member instead of adding another Household Head.',
+    },
+    jsonErr,
+  );
+  assert.equal(headHeaConflict.status, 409);
+  const headHeaBody = await headHeaConflict.json();
+  assert.equal(headHeaBody.code, DESIGNATION_ERROR_CODES.legacyHeadNeedsResolution);
+  assert.equal(headHeaBody.conflict, true);
+
+  const familyHeaBad = mapLegacyMemberInsertRpcError(
+    "add_legacy_approved_family_member",
+    VALID_HOUSE_ID,
+    false,
+    {
+      code: "22023",
+      message:
+        'Relation cannot be incomplete value "hea". Enter a full family relationship instead.',
+    },
+    jsonErr,
+  );
+  assert.equal(familyHeaBad.status, 400);
+  assert.equal(
+    String((await familyHeaBad.json()).error).includes('"hea"'),
+    true,
+  );
+
+  const rawConstraintLeak = mapLegacyMemberInsertRpcError(
+    "add_legacy_approved_family_member",
+    VALID_HOUSE_ID,
+    false,
+    {
+      code: "23514",
+      message: 'new row for relation "members" violates check constraint "secret_chk"',
+    },
+    jsonErr,
+  );
+  assert.equal(rawConstraintLeak.status, 400);
+  const leakBody = await rawConstraintLeak.json();
+  assert.equal(String(leakBody.error).includes("secret_chk"), false);
+});

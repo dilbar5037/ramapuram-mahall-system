@@ -766,6 +766,8 @@ class _StaffHouseholdDetailsEditPageState
                           icon: Icons.person_outline_rounded,
                           required: _requiresCoreFields,
                           hint: 'Family head name',
+                          helperText:
+                              'Edits rename the current Household Head only. To assign Headship to another family member, use Change Household Head on Household Details.',
                         ),
                         _textField(
                           controller: _fatherNameController,

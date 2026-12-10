@@ -848,7 +848,7 @@ begin
      ) or
      pg_catalog.strpos(
        v_source,
-       'expected_member_count is only allowed while expected_member_count is unset (NULL).'
+       'Legacy approved member addition is only allowed while expected_member_count is unset (NULL).'
      ) = 0 or
      not has_function_privilege(
        'service_role',

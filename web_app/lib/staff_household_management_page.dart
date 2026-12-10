@@ -6,6 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'backup_export_service.dart';
 import 'health_conditions_section.dart';
+import 'household_head_transfer_dialog.dart';
 import 'household_population_progress_card.dart';
 import 'staff_household_details_edit_page.dart';
 
@@ -1081,6 +1082,8 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
   bool _addingHead = false;
   bool _addingFamilyMember = false;
   bool _designatingHead = false;
+  bool _transferringHead = false;
+  bool _showPostTransferRelationReminder = false;
   int _loadRequestSequence = 0;
 
   bool get _anyMutationBusy =>
@@ -1090,7 +1093,8 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
       _reconciling ||
       _addingHead ||
       _addingFamilyMember ||
-      _designatingHead;
+      _designatingHead ||
+      _transferringHead;
 
   static bool _isHeadMemberMap(Map<String, dynamic> m) =>
       (m['relation']?.toString().trim().toLowerCase() ?? '') == 'head';
@@ -1122,7 +1126,18 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
     final hasHeadFromCompleteness =
         completeness['has_head_member'] == true ||
         ((completeness['head_member_count'] as num?)?.toInt() ?? 0) > 0;
-    if (hasHeadFromCompleteness || members.any(_isHeadMemberMap)) {
+    final hasLegacyHeadMissingField =
+        completeness['missing_fields'] is List &&
+        (completeness['missing_fields'] as List).any(
+          (item) => item?.toString().trim() == 'legacy_head_relation',
+        );
+    final hasLegacyHea =
+        ((completeness['legacy_hea_member_count'] as num?)?.toInt() ?? 0) > 0 ||
+        hasLegacyHeadMissingField ||
+        members.any(isLegacyHeaMemberRecord);
+    if (hasHeadFromCompleteness ||
+        members.any(_isHeadMemberMap) ||
+        hasLegacyHea) {
       return false;
     }
     return _isMemberRecordEligibleForHeadDesignation(
@@ -1632,6 +1647,7 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
     if (const {
       'STALE_MEMBER_ROW_VERSION',
       'HOUSEHOLD_HEAD_EXISTS',
+      'LEGACY_HEAD_RESOLUTION_REQUIRED',
       'HOUSEHOLD_NO_LONGER_ELIGIBLE',
       'MEMBER_NOT_FOUND_OR_INELIGIBLE',
     }.contains(appCode)) {
@@ -1674,6 +1690,8 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
         return 'The member record changed elsewhere. Latest household details have been refreshed \u2014 please try again.';
       case 'HOUSEHOLD_HEAD_EXISTS':
         return 'A Household Head already exists for this household.';
+      case 'LEGACY_HEAD_RESOLUTION_REQUIRED':
+        return 'An existing member has an incomplete "hea" relationship. Update their relationship or set that member directly as Household Head first.';
       case 'HOUSEHOLD_NO_LONGER_ELIGIBLE':
         return 'Existing Head designation is restricted to eligible Approved households.';
       case 'MEMBER_NOT_FOUND_OR_INELIGIBLE':
@@ -1702,6 +1720,11 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
     if (lower.contains('23505') ||
         (lower.contains('head') && lower.contains('already exists'))) {
       return 'A Household Head already exists for this household.';
+    }
+    if (lower.contains('incomplete "hea"') ||
+        lower.contains('incomplete head ("hea")') ||
+        lower.contains('legacy incomplete head')) {
+      return 'An existing member has an incomplete "hea" relationship. Update their relationship or set that member directly as Household Head first.';
     }
     if (lower.contains('gender')) {
       return 'The existing member must have a valid gender before Head designation.';
@@ -1897,6 +1920,406 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
     }
   }
 
+  static bool _shouldRefreshAfterTransferError(Object error, int? statusCode) {
+    if (error is _StaffApiException && error.isVersionConflict) return true;
+    final appCode = error is _StaffApiException ? error.appCode : null;
+    if (const {
+      'STALE_HEAD_TRANSFER_VERSION',
+      'HEAD_UNIQUENESS_CONFLICT',
+      'NO_CURRENT_HEAD',
+      'AMBIGUOUS_LEGACY_HEAD',
+      'LEGACY_HEAD_RESOLUTION_REQUIRED',
+      'INELIGIBLE_HOUSEHOLD_STATUS',
+      'HOUSEHOLD_STATUS_INCONSISTENT',
+      'WARD_RECONCILIATION_REQUIRED',
+      'LOCALITY_RECONCILIATION_REQUIRED',
+      'MULTIPLE_HOUSEHOLD_DETAILS',
+      'HEAD_TRANSFER_COMPLETENESS_FAILED',
+      'TRANSFER_TARGET_NOT_FOUND',
+      'TRANSFER_PRECONDITION_FAILED',
+    }.contains(appCode)) {
+      return true;
+    }
+    if (statusCode == 409 || statusCode == 404) return true;
+    return _isVersionConflictError(error);
+  }
+
+  static String _safeTransferErrorMessage(Object error, int? statusCode) {
+    final appCode = error is _StaffApiException ? error.appCode : null;
+    final rawLower =
+        (error is _StaffApiException ? error.message : error.toString())
+            .toLowerCase();
+    switch (appCode) {
+      case 'UNAUTHORIZED_STAFF':
+        return 'Only active Admin or Committee staff members can transfer Household Head.';
+      case 'STALE_HEAD_TRANSFER_VERSION':
+        return 'Household or member records changed elsewhere. Latest details have been refreshed — please try again.';
+      case 'TEMPORARY_DATABASE_CONTENTION':
+        return 'Temporary database contention occurred. Please try again.';
+      case 'INVALID_SUCCESSOR_GENDER':
+        return 'Selected successor must have a valid gender (Male, Female, or Other).';
+      case 'INVALID_SUCCESSOR_NAME':
+        return 'Selected successor must have a valid full name before becoming Household Head.';
+      case 'NO_CURRENT_HEAD':
+        return 'No current Household Head record exists for this household.';
+      case 'AMBIGUOUS_LEGACY_HEAD':
+        if (rawLower.contains('both a household head')) {
+          return 'This household has both a Household Head and unresolved incomplete "hea" member relationship(s). Have the household update the "hea" member relationship before transferring Household Head.';
+        }
+        return 'Multiple members have incomplete "hea" relationships. Update those members before setting the Household Head.';
+      case 'LEGACY_HEAD_RESOLUTION_REQUIRED':
+        return 'An existing member has an incomplete "hea" relationship. Choose their new family relationship or set that member directly as Household Head.';
+      case 'INELIGIBLE_HOUSEHOLD_STATUS':
+        return 'Household Head transfer is only allowed for Incomplete, Pending review, or Approved households.';
+      case 'HOUSEHOLD_STATUS_INCONSISTENT':
+        return 'Household status and approval state are inconsistent. Reconcile household status before transferring Household Head.';
+      case 'WARD_RECONCILIATION_REQUIRED':
+        return 'Stored household ward conflicts with the official house assignment. Reconcile household ward before transferring Household Head.';
+      case 'LOCALITY_RECONCILIATION_REQUIRED':
+        return 'Stored household locality conflicts with the official house assignment. Reconcile household locality before transferring Household Head.';
+      case 'INVALID_MEMBER_AGE_OR_DOB':
+        return 'The current Household Head or selected successor has an invalid age or date of birth. Have the household update that member record before transferring Household Head.';
+      case 'MULTIPLE_HOUSEHOLD_DETAILS':
+        return 'Multiple household details records exist for this household. Resolve duplicates before transferring Household Head.';
+      case 'HEAD_TRANSFER_COMPLETENESS_FAILED':
+        return 'Household Head transfer could not satisfy household completeness rules. Verify member and household details and try again.';
+      case 'HEAD_UNIQUENESS_CONFLICT':
+        return 'Multiple Household Head records exist for this household. Resolve Head uniqueness first.';
+      case 'TRANSFER_TARGET_NOT_FOUND':
+        return 'Selected household or member record was not found. Latest details have been refreshed.';
+      case 'TRANSFER_PRECONDITION_FAILED':
+        return 'Household Head transfer could not be completed in the current household state.';
+      case 'INVALID_HEAD_TRANSFER_REQUEST':
+        if (rawLower.contains('"hea"') ||
+            rawLower.contains('incomplete value')) {
+          return 'Previous Household Head relationship cannot be incomplete value "hea". Enter a full family relationship.';
+        }
+        return 'Please check the selected household member and relationship details and try again.';
+      case 'HEAD_TRANSFER_FAILED':
+        return 'Could not transfer Household Head. Please try again.';
+    }
+
+    if (error is _StaffApiException && error.isVersionConflict) {
+      return 'Household or member records changed elsewhere. Latest details have been refreshed — please try again.';
+    }
+    if (_isVersionConflictError(error)) {
+      return 'Household or member records changed elsewhere. Latest details have been refreshed — please try again.';
+    }
+    final text = error.toString().replaceFirst('Exception: ', '').toLowerCase();
+    if (text.contains('40p01') || text.contains('contention')) {
+      return 'Temporary database contention occurred. Please try again.';
+    }
+    if (text.contains('both a household head')) {
+      return 'This household has both a Household Head and unresolved incomplete "hea" member relationship(s). Have the household update the "hea" member relationship before transferring Household Head.';
+    }
+    if (text.contains('ambiguous') || text.contains('multiple members have')) {
+      return 'Multiple members have incomplete "hea" relationships. Update those members before setting the Household Head.';
+    }
+    if (text.contains('legacy incomplete head')) {
+      return 'An existing member has an incomplete "hea" relationship. Choose their new family relationship or set that member directly as Household Head.';
+    }
+    if (statusCode == 403 || text.contains('unauthorized') || text.contains('forbidden')) {
+      return 'Only active Admin or Committee staff members can transfer Household Head.';
+    }
+    return 'Could not transfer Household Head. Please try again.';
+  }
+
+  Future<void> _executeStaffHeadAction({
+    required String? prevHeadId,
+    required int? prevHeadVersion,
+    required String? prevHeadNewRelation,
+    required String newHeadId,
+    required int newHeadVersion,
+    required String newHeadName,
+    required int? detailsVersion,
+    required String? transferReason,
+    required bool showRelationReminder,
+  }) async {
+    setState(() => _transferringHead = true);
+    var transferred = false;
+
+    try {
+      final result = await _StaffManagementApi.call(
+        'transfer_household_head',
+        values: {
+          'house_id': _houseId,
+          if (prevHeadId != null) 'previous_head_member_id': prevHeadId,
+          'new_head_member_id': newHeadId,
+          if (prevHeadNewRelation != null)
+            'previous_head_new_relation': prevHeadNewRelation,
+          if (prevHeadVersion != null)
+            'expected_previous_head_row_version': prevHeadVersion,
+          'expected_new_head_row_version': newHeadVersion,
+          if (detailsVersion != null)
+            'expected_details_row_version': detailsVersion,
+          if (transferReason != null) 'transfer_reason': transferReason,
+        },
+      );
+      final rawError = result['error'];
+      final appCode = result['code'];
+      if (result['success'] == false ||
+          (rawError is String && rawError.trim().isNotEmpty)) {
+        throw _StaffApiException(
+          rawError is String && rawError.trim().isNotEmpty
+              ? rawError.trim()
+              : 'Could not transfer Household Head.',
+          appCode: appCode is String ? appCode : null,
+          isVersionConflict: appCode == 'STALE_HEAD_TRANSFER_VERSION',
+        );
+      }
+
+      transferred = true;
+      if (!mounted) return;
+      try {
+        await _load(rethrowOnError: true);
+      } catch (_) {
+        _showFeedback(
+          'Household Head changed to $newHeadName, but latest household details could not be refreshed.',
+          isError: true,
+        );
+        return;
+      }
+      if (!mounted) return;
+      setState(() {
+        _showPostTransferRelationReminder = showRelationReminder;
+      });
+      try {
+        await widget.onStatusChanged();
+      } catch (_) {
+        _showFeedback(
+          'Household Head changed to $newHeadName, but the dashboard could not be refreshed.',
+          isError: true,
+        );
+        return;
+      }
+      if (!mounted) return;
+      _showFeedback('$newHeadName is now the Household Head');
+    } catch (error) {
+      final statusCode = error is _StaffApiException ? error.statusCode : null;
+      if (transferred) {
+        _showFeedback(
+          'Household Head was updated, but a follow-up refresh failed.',
+          isError: true,
+        );
+      } else {
+        if (_shouldRefreshAfterTransferError(error, statusCode)) {
+          try {
+            await _load(rethrowOnError: true);
+          } catch (_) {}
+        }
+        if (mounted) {
+          _showFeedback(
+            _safeTransferErrorMessage(error, statusCode),
+            isError: true,
+          );
+        }
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _transferringHead = false);
+      }
+    }
+  }
+
+  Future<void> _setOrTransferHeadForStaff({
+    required Map<String, dynamic> house,
+    required Map<String, dynamic>? details,
+    required List<Map<String, dynamic>> members,
+    Map<String, dynamic>? preselectedMember,
+  }) async {
+    if (_loading || _anyMutationBusy) return;
+
+    final status = house['status']?.toString().trim().toLowerCase() ?? '';
+    final isApprovedFlag = house['is_approved'] == true;
+    final hasConsistentStatus =
+        (status == 'approved' && isApprovedFlag) ||
+        ((status == 'draft' || status == 'pending') && !isApprovedFlag);
+    if (!hasConsistentStatus || !_isCanonicalUuid(_houseId)) {
+      _showFeedback(
+        'Household Head change is not available for this household state.',
+        isError: true,
+      );
+      return;
+    }
+
+    final analysis = analyzeHouseholdHeadRecords(members);
+    if (analysis.isAmbiguous) {
+      final String message;
+      switch (analysis.state) {
+        case HouseholdHeadRecordState.multipleHeads:
+          message =
+              'Multiple Household Head records exist; resolve duplicates first.';
+        case HouseholdHeadRecordState.headWithLegacyHea:
+          message =
+              'This household has both a Household Head and unresolved incomplete "hea" member relationship(s); have the household update the "hea" member relationship before transferring Household Head.';
+        case HouseholdHeadRecordState.ambiguousLegacyHea:
+        case HouseholdHeadRecordState.singleLegacyHea:
+        case HouseholdHeadRecordState.singleHead:
+        case HouseholdHeadRecordState.headless:
+          message =
+              'Multiple members have incomplete "hea" relationships; update those members before setting the Household Head.';
+      }
+      _showFeedback(message, isError: true);
+      return;
+    }
+
+    int? detailsVersion;
+    if (details != null) {
+      detailsVersion = await _requireDetailsRowVersion(details);
+      if (detailsVersion == null || !mounted) return;
+    }
+
+    final singleHead = analysis.singleHead;
+    final singleHea = analysis.singleLegacyHea;
+    final targetId = preselectedMember?['id']?.toString().trim() ?? '';
+
+    final Map<String, dynamic>? priorMember =
+        singleHead ??
+        (singleHea != null &&
+                (preselectedMember == null ||
+                    (singleHea['id']?.toString().trim() ?? '') != targetId)
+            ? singleHea
+            : null);
+
+    // First-Head designation (headless) OR normalizing the single legacy 'hea' member directly
+    if (priorMember == null) {
+      if (preselectedMember != null) {
+        final issue = successorEligibilityIssue(
+          preselectedMember,
+          currentHeadId: '',
+        );
+        if (issue != null) {
+          _showFeedback(issue, isError: true);
+          return;
+        }
+      }
+      final input = await showFirstHouseholdHeadDialog(
+        context: context,
+        members: members,
+        preselectedMember: preselectedMember,
+        detailsHeadName: details?['head_name']?.toString(),
+        isNormalizingLegacyHea: singleHea != null,
+      );
+      if (input == null || !mounted) return;
+
+      Map<String, dynamic>? selected;
+      for (final m in members) {
+        if (m['id']?.toString().trim() == input.newHeadMemberId) {
+          selected = m;
+          break;
+        }
+      }
+      final newHeadVersion = selected == null
+          ? null
+          : _parsePositiveRowVersion(selected);
+      if (!_isCanonicalUuid(input.newHeadMemberId) ||
+          selected == null ||
+          newHeadVersion == null) {
+        try {
+          await _load(rethrowOnError: true);
+        } catch (_) {}
+        _showFeedback(
+          'Selected member metadata changed. Latest details have been refreshed — please try again.',
+          isError: true,
+        );
+        return;
+      }
+
+      await _executeStaffHeadAction(
+        prevHeadId: null,
+        prevHeadVersion: null,
+        prevHeadNewRelation: null,
+        newHeadId: input.newHeadMemberId,
+        newHeadVersion: newHeadVersion,
+        newHeadName: input.newHeadFullName,
+        detailsVersion: detailsVersion,
+        transferReason: input.transferReason,
+        showRelationReminder: false,
+      );
+      return;
+    }
+
+    final prevHeadId = priorMember['id']?.toString().trim() ?? '';
+    final prevHeadVersion = _parsePositiveRowVersion(priorMember);
+    if (!_isCanonicalUuid(prevHeadId)) {
+      _showFeedback(
+        'Household Head metadata is invalid. Refresh and try again.',
+        isError: true,
+      );
+      return;
+    }
+    if (prevHeadVersion == null) {
+      try {
+        await _load(rethrowOnError: true);
+      } catch (_) {}
+      _showFeedback(
+        'Member version metadata was refreshed. Please try changing Household Head again.',
+        isError: true,
+      );
+      return;
+    }
+
+    final input = await showHouseholdHeadTransferDialog(
+      context: context,
+      currentHead: priorMember,
+      members: members,
+      preselectedNewHeadMemberId: preselectedMember != null ? targetId : null,
+      isLegacyHeaReplacement: singleHead == null && singleHea != null,
+    );
+    if (input == null || !mounted) return;
+
+    Map<String, dynamic>? selectedNewHead;
+    for (final m in members) {
+      if (m['id']?.toString().trim() == input.newHeadMemberId) {
+        selectedNewHead = m;
+        break;
+      }
+    }
+    final newHeadVersion = selectedNewHead == null
+        ? null
+        : _parsePositiveRowVersion(selectedNewHead);
+    if (!_isCanonicalUuid(input.newHeadMemberId) ||
+        selectedNewHead == null ||
+        newHeadVersion == null) {
+      try {
+        await _load(rethrowOnError: true);
+      } catch (_) {}
+      _showFeedback(
+        'Selected member metadata changed. Latest details have been refreshed — please try again.',
+        isError: true,
+      );
+      return;
+    }
+
+    final hasOtherFamilyMembers = members.any((m) {
+      final id = m['id']?.toString().trim();
+      return id != null && id != prevHeadId && id != input.newHeadMemberId;
+    });
+
+    await _executeStaffHeadAction(
+      prevHeadId: prevHeadId,
+      prevHeadVersion: prevHeadVersion,
+      prevHeadNewRelation: input.previousHeadNewRelation,
+      newHeadId: input.newHeadMemberId,
+      newHeadVersion: newHeadVersion,
+      newHeadName: input.newHeadFullName,
+      detailsVersion: detailsVersion,
+      transferReason: input.transferReason,
+      showRelationReminder: hasOtherFamilyMembers,
+    );
+  }
+
+  Future<void> _transferHouseholdHead({
+    required Map<String, dynamic> house,
+    required Map<String, dynamic>? details,
+    required List<Map<String, dynamic>> members,
+  }) =>
+      _setOrTransferHeadForStaff(
+        house: house,
+        details: details,
+        members: members,
+      );
+
   Future<void> _removeHousehold() async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -2082,6 +2505,23 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
     final headNameMatches = completeness['head_name_matches'] == true;
     final incompleteMemberCount =
         (completeness['incomplete_member_count'] as num?)?.toInt() ?? 0;
+    final serverLegacyHeaCount =
+        (completeness['legacy_hea_member_count'] as num?)?.toInt() ?? 0;
+    final localLegacyHeaCount = members.where(isLegacyHeaMemberRecord).length;
+    final legacyHeaCount = serverLegacyHeaCount > localLegacyHeaCount
+        ? serverLegacyHeaCount
+        : localLegacyHeaCount;
+    final hasLegacyHeadMissingField =
+        completeness['missing_fields'] is List &&
+        (completeness['missing_fields'] as List).any(
+          (item) => item?.toString().trim() == 'legacy_head_relation',
+        );
+    final hasUnresolvedLegacyHea =
+        legacyHeaCount > 0 || hasLegacyHeadMissingField;
+    final otherIncompleteCount = (incompleteMemberCount - legacyHeaCount).clamp(
+      0,
+      incompleteMemberCount,
+    );
     final allMembersValidAndEntered =
         progressSummary.isVerified &&
         progressSummary.allMembersEntered &&
@@ -2096,17 +2536,30 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
     final legacyPendingMissingCount = isPending && legacyMissingCount;
     final legacyApprovedMissingCount = isApproved && legacyMissingCount;
     final legacyApprovedMissingHead =
-        isApproved && details != null && !hasHeadMember;
+        isApproved &&
+        details != null &&
+        !hasHeadMember &&
+        !hasUnresolvedLegacyHea;
     final showStatusOrLegacyBanner =
         isDraft ||
         isPending ||
         legacyApprovedMissingHead ||
-        legacyApprovedMissingCount;
+        legacyApprovedMissingCount ||
+        (isApproved && hasUnresolvedLegacyHea);
     final pendingIncompleteWarning =
         isPending && completeness.isNotEmpty && completeness['is_complete'] != true;
 
     String statusBannerText() {
       if (isDraft) {
+        if (hasUnresolvedLegacyHea) {
+          if (legacyHeaCount > 0 && otherIncompleteCount > 0) {
+            return 'Incomplete — missing information. $legacyHeaCount family member(s) have an incomplete "hea" relationship and $otherIncompleteCount other family member(s) need Full Name or Gender.';
+          }
+          if (legacyHeaCount > 0) {
+            return 'Incomplete — missing information. $legacyHeaCount family member(s) have an incomplete "hea" relationship that must be resolved before submission.';
+          }
+          return 'Incomplete — missing information. Unresolved legacy "hea" relationship(s) must be updated before submission.';
+        }
         if (incompleteMemberCount > 0) {
           return 'Incomplete — missing information. $incompleteMemberCount family member(s) still need Full Name or Gender.';
         }
@@ -2122,6 +2575,11 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
         return 'Incomplete — missing information. Once household details, expected member count, and all family members are entered, it moves to Pending review automatically.';
       }
       if (isApproved) {
+        if (hasUnresolvedLegacyHea) {
+          return legacyApprovedMissingCount
+              ? 'Approved legacy household — unresolved incomplete "hea" relationship(s) detected. Update or set Household Head safely first before adding a Head or reconciling expected member count.'
+              : 'Approved legacy household — unresolved incomplete "hea" relationship(s) detected. Update or resolve those member relationships cleanly.';
+        }
         if (legacyApprovedMissingHead && legacyApprovedMissingCount) {
           return 'Approved legacy household — Household Head member record and expected count need verification. Add the Household Head and any missing family members first, then reconcile exact expected member count.';
         }
@@ -2129,6 +2587,12 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
           return 'Approved legacy household — Household Head member record is missing. Add the verified Household Head without affecting approval status or existing members.';
         }
         return 'Approved legacy household — expected member count is unset. Add any missing family members first, then reconcile expected count to match total registered members (${members.length}).';
+      }
+      if (hasUnresolvedLegacyHea) {
+        if (legacyHeaCount > 0 && otherIncompleteCount > 0) {
+          return 'Pending review — $legacyHeaCount member(s) have an incomplete "hea" relationship and $otherIncompleteCount other member(s) need Full Name or Gender before approval.';
+        }
+        return 'Pending review — unresolved incomplete "hea" member relationship(s) must be updated before approval.';
       }
       if (!hasHeadMember) {
         return 'Pending review — Household Head member record is missing and must be registered before approval.';
@@ -2378,7 +2842,8 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
                                     _anyMutationBusy ||
                                         !hasHeadMember ||
                                         members.isEmpty ||
-                                        incompleteMemberCount > 0
+                                        incompleteMemberCount > 0 ||
+                                        hasUnresolvedLegacyHea
                                     ? null
                                     : () => _reconcileExpectedMemberCount(
                                         details,
@@ -2588,25 +3053,213 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
                 const SizedBox(height: 20),
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 2),
-                  child: Row(
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 8,
                     children: [
-                      const Icon(
-                        Icons.groups_rounded,
-                        size: 20,
-                        color: Color(0xFF2E7D32),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.groups_rounded,
+                            size: 20,
+                            color: Color(0xFF2E7D32),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            'Members (${members.length})',
+                            style: const TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFF111827),
+                            ),
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: 8),
-                      Text(
-                        'Members (${members.length})',
-                        style: const TextStyle(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w700,
-                          color: Color(0xFF111827),
+                      if ((((house['status']?.toString().trim().toLowerCase() ??
+                                      '') ==
+                                  'approved' &&
+                              house['is_approved'] == true) ||
+                          (const {'draft', 'pending'}.contains(
+                                house['status']
+                                        ?.toString()
+                                        .trim()
+                                        .toLowerCase() ??
+                                    '',
+                              ) &&
+                              house['is_approved'] != true)) &&
+                          analyzeHouseholdHeadRecords(members).state ==
+                              HouseholdHeadRecordState.singleHead &&
+                          members.any((m) => !_isHeadMemberMap(m)))
+                        OutlinedButton.icon(
+                          key: const ValueKey('staff_change_head_button'),
+                          onPressed: _loading || _anyMutationBusy
+                              ? null
+                              : () => _transferHouseholdHead(
+                                    house: house,
+                                    details: details,
+                                    members: members,
+                                  ),
+                          icon: _transferringHead
+                              ? const SizedBox(
+                                  width: 15,
+                                  height: 15,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Color(0xFF2E7D32),
+                                  ),
+                                )
+                              : const Icon(Icons.swap_horiz_rounded, size: 17),
+                          label: Text(
+                            _transferringHead
+                                ? 'Updating Head'
+                                : 'Change Household Head',
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: const Color(0xFF2E7D32),
+                            backgroundColor: Colors.white,
+                            side: const BorderSide(
+                              color: Color(0xFF2E7D32),
+                              width: 1.2,
+                            ),
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 8,
+                            ),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(24),
+                            ),
+                          ),
+                        )
+                      else if ((((house['status']?.toString().trim().toLowerCase() ??
+                                      '') ==
+                                  'approved' &&
+                              house['is_approved'] == true) ||
+                          (const {'draft', 'pending'}.contains(
+                                house['status']
+                                        ?.toString()
+                                        .trim()
+                                        .toLowerCase() ??
+                                    '',
+                              ) &&
+                              house['is_approved'] != true)) &&
+                          (analyzeHouseholdHeadRecords(members).state ==
+                                  HouseholdHeadRecordState.headless ||
+                              analyzeHouseholdHeadRecords(members).state ==
+                                  HouseholdHeadRecordState.singleLegacyHea) &&
+                          members.any(
+                            (m) =>
+                                !_isHeadMemberMap(m) &&
+                                successorEligibilityIssue(
+                                      m,
+                                      currentHeadId: '',
+                                    ) ==
+                                    null,
+                          ))
+                        OutlinedButton.icon(
+                          key: const ValueKey('staff_set_first_head_button'),
+                          onPressed: _loading || _anyMutationBusy
+                              ? null
+                              : () => _setOrTransferHeadForStaff(
+                                    house: house,
+                                    details: details,
+                                    members: members,
+                                  ),
+                          icon: _transferringHead
+                              ? const SizedBox(
+                                  width: 15,
+                                  height: 15,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Color(0xFF2E7D32),
+                                  ),
+                                )
+                              : const Icon(
+                                  Icons.verified_user_outlined,
+                                  size: 17,
+                                ),
+                          label: Text(
+                            _transferringHead
+                                ? 'Updating Head'
+                                : 'Set Household Head',
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: const Color(0xFF2E7D32),
+                            backgroundColor: Colors.white,
+                            side: const BorderSide(
+                              color: Color(0xFF2E7D32),
+                              width: 1.2,
+                            ),
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 8,
+                            ),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(24),
+                            ),
+                          ),
                         ),
-                      ),
                     ],
                   ),
                 ),
+                if (analyzeHouseholdHeadRecords(members).isAmbiguous ||
+                    analyzeHouseholdHeadRecords(members).singleLegacyHea !=
+                        null) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    key: const ValueKey('staff_legacy_head_notice_banner'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFFBEB),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: const Color(0xFFFDE68A)),
+                    ),
+                    child: Text(
+                      switch (analyzeHouseholdHeadRecords(members).state) {
+                        HouseholdHeadRecordState.multipleHeads =>
+                          'Multiple Household Head records exist; resolve duplicates before changing Household Head.',
+                        HouseholdHeadRecordState.headWithLegacyHea =>
+                          'This household has both a Household Head and unresolved incomplete "hea" member relationship(s). Have the household update the "hea" member relationship before changing Household Head.',
+                        HouseholdHeadRecordState.ambiguousLegacyHea =>
+                          'Multiple members have incomplete "hea" relationships; update them before setting the Household Head.',
+                        HouseholdHeadRecordState.singleLegacyHea =>
+                          'Legacy "hea" relationship detected on an existing member. Use "Set as Household Head" on any eligible member to resolve safely.',
+                        HouseholdHeadRecordState.singleHead ||
+                        HouseholdHeadRecordState.headless => '',
+                      },
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: Color(0xFF92400E),
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ],
+                if (_showPostTransferRelationReminder) ...[
+                  const SizedBox(height: 10),
+                  buildPostTransferRelationReviewBanner(
+                    message:
+                        'Household Head updated. Other family members\' relationships are preserved as entered; the household can review and update them via Edit Member if needed.',
+                    onDismiss: () {
+                      setState(() => _showPostTransferRelationReminder = false);
+                    },
+                  ),
+                ],
                 const SizedBox(height: 12),
                 if (members.isEmpty)
                   const _InlineEmptyState(
@@ -2797,6 +3450,84 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
                                             member,
                                             house: house,
                                           ),
+                                  ),
+                                ),
+                              ),
+                            ] else if (!isHead &&
+                                !analyzeHouseholdHeadRecords(members)
+                                    .isAmbiguous &&
+                                ((((house['status']
+                                                    ?.toString()
+                                                    .trim()
+                                                    .toLowerCase() ??
+                                                '') ==
+                                            'approved' &&
+                                        house['is_approved'] == true) ||
+                                    (const {'draft', 'pending'}.contains(
+                                          house['status']
+                                                  ?.toString()
+                                                  .trim()
+                                                  .toLowerCase() ??
+                                              '',
+                                        ) &&
+                                        house['is_approved'] != true))) &&
+                                successorEligibilityIssue(
+                                      member,
+                                      currentHeadId:
+                                          analyzeHouseholdHeadRecords(
+                                            members,
+                                          ).singleHead?['id']?.toString().trim() ??
+                                          '',
+                                    ) ==
+                                    null) ...[
+                              const Divider(
+                                height: 1,
+                                color: Color(0xFFF3F4F6),
+                              ),
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  16,
+                                  10,
+                                  16,
+                                  12,
+                                ),
+                                child: Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: OutlinedButton.icon(
+                                    key: ValueKey(
+                                      'staff_member_set_head_button_$memberId',
+                                    ),
+                                    onPressed: _loading || _anyMutationBusy
+                                        ? null
+                                        : () => _setOrTransferHeadForStaff(
+                                            house: house,
+                                            details: details,
+                                            members: members,
+                                            preselectedMember: member,
+                                          ),
+                                    icon: const Icon(
+                                      Icons.verified_user_outlined,
+                                      size: 16,
+                                    ),
+                                    label: const Text(
+                                      'Set as Household Head',
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: const Color(0xFF2E7D32),
+                                      side: BorderSide(
+                                        color: const Color(
+                                          0xFF2E7D32,
+                                        ).withValues(alpha: 0.45),
+                                      ),
+                                      visualDensity: VisualDensity.compact,
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(20),
+                                      ),
+                                    ),
                                   ),
                                 ),
                               ),
@@ -3110,8 +3841,7 @@ class _StaffMemberDetailPageState extends State<_StaffMemberDetailPage> {
                                       _awaitingConfirmation ||
                                       _designating
                                   ? null
-                                  : _handleDesignateAsHead,
-                            ),
+                                  : _handleDesignateAsHead,                            ),
                           ],
                         ],
                       ),
@@ -3753,6 +4483,9 @@ class _AddLegacyApprovedMemberDialogState
                       }
                       if (trimmed.toLowerCase() == 'head') {
                         return 'Relation cannot be Head here. Use Add Household Head instead.';
+                      }
+                      if (trimmed.toLowerCase() == 'hea') {
+                        return 'Relation cannot be incomplete "hea". Enter a full family relationship instead.';
                       }
                       return null;
                     },

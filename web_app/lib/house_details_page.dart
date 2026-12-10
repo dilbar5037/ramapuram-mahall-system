@@ -1600,8 +1600,8 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
                           required: true,
                           hint: 'Family head name',
                           helperText: _completeness?['has_head_member'] == true
-                              ? 'Synchronized with your registered Household Head member.'
-                              : 'Must match the Full Name on your Household Head member record.',
+                              ? 'Edits rename the current Household Head member only. To make a different member Household Head, use Change Household Head in Family Members.'
+                              : 'Must match the Full Name on your Household Head member record. This edits the name text only and does not transfer Head designation.',
                         ),
                         _field(
                           controller: _fatherNameController,

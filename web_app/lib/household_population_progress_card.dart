@@ -13,6 +13,7 @@ class HouseholdProgressSummary {
   final bool householdComplete;
   final bool isComplete;
   final int incompleteMemberCount;
+  final int legacyHeaMemberCount;
 
   const HouseholdProgressSummary({
     required this.isVerified,
@@ -26,6 +27,7 @@ class HouseholdProgressSummary {
     required this.householdComplete,
     required this.isComplete,
     this.incompleteMemberCount = 0,
+    this.legacyHeaMemberCount = 0,
   });
 
   const HouseholdProgressSummary.unverified()
@@ -39,7 +41,8 @@ class HouseholdProgressSummary {
       membersValid = false,
       householdComplete = false,
       isComplete = false,
-      incompleteMemberCount = 0;
+      incompleteMemberCount = 0,
+      legacyHeaMemberCount = 0;
 
   static int? _parseWholeInt(dynamic raw, {required int min}) {
     if (raw is int) return raw >= min ? raw : null;
@@ -78,6 +81,8 @@ class HouseholdProgressSummary {
       min: 0,
     );
     final headCount = _parseWholeInt(completeness['head_member_count'], min: 0);
+    final legacyHea =
+        _parseWholeInt(completeness['legacy_hea_member_count'], min: 0) ?? 0;
     if (actual == null || incomplete == null || headCount == null) {
       return const HouseholdProgressSummary.unverified();
     }
@@ -151,6 +156,7 @@ class HouseholdProgressSummary {
       householdComplete: rawHouseholdComplete == true,
       isComplete: rawIsComplete == true,
       incompleteMemberCount: incomplete,
+      legacyHeaMemberCount: legacyHea,
     );
   }
 }
@@ -406,11 +412,24 @@ class HouseholdPopulationProgressCard extends StatelessWidget {
     final String badgeText;
     final String statusHeadline;
 
+    final int legacyHeaCount = summary.legacyHeaMemberCount;
+    final int otherIncompleteCount =
+        (summary.incompleteMemberCount - legacyHeaCount)
+            .clamp(0, summary.incompleteMemberCount);
+    final String legacyHeaPhrase =
+        '$legacyHeaCount ${legacyHeaCount == 1 ? 'member has an incomplete "hea" relationship' : 'members have incomplete "hea" relationships'}';
+    final String mixedDetailsPhrase = otherIncompleteCount > 0
+        ? ' and $otherIncompleteCount other ${otherIncompleteCount == 1 ? 'member needs' : 'members need'} required details'
+        : '';
+
     if (!hasExpected) {
       accentColor = _amber;
       badgeBg = _amberSoft;
       badgeText = 'Count not set';
-      if (!summary.hasHeadMember) {
+      if (legacyHeaCount > 0) {
+        statusHeadline =
+            '$legacyHeaPhrase$mixedDetailsPhrase — resolve in Members (expected count not yet recorded).';
+      } else if (!summary.hasHeadMember) {
         statusHeadline =
             'Household Head record is missing and expected count is not set.';
       } else if (!headReady) {
@@ -437,7 +456,10 @@ class HouseholdPopulationProgressCard extends StatelessWidget {
       accentColor = _amber;
       badgeBg = _amberSoft;
       badgeText = 'Count matched — incomplete';
-      if (!summary.hasHeadMember) {
+      if (legacyHeaCount > 0) {
+        statusHeadline =
+            'Count reached $actual / $expected, but $legacyHeaPhrase$mixedDetailsPhrase — update the "hea" relationship in Members.';
+      } else if (!summary.hasHeadMember) {
         statusHeadline =
             'Count reached $actual / $expected, but Household Head record is missing.';
       } else if (!summary.headMemberValid) {
@@ -456,6 +478,12 @@ class HouseholdPopulationProgressCard extends StatelessWidget {
         statusHeadline =
             'Count matched ($actual / $expected) — overall household checks still need attention.';
       }
+    } else if (legacyHeaCount > 0) {
+      accentColor = _amber;
+      badgeBg = _amberSoft;
+      badgeText = 'Legacy "hea" fix needed';
+      statusHeadline =
+          '$legacyHeaPhrase$mixedDetailsPhrase — update the "hea" relationship in Members.';
     } else if (!summary.hasHeadMember) {
       accentColor = _amber;
       badgeBg = _amberSoft;

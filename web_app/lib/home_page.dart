@@ -651,6 +651,23 @@ class _HomePageState extends State<HomePage> {
     final int incompleteMemberCount = hasValidCompleteness
         ? (_toWholeInt(completeness['incomplete_member_count'], min: 0) ?? 0)
         : 0;
+    final int legacyHeaCount = hasValidCompleteness
+        ? (_toWholeInt(completeness['legacy_hea_member_count'], min: 0) ?? 0)
+        : 0;
+    final bool hasLegacyHeadMissingField =
+        hasValidCompleteness &&
+        completeness['missing_fields'] is List &&
+        (completeness['missing_fields'] as List).any(
+          (item) => item?.toString().trim() == 'legacy_head_relation',
+        );
+    final bool hasUnresolvedLegacyHea =
+        legacyHeaCount > 0 || hasLegacyHeadMissingField;
+    final int otherIncompleteCount = hasValidCompleteness
+        ? (incompleteMemberCount - legacyHeaCount).clamp(
+            0,
+            incompleteMemberCount,
+          )
+        : 0;
     final bool membersValid =
         hasValidCompleteness &&
         completeness['members_valid'] == true &&
@@ -749,7 +766,18 @@ class _HomePageState extends State<HomePage> {
         icon = Icons.check_circle_outline_rounded;
         badgeText = 'Pending review';
         headline = 'Pending review';
-        if (incompleteMemberCount > 0 || (actualCount > 0 && !membersValid)) {
+        if (hasUnresolvedLegacyHea) {
+          if (legacyHeaCount > 0 && otherIncompleteCount > 0) {
+            message =
+                '$legacyHeaCount family member${legacyHeaCount == 1 ? '' : 's'} ${legacyHeaCount == 1 ? 'has' : 'have'} an incomplete "hea" relationship and $otherIncompleteCount other member${otherIncompleteCount == 1 ? ' is' : 's are'} missing Full Name or Gender. Tap View / Manage Members to resolve them.';
+          } else if (legacyHeaCount > 0) {
+            message =
+                '$legacyHeaCount family member${legacyHeaCount == 1 ? '' : 's'} ${legacyHeaCount == 1 ? 'has' : 'have'} an incomplete "hea" relationship. Tap View / Manage Members to set their family relationship or Household Head status.';
+          } else {
+            message =
+                'One or more family members have an incomplete "hea" relationship. Tap View / Manage Members to set their family relationship or Household Head status.';
+          }
+        } else if (incompleteMemberCount > 0 || (actualCount > 0 && !membersValid)) {
           final countLabel = incompleteMemberCount > 0
               ? '$incompleteMemberCount family member${incompleteMemberCount == 1 ? '' : 's'} ${incompleteMemberCount == 1 ? 'is' : 'are'} missing'
               : 'One or more family members are missing';
@@ -795,9 +823,33 @@ class _HomePageState extends State<HomePage> {
       icon = Icons.info_outline_rounded;
       badgeText = 'Incomplete';
       headline = 'Incomplete — missing information';
-      if (allMembersEntered && headReady) {
+      if (allMembersEntered && headReady && !hasUnresolvedLegacyHea) {
         message =
             'All household members entered. Complete remaining House Details so your household moves to Pending review automatically.';
+      } else if (hasUnresolvedLegacyHea) {
+        late final String fieldMessage;
+        if (legacyHeaCount > 0 && otherIncompleteCount > 0) {
+          fieldMessage =
+              '$legacyHeaCount family member${legacyHeaCount == 1 ? '' : 's'} ${legacyHeaCount == 1 ? 'has' : 'have'} an incomplete "hea" relationship and $otherIncompleteCount other member${otherIncompleteCount == 1 ? '' : 's'} missing Full Name or Gender. Open View / Manage Members to resolve them.';
+        } else if (legacyHeaCount > 0) {
+          fieldMessage =
+              '$legacyHeaCount family member${legacyHeaCount == 1 ? '' : 's'} ${legacyHeaCount == 1 ? 'has' : 'have'} an incomplete "hea" relationship. Open View / Manage Members to update their relationship or set Household Head.';
+        } else if (incompleteMemberCount > 0) {
+          fieldMessage =
+              'One or more family members have an incomplete "hea" relationship or missing Full Name/Gender. Open View / Manage Members to resolve them.';
+        } else {
+          fieldMessage =
+              'One or more family members have an incomplete "hea" relationship. Open View / Manage Members to update their relationship or set Household Head.';
+        }
+        if (expectedCount == null) {
+          message =
+              '$fieldMessage\nAlso set Expected Number of Members in House Details.';
+        } else if (actualCount != expectedCount) {
+          message =
+              '$fieldMessage\nMember count: $actualCount of $expectedCount expected household members entered.';
+        } else {
+          message = fieldMessage;
+        }
       } else if (incompleteMemberCount > 0 ||
           (actualCount > 0 && !membersValid)) {
         final fieldMessage = incompleteMemberCount > 0
@@ -1338,6 +1390,12 @@ class _HomePageState extends State<HomePage> {
             onAddHead:
                 progressSummary.isVerified &&
                     !progressSummary.hasHeadMember &&
+                    progressSummary.legacyHeaMemberCount == 0 &&
+                    !(_completeness?['missing_fields'] is List &&
+                        (_completeness!['missing_fields'] as List).any(
+                          (item) =>
+                              item?.toString().trim() == 'legacy_head_relation',
+                        )) &&
                     normalizedStatus == 'draft'
                 ? () => unawaited(_openAddHeadMember())
                 : null,
