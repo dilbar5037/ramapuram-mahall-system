@@ -145,7 +145,8 @@ class _MemberFormPageState extends State<MemberFormPage> {
   final _nameController = TextEditingController();
   final _dobController = TextEditingController();
   final _ageController = TextEditingController();
-  final _relationController = TextEditingController();
+  String? _selectedRelationOption;
+  final _otherRelationController = TextEditingController();
   String? _gender;
   DateTime? _dateOfBirth;
 
@@ -182,7 +183,6 @@ class _MemberFormPageState extends State<MemberFormPage> {
   bool _hasSavedInSession = false;
   bool _reloading = false;
   bool _transferringHead = false;
-  bool _submittingHeadTransfer = false;
   bool _navigatingBack = false;
   bool _forceAllowPop = false;
 
@@ -267,9 +267,30 @@ class _MemberFormPageState extends State<MemberFormPage> {
 
   bool get _isPersistedLegacyHea => _isLegacyHeaRelation(_persistedRelation);
 
+  String? get _effectiveRelationValue {
+    if (_selectedRelationOption == 'Other') {
+      return _cleanText(_otherRelationController.text);
+    }
+    return _cleanText(_selectedRelationOption);
+  }
+
+  bool get _hasIncompleteOtherRelationSelection =>
+      _selectedRelationOption == 'Other' &&
+      _cleanText(_otherRelationController.text) == null;
+
+  bool get _hasHeadInOtherRelationSelection =>
+      _selectedRelationOption == 'Other' &&
+      _isHeadRelation(_cleanText(_otherRelationController.text));
+
+  bool get _hasInvalidOtherRelationText =>
+      _selectedRelationOption == 'Other' &&
+      !(_isPersistedLegacyHea &&
+          _isLegacyHeaRelation(_otherRelationController.text)) &&
+      validateCustomMemberRelation(_otherRelationController.text) != null;
+
   bool get _hasNewLegacyHeaEntry =>
       !_isPersistedLegacyHea &&
-      _isLegacyHeaRelation(_relationController.text);
+      _isLegacyHeaRelation(_effectiveRelationValue);
 
   bool get _isDirectHeadlessPromotionAllowed =>
       _isHouseholdStatusConfirmed &&
@@ -288,17 +309,17 @@ class _MemberFormPageState extends State<MemberFormPage> {
   bool get _isPendingHeadTransfer =>
       _canSetThisMemberAsHead &&
       !_isDirectHeadlessPromotionAllowed &&
-      _isHeadRelation(_relationController.text);
+      _isHeadRelation(_effectiveRelationValue);
 
   bool get _hasUnconfirmedStatusHeadEntry =>
       !_isHouseholdStatusConfirmed &&
       (_isEditingExistingNonHeadMember || !_persistedOnServer) &&
-      _isHeadRelation(_relationController.text);
+      _isHeadRelation(_effectiveRelationValue);
 
   bool get _hasAmbiguousExistingHeadEntry =>
       _isHouseholdStatusConfirmed &&
       _hasAmbiguousHeadState &&
-      _isHeadRelation(_relationController.text);
+      _isHeadRelation(_effectiveRelationValue);
 
   bool get _hasInvalidHeadEntry =>
       _hasUnconfirmedStatusHeadEntry || _hasAmbiguousExistingHeadEntry;
@@ -328,14 +349,14 @@ class _MemberFormPageState extends State<MemberFormPage> {
   bool get _isSelectedAsHead =>
       !_hasInvalidHeadEntry &&
       !_isPendingHeadTransfer &&
-      _isHeadRelation(_relationController.text);
+      _isHeadRelation(_effectiveRelationValue);
 
   bool get _hasDuplicateHeadSelection =>
       !_hasInvalidHeadEntry &&
       !_isExistingHeadRecord &&
       !_isEditingExistingNonHeadMember &&
       (_hasOtherCanonicalHead || _legacyHeaCount > 0) &&
-      _isHeadRelation(_relationController.text);
+      _isHeadRelation(_effectiveRelationValue);
 
   bool get _hasMissingRequiredHeadName =>
       _isSelectedAsHead &&
@@ -462,16 +483,13 @@ class _MemberFormPageState extends State<MemberFormPage> {
         _headMemberId = _memberId;
       }
       _applyMemberDataToControllers(m);
-      if (_isExistingHeadRecord && _relationController.text != 'Head') {
-        _relationController.text = 'Head';
-        _lastSyncedValues['relation'] = 'Head';
-      }
     } else {
       _memberId = _generateUuidV4();
       _persistedOnServer = false;
       _rowVersion = null;
       if (widget.isAddingHead) {
-        _relationController.text = 'Head';
+        _selectedRelationOption = 'Head';
+        _otherRelationController.clear();
         if (_houseHeadName != null) {
           _nameController.text = _houseHeadName!;
         }
@@ -609,7 +627,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
   void _attachListeners() {
     _nameController.addListener(_onDebouncedTextFieldChanged);
     _ageController.addListener(_onAgeTextChanged);
-    _relationController.addListener(_onDebouncedTextFieldChanged);
+    _otherRelationController.addListener(_onDebouncedTextFieldChanged);
     _educationController.addListener(_onDebouncedTextFieldChanged);
     _occupationController.addListener(_onDebouncedTextFieldChanged);
     _madrasaController.addListener(_onDebouncedTextFieldChanged);
@@ -620,11 +638,17 @@ class _MemberFormPageState extends State<MemberFormPage> {
     );
   }
 
+  void _setRelationState(dynamic rawRelation) {
+    final mapped = resolveMemberRelationDropdownState(rawRelation);
+    _selectedRelationOption = mapped.selectedOption;
+    _otherRelationController.text = mapped.customOtherText;
+  }
+
   void _applyMemberDataToControllers(Map<String, dynamic> m) {
     _suppressTextListeners = true;
     try {
       _nameController.text = m['full_name']?.toString() ?? '';
-      _relationController.text = m['relation']?.toString() ?? '';
+      _setRelationState(m['relation']);
 
       _dateOfBirth = null;
       _dobController.clear();
@@ -726,6 +750,9 @@ class _MemberFormPageState extends State<MemberFormPage> {
   bool get _hasDeferredValidationPending =>
       _hasIncompleteOtherHealthSelection ||
       _hasInvalidManualAge ||
+      _hasIncompleteOtherRelationSelection ||
+      _hasHeadInOtherRelationSelection ||
+      _hasInvalidOtherRelationText ||
       _hasNewLegacyHeaEntry ||
       _isPendingHeadTransfer ||
       _hasInvalidHeadEntry ||
@@ -743,7 +770,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
       'gender': _gender,
       'date_of_birth': _dateOfBirth != null ? _toIsoDate(_dateOfBirth!) : null,
       'age': parsedAge,
-      'relation': _cleanText(_relationController.text),
+      'relation': _effectiveRelationValue,
       'marital_status': _maritalStatus,
       'education': _cleanText(_educationController.text),
       'occupation': _cleanText(_occupationController.text),
@@ -771,10 +798,15 @@ class _MemberFormPageState extends State<MemberFormPage> {
 
     final relText = _cleanText(current['relation']);
 
-    if (_hasNewLegacyHeaEntry) {
-      // Hold back unsaved "hea" while typing or editing "Head" so transient
-      // keystrokes never fire a 22023 SQL error, while persisted "hea" rows
-      // keep their unchanged relation so non-relation field edits still save.
+    if (_selectedRelationOption == 'Other' &&
+        (_hasIncompleteOtherRelationSelection ||
+            _hasHeadInOtherRelationSelection ||
+            _hasNewLegacyHeaEntry ||
+            _hasInvalidOtherRelationText)) {
+      // Hold back incomplete, 'Head', 'hea', or >80-char custom 'Other' text while
+      // letting persisted legacy 'hea' rows keep their unchanged relation on non-relation edits.
+      current['relation'] = _lastSyncedValues['relation'];
+    } else if (_hasNewLegacyHeaEntry) {
       current['relation'] = _lastSyncedValues['relation'];
     } else if (_isHeadRelation(relText)) {
       if (_isExistingHeadRecord) {
@@ -869,7 +901,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
     _nameController.dispose();
     _dobController.dispose();
     _ageController.dispose();
-    _relationController.dispose();
+    _otherRelationController.dispose();
     _educationController.dispose();
     _occupationController.dispose();
     _madrasaController.dispose();
@@ -1523,9 +1555,72 @@ class _MemberFormPageState extends State<MemberFormPage> {
     );
   }
 
-  Future<void> _transferHouseholdHeadForCurrentMember() async {
-    if (_transferringHead || _reloading || !_canSetThisMemberAsHead) {
+  void _handleRelationOptionChanged(String? nextOption) {
+    if (_hasVersionConflict || _transferringHead || _reloading) return;
+    final prevOption = _selectedRelationOption;
+    final prevOtherText = _otherRelationController.text;
+
+    final shouldLaunchTransfer =
+        nextOption == 'Head' &&
+        _canSetThisMemberAsHead &&
+        !_isDirectHeadlessPromotionAllowed;
+
+    if (shouldLaunchTransfer) {
+      _suppressTextListeners = true;
+      try {
+        setState(() {
+          _selectedRelationOption = 'Head';
+          _otherRelationController.clear();
+          _errorDetail = null;
+        });
+      } finally {
+        _suppressTextListeners = false;
+      }
+      _debounceTimer?.cancel();
+      unawaited(() async {
+        final outcome = await _transferHouseholdHeadForCurrentMember();
+        if (!outcome.succeeded &&
+            !outcome.reloadedFromConflict &&
+            mounted &&
+            !_isExistingHeadRecord) {
+          _suppressTextListeners = true;
+          try {
+            setState(() {
+              _selectedRelationOption = prevOption;
+              _otherRelationController.text = prevOtherText;
+            });
+          } finally {
+            _suppressTextListeners = false;
+          }
+          _onSelectionChanged();
+        }
+      }());
       return;
+    }
+
+    _suppressTextListeners = true;
+    try {
+      setState(() {
+        _selectedRelationOption = nextOption;
+        if (nextOption != 'Other') {
+          _otherRelationController.clear();
+        }
+      });
+    } finally {
+      _suppressTextListeners = false;
+    }
+    if (nextOption == 'Other' &&
+        _cleanText(_otherRelationController.text) == null) {
+      _debounceTimer?.cancel();
+      return;
+    }
+    _onSelectionChanged();
+  }
+
+  Future<({bool succeeded, bool reloadedFromConflict})>
+  _transferHouseholdHeadForCurrentMember() async {
+    if (_transferringHead || _reloading || !_canSetThisMemberAsHead) {
+      return (succeeded: false, reloadedFromConflict: false);
     }
 
     _formKey.currentState?.validate();
@@ -1536,35 +1631,35 @@ class _MemberFormPageState extends State<MemberFormPage> {
         'Enter Full Name before setting Household Head.',
         isError: true,
       );
-      return;
+      return (succeeded: false, reloadedFromConflict: false);
     }
     if (fullName.length > 150) {
       _showTransferSnack(
         'Full Name must not exceed 150 characters.',
         isError: true,
       );
-      return;
+      return (succeeded: false, reloadedFromConflict: false);
     }
     if (!_genders.contains(_gender)) {
       _showTransferSnack(
         'Select Gender (Male, Female, or Other) before setting Household Head.',
         isError: true,
       );
-      return;
+      return (succeeded: false, reloadedFromConflict: false);
     }
     if (_hasInvalidManualAge) {
       _showTransferSnack(
         'Age must be a whole number from 0 to 130 before setting Household Head.',
         isError: true,
       );
-      return;
+      return (succeeded: false, reloadedFromConflict: false);
     }
     if (_hasIncompleteOtherHealthSelection) {
       _showTransferSnack(
         'Specify "Other health condition" details before setting Household Head.',
         isError: true,
       );
-      return;
+      return (succeeded: false, reloadedFromConflict: false);
     }
     if (_dateOfBirth != null) {
       final kolkataNow = _kolkataNow();
@@ -1575,23 +1670,26 @@ class _MemberFormPageState extends State<MemberFormPage> {
           'Date of birth must represent a valid age between 0 and 130.',
           isError: true,
         );
-        return;
+        return (succeeded: false, reloadedFromConflict: false);
       }
     }
 
+    var didReloadFromConflict = false;
     setState(() => _transferringHead = true);
     try {
       _debounceTimer?.cancel();
       if (_activeWriteFuture != null) {
         await _activeWriteFuture;
       }
-      if (!mounted) return;
+      if (!mounted) {
+        return (succeeded: false, reloadedFromConflict: false);
+      }
       if (_hasVersionConflict) {
         _showTransferSnack(
           'Record changed elsewhere. Reload latest household details and try again.',
           isError: true,
         );
-        return;
+        return (succeeded: false, reloadedFromConflict: false);
       }
 
       // Flush any modified non-relation personal fields cleanly before designating
@@ -1610,26 +1708,30 @@ class _MemberFormPageState extends State<MemberFormPage> {
             'Member record changed elsewhere. Latest details must be reloaded before setting Household Head.',
             isError: true,
           );
-          return;
+          return (succeeded: false, reloadedFromConflict: false);
         } catch (error) {
           if (error is PostgrestException && error.code == '40001') {
             _showTransferSnack(
               'Member record changed elsewhere. Latest details must be reloaded before setting Household Head.',
               isError: true,
             );
-            return;
+            return (succeeded: false, reloadedFromConflict: false);
           }
           _showTransferSnack(
             'Could not save member details before setting Household Head: ${_friendlySaveError(error)}',
             isError: true,
           );
-          return;
+          return (succeeded: false, reloadedFromConflict: false);
         }
       }
 
-      if (!mounted) return;
+      if (!mounted) {
+        return (succeeded: false, reloadedFromConflict: false);
+      }
       final transferCtx = await _fetchTransferContext();
-      if (!mounted) return;
+      if (!mounted) {
+        return (succeeded: false, reloadedFromConflict: false);
+      }
 
       final ctxState = transferCtx['state']?.toString();
       if (ctxState == 'multiple_heads') {
@@ -1637,21 +1739,21 @@ class _MemberFormPageState extends State<MemberFormPage> {
           'Multiple Household Head records exist for this household. Update extra member relationships before continuing.',
           isError: true,
         );
-        return;
+        return (succeeded: false, reloadedFromConflict: false);
       }
       if (ctxState == 'head_with_legacy_hea') {
         _showTransferSnack(
           'This household has both a Household Head and incomplete "hea" member relationship(s). Update the "hea" member relationship(s) before changing Household Head.',
           isError: true,
         );
-        return;
+        return (succeeded: false, reloadedFromConflict: false);
       }
       if (ctxState == 'ambiguous_legacy_hea') {
         _showTransferSnack(
           'Multiple members have incomplete "hea" relationships. Update the extra member relationships before setting the Household Head.',
           isError: true,
         );
-        return;
+        return (succeeded: false, reloadedFromConflict: false);
       }
 
       final serverSelfVersion = parseHeadTransferPositiveRowVersion(
@@ -1672,12 +1774,15 @@ class _MemberFormPageState extends State<MemberFormPage> {
       if (newHeadVersion == null) {
         await _reloadLatestFromServer();
         unawaited(_loadHouseCompletionStatus());
-        if (!mounted) return;
+        didReloadFromConflict = true;
+        if (!mounted) {
+          return (succeeded: false, reloadedFromConflict: true);
+        }
         _showTransferSnack(
           'Member metadata changed. Latest details loaded — please try again.',
           isError: true,
         );
-        return;
+        return (succeeded: false, reloadedFromConflict: true);
       }
 
       final rawHead = transferCtx['current_head'];
@@ -1738,12 +1843,15 @@ class _MemberFormPageState extends State<MemberFormPage> {
             (currentHead != null && currentHeadId != prevHeadId)) {
           await _reloadLatestFromServer();
           unawaited(_loadHouseCompletionStatus());
-          if (!mounted) return;
+          didReloadFromConflict = true;
+          if (!mounted) {
+            return (succeeded: false, reloadedFromConflict: true);
+          }
           _showTransferSnack(
             'Household Head metadata changed. Latest details loaded — please try again.',
             isError: true,
           );
-          return;
+          return (succeeded: false, reloadedFromConflict: true);
         }
         input = await showHouseholdHeadTransferDialog(
           context: context,
@@ -1754,9 +1862,10 @@ class _MemberFormPageState extends State<MemberFormPage> {
         );
       }
 
-      if (input == null || !mounted) return;
+      if (input == null || !mounted) {
+        return (succeeded: false, reloadedFromConflict: false);
+      }
 
-      setState(() => _submittingHeadTransfer = true);
       final Map<String, dynamic> rpcMap;
       if (MemberFormPage.testTransferHeadHandler != null) {
         rpcMap = await MemberFormPage.testTransferHeadHandler!(
@@ -1798,7 +1907,9 @@ class _MemberFormPageState extends State<MemberFormPage> {
         );
       }
 
-      if (!mounted) return;
+      if (!mounted) {
+        return (succeeded: true, reloadedFromConflict: false);
+      }
       final nextVersion =
           parseHeadTransferPositiveRowVersion(
             rpcMap['new_head'] is Map
@@ -1817,7 +1928,8 @@ class _MemberFormPageState extends State<MemberFormPage> {
           _legacyHeaCount = 0;
           _legacyHeaMemberId = null;
           _rowVersion = nextVersion;
-          _relationController.text = 'Head';
+          _selectedRelationOption = 'Head';
+          _otherRelationController.clear();
           _lastSyncedValues = _captureRawValues();
           _hasSavedInSession = true;
           _errorDetail = null;
@@ -1839,23 +1951,26 @@ class _MemberFormPageState extends State<MemberFormPage> {
         'Household Head updated to ${input.newHeadFullName}',
         isError: false,
       );
+      return (succeeded: true, reloadedFromConflict: false);
     } catch (error) {
       if (isResidentTransferVersionConflict(error)) {
         try {
           await _reloadLatestFromServer();
           unawaited(_loadHouseCompletionStatus());
+          didReloadFromConflict = true;
         } catch (_) {}
       }
-      if (!mounted) return;
-      _showTransferSnack(
-        safeResidentTransferErrorMessage(error),
-        isError: true,
-      );
+      if (mounted) {
+        _showTransferSnack(
+          safeResidentTransferErrorMessage(error),
+          isError: true,
+        );
+      }
+      return (succeeded: false, reloadedFromConflict: didReloadFromConflict);
     } finally {
       if (mounted) {
         setState(() {
           _transferringHead = false;
-          _submittingHeadTransfer = false;
         });
       }
     }
@@ -1904,15 +2019,6 @@ class _MemberFormPageState extends State<MemberFormPage> {
             _houseHeadName = null;
           }
           _applyMemberDataToControllers(latest);
-          if (_isExistingHeadRecord && _relationController.text != 'Head') {
-            _suppressTextListeners = true;
-            try {
-              _relationController.text = 'Head';
-              _lastSyncedValues['relation'] = 'Head';
-            } finally {
-              _suppressTextListeners = false;
-            }
-          }
           _feedbackState = _MemberAutosaveState.saved;
           _hasSavedInSession = true;
         });
@@ -1992,12 +2098,22 @@ class _MemberFormPageState extends State<MemberFormPage> {
             !isDeferredHealth &&
             !isInvalidAge &&
             _hasNewLegacyHeaEntry;
+        final isIncompleteOtherRelation =
+            !isConflict &&
+            _feedbackState != _MemberAutosaveState.error &&
+            !isDeferredHealth &&
+            !isInvalidAge &&
+            !isNewLegacyHea &&
+            (_hasIncompleteOtherRelationSelection ||
+                _hasHeadInOtherRelationSelection ||
+                _hasInvalidOtherRelationText);
         final isPendingHeadTransfer =
             !isConflict &&
             _feedbackState != _MemberAutosaveState.error &&
             !isDeferredHealth &&
             !isInvalidAge &&
             !isNewLegacyHea &&
+            !isIncompleteOtherRelation &&
             _isPendingHeadTransfer;
         final isInvalidHeadEntry =
             !isConflict &&
@@ -2005,6 +2121,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
             !isDeferredHealth &&
             !isInvalidAge &&
             !isNewLegacyHea &&
+            !isIncompleteOtherRelation &&
             !isPendingHeadTransfer &&
             _hasInvalidHeadEntry;
         final isDuplicateHead =
@@ -2013,6 +2130,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
             !isDeferredHealth &&
             !isInvalidAge &&
             !isNewLegacyHea &&
+            !isIncompleteOtherRelation &&
             !isPendingHeadTransfer &&
             !isInvalidHeadEntry &&
             _hasDuplicateHeadSelection;
@@ -2022,6 +2140,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
             !isDeferredHealth &&
             !isInvalidAge &&
             !isNewLegacyHea &&
+            !isIncompleteOtherRelation &&
             !isPendingHeadTransfer &&
             !isInvalidHeadEntry &&
             !isDuplicateHead &&
@@ -2032,6 +2151,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
             !isDeferredHealth &&
             !isInvalidAge &&
             !isNewLegacyHea &&
+            !isIncompleteOtherRelation &&
             !isPendingHeadTransfer &&
             !isInvalidHeadEntry &&
             !isDuplicateHead &&
@@ -2064,14 +2184,22 @@ class _MemberFormPageState extends State<MemberFormPage> {
         } else if (isNewLegacyHea) {
           dialogTitle = 'Incomplete Relationship ("hea")';
           dialogBody =
-              'Relationship "hea" is incomplete and was not saved. Finish typing "Head" or enter the member\'s full family relationship.\n\n'
+              'Relationship "hea" is incomplete and was not saved. Select "Head" or enter the member\'s full family relationship.\n\n'
               'Stay to complete the relationship or leave without saving that entry?';
+          stayLabel = 'Stay & Edit';
+        } else if (isIncompleteOtherRelation) {
+          dialogTitle = 'Specify Relationship';
+          dialogBody = _hasHeadInOtherRelationSelection
+              ? 'Select "Head" directly from Relation to Head instead of typing "Head" under Other.\n\n'
+                    'Stay to update the relationship or leave without saving that entry?'
+              : 'Enter the relationship details for "Other" so it can be saved.\n\n'
+                    'Stay to specify the relationship or leave without saving that entry?';
           stayLabel = 'Stay & Edit';
         } else if (isPendingHeadTransfer) {
           dialogTitle = 'Confirm Household Head Change';
           dialogBody =
-              'Confirm "Set as Household Head" to designate this member as Household Head and save your changes.\n\n'
-              'Stay to confirm, or leave without applying these changes?';
+              'Confirm the Household Head transfer to designate this member as Household Head and save your changes.\n\n'
+              'Stay to update the relationship, or leave without applying these changes?';
           stayLabel = 'Stay & Confirm';
         } else if (isInvalidHeadEntry) {
           dialogTitle = _hasUnconfirmedStatusHeadEntry
@@ -2179,6 +2307,9 @@ class _MemberFormPageState extends State<MemberFormPage> {
 
     final hasBlockedHeadEntry =
         _hasNewLegacyHeaEntry ||
+        _hasIncompleteOtherRelationSelection ||
+        _hasHeadInOtherRelationSelection ||
+        _hasInvalidOtherRelationText ||
         _hasInvalidHeadEntry ||
         _hasDuplicateHeadSelection;
     final pendingHeadTransfer = _isPendingHeadTransfer;
@@ -2199,13 +2330,13 @@ class _MemberFormPageState extends State<MemberFormPage> {
           borderColor = const Color(0xFFFDE68A);
           textColor = const Color(0xFFB45309);
           icon = Icons.verified_user_outlined;
-          title = 'Confirm Set as Household Head to save changes';
+          title = 'Confirm Household Head change to save';
         } else if (hasBlockedHeadEntry) {
           bgColor = const Color(0xFFFFFBEB);
           borderColor = const Color(0xFFFDE68A);
           textColor = const Color(0xFFB45309);
           icon = Icons.warning_amber_rounded;
-          title = _hasNewLegacyHeaEntry
+          title = _hasNewLegacyHeaEntry || _hasIncompleteOtherRelationSelection
               ? 'Incomplete relationship not saved'
               : 'Head change not saved';
         } else if (_feedbackState == _MemberAutosaveState.pending) {
@@ -2248,21 +2379,27 @@ class _MemberFormPageState extends State<MemberFormPage> {
         : (_hasInvalidManualAge
               ? 'Age must be 0–130 before that field can save.'
               : (_hasNewLegacyHeaEntry
-                    ? 'Relationship "hea" is incomplete and cannot be saved. Finish typing "Head" or enter a full family relationship.'
-                    : (pendingHeadTransfer
-                          ? 'Tap "Set as Household Head" below to designate this member as Household Head and save your changes.'
-                          : (headConversionHint ??
-                                (_hasDuplicateHeadSelection
-                                      ? (_anotherMemberIsHead
-                                            ? 'This household already has a Household Head. Choose another relation (e.g. Wife, Son, Daughter).'
-                                            : 'A member with incomplete "hea" relationship already exists. Update or set that member as Household Head instead.')
-                                      : (_hasMissingRequiredHeadName
-                                            ? 'Household Head Full Name is required.'
-                                            : (_hasMissingRequiredPostSubmitCore
-                                                  ? (_persistedOnServer
-                                                        ? 'Full Name and Gender are required once in Pending review or Approved.'
-                                                        : 'Enter both Full Name and Gender to add this member to a Pending review or Approved household.')
-                                                  : null)))))));
+                    ? 'Relationship "hea" is incomplete and cannot be saved. Select "Head" or enter a full family relationship.'
+                    : (_hasIncompleteOtherRelationSelection
+                          ? 'Specify the relationship above before saving.'
+                          : (_hasHeadInOtherRelationSelection
+                                ? 'Select "Head" directly from Relation to Head instead of typing "Head" under Other.'
+                                : (_hasInvalidOtherRelationText
+                                      ? 'Specify a valid relationship (max 80 characters) to save.'
+                                      : (pendingHeadTransfer
+                                            ? 'Select "Head" when ready to confirm the Household Head transfer, or choose a family relationship.'
+                                            : (headConversionHint ??
+                                                  (_hasDuplicateHeadSelection
+                                                        ? (_anotherMemberIsHead
+                                                              ? 'This household already has a Household Head. Choose another relation (e.g. Wife, Son, Daughter).'
+                                                              : 'A member with incomplete "hea" relationship already exists. Update or set that member as Household Head instead.')
+                                                        : (_hasMissingRequiredHeadName
+                                                              ? 'Household Head Full Name is required.'
+                                                              : (_hasMissingRequiredPostSubmitCore
+                                                                    ? (_persistedOnServer
+                                                                          ? 'Full Name and Gender are required once in Pending review or Approved.'
+                                                                          : 'Enter both Full Name and Gender to add this member to a Pending review or Approved household.')
+                                                                    : null))))))))));
 
     final incompleteCount =
         (_completeness?['incomplete_member_count'] as num?)?.toInt() ?? 0;
@@ -2476,6 +2613,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
   }
 
   Widget _field({
+    Key? fieldKey,
     required TextEditingController controller,
     required String label,
     required IconData icon,
@@ -2498,6 +2636,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
         children: [
           _fieldLabel(label, required: required),
           TextFormField(
+            key: fieldKey,
             controller: controller,
             readOnly: readOnly,
             onTap: onTap,
@@ -2592,7 +2731,6 @@ class _MemberFormPageState extends State<MemberFormPage> {
             style: const TextStyle(fontSize: 14, color: Color(0xFF111827)),
             dropdownColor: Colors.white,
             borderRadius: BorderRadius.circular(16),
-            menuMaxHeight: 320,
             icon: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -2943,252 +3081,124 @@ class _MemberFormPageState extends State<MemberFormPage> {
     );
   }
   Widget _buildRelationSection() {
-    return ValueListenableBuilder<TextEditingValue>(
-      valueListenable: _relationController,
-      builder: (context, relValue, _) {
-        final invalidNewLegacyHea = _hasNewLegacyHeaEntry;
-        final invalidHeadEntry = _hasInvalidHeadEntry;
-        final duplicateHead =
-            !invalidHeadEntry && _hasDuplicateHeadSelection;
-        final pendingHeadTransfer = _isPendingHeadTransfer;
-        final canOfferTransferButton = _canSetThisMemberAsHead;
-        final hasRelationError =
-            invalidNewLegacyHea || invalidHeadEntry || duplicateHead;
+    final invalidNewLegacyHea = _hasNewLegacyHeaEntry;
+    final invalidHeadEntry = _hasInvalidHeadEntry;
+    final duplicateHead = !invalidHeadEntry && _hasDuplicateHeadSelection;
+    final invalidOtherHead = _hasHeadInOtherRelationSelection;
+    final hasRelationError =
+        invalidNewLegacyHea ||
+        invalidHeadEntry ||
+        duplicateHead ||
+        invalidOtherHead;
 
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _field(
-              controller: _relationController,
-              label: 'Relation to Head',
-              icon: Icons.family_restroom_rounded,
-              hint: 'Head, Wife, Son, Daughter, Brother, Nephew, Uncle...',
-              helperText: hasRelationError || pendingHeadTransfer
-                  ? null
-                  : (_isExistingHeadRecord
-                        ? 'Currently Household Head. Edit to another relationship (e.g. Father, Late, Spouse) to step down or reassign Head.'
-                        : (_isDirectHeadlessPromotionAllowed
-                              ? 'No Household Head is currently set. Enter Head to assign them directly, or enter their family relationship.'
-                              : (canOfferTransferButton
-                                    ? 'Enter their family relationship, or tap "Set as Household Head" below.'
-                                    : 'Enter Head for the household head. For other members, enter their actual relationship to the household head.'))),
-              validator: (_) {
-                if (invalidNewLegacyHea) {
-                  return 'Relationship cannot be incomplete "hea". Enter "Head" or a full family relationship.';
-                }
-                if (_hasUnconfirmedStatusHeadEntry) {
-                  return _isHouseholdStatusLoading
-                      ? 'Household status must finish loading before saving a Household Head.'
-                      : 'Household status could not be verified before saving a Household Head.';
-                }
-                if (_hasAmbiguousExistingHeadEntry) {
-                  return _headEntryHintMessage();
-                }
-                if (duplicateHead) {
-                  return 'Only one Household Head is allowed per household.';
-                }
-                return null;
-              },
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _dropdown(
+          fieldKey: const ValueKey('member_relation_dropdown'),
+          label: 'Relation to Head',
+          icon: Icons.family_restroom_rounded,
+          hint: 'Select relationship',
+          items: memberRelationDropdownOptions,
+          value: _selectedRelationOption,
+          onChanged: _handleRelationOptionChanged,
+        ),
+        if (_selectedRelationOption == 'Other')
+          _field(
+            fieldKey: const ValueKey('member_relation_other_field'),
+            controller: _otherRelationController,
+            label: 'Specify Relationship',
+            icon: Icons.edit_note_rounded,
+            required: true,
+            hint: 'e.g. Grandfather, Nephew, Late...',
+            textCapitalization: TextCapitalization.words,
+            validator: (val) => _isPersistedLegacyHea && _isLegacyHeaRelation(val)
+                ? null
+                : validateCustomMemberRelation(val),
+          ),
+        if (_isPersistedLegacyHea &&
+            _isHouseholdStatusConfirmed &&
+            !hasRelationError)
+          Container(
+            key: const ValueKey('legacy_hea_member_notice'),
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: 8,
             ),
-            if (_isPersistedLegacyHea &&
-                _isHouseholdStatusConfirmed &&
-                !pendingHeadTransfer &&
-                !hasRelationError)
-              Container(
-                key: const ValueKey('legacy_hea_member_notice'),
-                margin: const EdgeInsets.only(bottom: 10),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 8,
-                ),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFFFFBEB),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: const Color(0xFFFDE68A)),
-                ),
-                child: Text(
-                  canOfferTransferButton
-                      ? 'This member currently has an incomplete "hea" relationship. Tap "Set as Household Head" below to set them as Head, or enter their family relationship above.'
-                      : 'This member currently has an incomplete "hea" relationship alongside an existing Household Head. Enter their actual family relationship above (for example, Father, Mother, Spouse, Son, or Daughter).',
-                  style: const TextStyle(
-                    fontSize: 12,
-                    color: Color(0xFF92400E),
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFFFBEB),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFFFDE68A)),
+            ),
+            child: Text(
+              _canSetThisMemberAsHead
+                  ? 'This member currently has an incomplete "hea" relationship. Select "Head" in Relation to Head to set them as Head, or specify their family relationship above.'
+                  : 'This member currently has an incomplete "hea" relationship alongside an existing Household Head. Select or specify their actual family relationship above (for example, Father, Mother, Spouse, Son, or Daughter).',
+              style: const TextStyle(
+                fontSize: 12,
+                color: Color(0xFF92400E),
+                fontWeight: FontWeight.w500,
               ),
-            if (pendingHeadTransfer)
-              Container(
-                key: const ValueKey('pending_head_transfer_card'),
-                margin: const EdgeInsets.only(bottom: 10),
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFE8F5E9),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: _green.withValues(alpha: 0.35)),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        const Icon(
-                          Icons.verified_user_outlined,
-                          size: 18,
-                          color: _green,
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            _anotherMemberIsHead
-                                ? 'Change Household Head'
-                                : 'Set as Household Head',
-                            style: const TextStyle(
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w700,
-                              color: _green,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      _anotherMemberIsHead
-                          ? 'Designating this member as Head requires selecting the previous Head\'s new family relationship and confirming. The previous Head remains in the household as an ordinary member.'
-                          : 'Designate this member as the Household Head cleanly without creating a duplicate member or altering expected member count.',
-                      style: const TextStyle(
-                        fontSize: 12,
-                        height: 1.35,
-                        color: Color(0xFF1B5E20),
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    SizedBox(
-                      width: double.infinity,
-                      child: ElevatedButton.icon(
-                        key: const ValueKey('member_form_transfer_head_button'),
-                        onPressed: (_transferringHead || _reloading)
-                            ? null
-                            : _transferHouseholdHeadForCurrentMember,
-                        icon: _submittingHeadTransfer
-                            ? const SizedBox(
-                                width: 16,
-                                height: 16,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: Colors.white,
-                                ),
-                              )
-                            : const Icon(Icons.verified_user_outlined, size: 18),
-                        label: Text(
-                          _submittingHeadTransfer
-                              ? 'Updating…'
-                              : 'Set as Household Head',
-                        ),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: _green,
-                          foregroundColor: Colors.white,
-                          elevation: 0,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              )
-            else if (canOfferTransferButton)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 10),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: OutlinedButton.icon(
-                    key: const ValueKey('member_form_transfer_head_button'),
-                    onPressed: (_transferringHead || _reloading)
-                        ? null
-                        : _transferHouseholdHeadForCurrentMember,
-                    icon: _submittingHeadTransfer
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: _green,
-                            ),
-                          )
-                        : const Icon(Icons.verified_user_outlined, size: 18),
-                    label: Text(
-                      _submittingHeadTransfer
-                          ? 'Updating…'
-                          : 'Set as Household Head',
-                    ),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: _green,
-                      side: BorderSide(color: _green.withValues(alpha: 0.45)),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                    ),
-                  ),
-                ),
+            ),
+          ),
+        if (hasRelationError)
+          Container(
+            key: ValueKey(
+              invalidNewLegacyHea
+                  ? 'invalid_legacy_hea_entry_banner'
+                  : (invalidHeadEntry
+                        ? 'invalid_head_conversion_error_banner'
+                        : (invalidOtherHead
+                              ? 'invalid_other_relation_head_banner'
+                              : 'duplicate_head_error_banner')),
+            ),
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFFEBEE),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: const Color(0xFFC62828).withValues(alpha: 0.4),
               ),
-            if (hasRelationError)
-              Container(
-                key: ValueKey(
-                  invalidNewLegacyHea
-                      ? 'invalid_legacy_hea_entry_banner'
-                      : (invalidHeadEntry
-                            ? 'invalid_head_conversion_error_banner'
-                            : 'duplicate_head_error_banner'),
+            ),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.error_outline_rounded,
+                  size: 17,
+                  color: Color(0xFFC62828),
                 ),
-                margin: const EdgeInsets.only(bottom: 10),
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFFFEBEE),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: const Color(0xFFC62828).withValues(alpha: 0.4),
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    const Icon(
-                      Icons.error_outline_rounded,
-                      size: 17,
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    invalidNewLegacyHea
+                        ? 'Relationship cannot be incomplete "hea". Enter a full family relationship.'
+                        : (invalidOtherHead
+                              ? 'Select "Head" directly from the Relation to Head dropdown above instead.'
+                              : (_headEntryHintMessage() ??
+                                    'This household already has a Household Head. Choose another relation (e.g. Father, Mother, Spouse, Son, Daughter) before saving.')),
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
                       color: Color(0xFFC62828),
                     ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        invalidNewLegacyHea
-                            ? 'Relationship cannot be incomplete "hea". Finish typing "Head" or enter a full family relationship.'
-                            : (_headEntryHintMessage() ??
-                                  'This household already has a Household Head. Change Relation to Head (e.g. Wife, Son, Daughter) before saving.'),
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: Color(0xFFC62828),
-                        ),
-                      ),
-                    ),
-                    if (_hasUnconfirmedStatusHeadEntry &&
-                        _houseStatusLoadState == _HouseStatusLoadState.failed)
-                      TextButton(
-                        onPressed: _loadHouseCompletionStatus,
-                        style: TextButton.styleFrom(
-                          foregroundColor: const Color(0xFFC62828),
-                          visualDensity: VisualDensity.compact,
-                        ),
-                        child: const Text('Retry'),
-                      ),
-                  ],
+                  ),
                 ),
-              ),
-          ],
-        );
-      },
+                if (_hasUnconfirmedStatusHeadEntry &&
+                    _houseStatusLoadState == _HouseStatusLoadState.failed)
+                  TextButton(
+                    onPressed: _loadHouseCompletionStatus,
+                    style: TextButton.styleFrom(
+                      foregroundColor: const Color(0xFFC62828),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    child: const Text('Retry'),
+                  ),
+              ],
+            ),
+          ),
+      ],
     );
   }
 }

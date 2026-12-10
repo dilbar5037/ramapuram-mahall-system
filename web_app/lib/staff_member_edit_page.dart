@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'health_conditions_section.dart';
+import 'household_head_transfer_dialog.dart';
 
 class StaffMemberSaveConflictException implements Exception {
   const StaffMemberSaveConflictException(this.message, {this.appCode});
@@ -89,7 +90,8 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
   final _fullNameController = TextEditingController();
   final _dobController = TextEditingController();
   final _ageController = TextEditingController();
-  final _relationController = TextEditingController();
+  String? _selectedRelationOption;
+  final _otherRelationController = TextEditingController();
   final _educationController = TextEditingController();
   final _occupationController = TextEditingController();
   final _madrasaController = TextEditingController();
@@ -127,7 +129,7 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
     for (final controller in [
       _fullNameController,
       _ageController,
-      _relationController,
+      _otherRelationController,
       _educationController,
       _occupationController,
       _madrasaController,
@@ -145,7 +147,7 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
     _fullNameController.dispose();
     _dobController.dispose();
     _ageController.dispose();
-    _relationController.dispose();
+    _otherRelationController.dispose();
     _educationController.dispose();
     _occupationController.dispose();
     _madrasaController.dispose();
@@ -191,9 +193,6 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
 
   static bool _isHeadRelation(String? value) =>
       value != null && value.trim().toLowerCase() == 'head';
-
-  static bool _isLegacyHeaRelation(String? value) =>
-      value != null && value.trim().toLowerCase() == 'hea';
 
   DateTime _kolkataToday() {
     final now = StaffMemberEditPage.testCurrentTimeProvider != null
@@ -256,7 +255,11 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
       _ageController.text = '';
     }
 
-    _relationController.text = _clean(member['relation']) ?? '';
+    final mappedRelation = resolveMemberRelationDropdownState(
+      member['relation'],
+    );
+    _selectedRelationOption = mappedRelation.selectedOption;
+    _otherRelationController.text = mappedRelation.customOtherText;
 
     final ms = _clean(member['marital_status']);
     _maritalStatus = ms != null && _maritalOptions.contains(ms) ? ms : null;
@@ -285,10 +288,9 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
   }
 
   Map<String, dynamic> _captureCurrentValues() {
-    final rel = _clean(_relationController.text);
-    final normalizedRel = rel == null
-        ? null
-        : (_isHeadRelation(rel) ? 'Head' : rel);
+    final String? resolvedRelation = _selectedRelationOption == 'Other'
+        ? _clean(_otherRelationController.text)
+        : _clean(_selectedRelationOption);
 
     int? resolvedAge;
     if (_dateOfBirth != null) {
@@ -308,7 +310,7 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
       'gender': _gender,
       'date_of_birth': _dateOfBirth != null ? _toIsoDate(_dateOfBirth!) : null,
       'age': resolvedAge,
-      'relation': normalizedRel,
+      'relation': resolvedRelation,
       'marital_status': _maritalStatus,
       'education': _clean(_educationController.text),
       'occupation': _clean(_occupationController.text),
@@ -336,7 +338,16 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
     return changes;
   }
 
-  bool get _hasUnsavedChanges => _computeChangedFields().isNotEmpty;
+  bool get _hasRelationUiSelectionDifference {
+    final baselineOption =
+        resolveMemberRelationDropdownState(
+          _baselineValues['relation'],
+        ).selectedOption;
+    return _selectedRelationOption != baselineOption;
+  }
+
+  bool get _hasUnsavedChanges =>
+      _computeChangedFields().isNotEmpty || _hasRelationUiSelectionDifference;
 
   Future<void> _pickDateOfBirth() async {
     if (_saving || _reloading) return;
@@ -721,6 +732,7 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
     required ValueChanged<String?> onChanged,
     bool required = false,
     String? hint,
+    String? helperText,
     Widget? suffixIcon,
     String? Function(String?)? validator,
   }) {
@@ -757,6 +769,8 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
                   )
                 : null,
             decoration: InputDecoration(
+              helperText: helperText,
+              helperMaxLines: 3,
               prefixIcon: Icon(icon, color: _green, size: 18),
               filled: true,
               fillColor: const Color(0xFFF9FAFB),
@@ -1095,26 +1109,62 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
                       return null;
                     },
                   ),
-                  _textField(
-                    fieldKey: const ValueKey('staff_member_edit_relation'),
-                    controller: _relationController,
+                  _dropdownField(
+                    fieldKey: const ValueKey(
+                      'staff_member_edit_relation_dropdown',
+                    ),
                     label: 'Relation to Head',
                     icon: Icons.family_restroom_rounded,
-                    hint: 'Head, Wife, Son, Daughter, Father, Mother, Late...',
+                    value: _selectedRelationOption,
+                    items: memberRelationDropdownOptions,
+                    hint: 'Select relationship',
                     helperText: baselineWasHead
-                        ? 'Currently Household Head. Edit (e.g. Father, Late, Spouse) to step down or reassign Head without deleting this member.'
-                        : 'Enter Head to assign Household Head (when headless), or enter family relationship.',
-                    validator: (val) {
-                      final cleaned = _clean(val);
-                      if (cleaned != null && cleaned.length > 100) {
-                        return 'Relation must not exceed 100 characters';
-                      }
-                      if (_isLegacyHeaRelation(cleaned)) {
-                        return 'Relationship cannot be incomplete "hea". Enter "Head" or a full family relationship.';
-                      }
-                      return null;
+                        ? 'Currently Household Head. Change relationship (e.g. Father or Other) to step down without deleting this member.'
+                        : (_selectedRelationOption == 'Head'
+                              ? 'Promotes directly if no other active Head exists; if another Head exists, change or transfer that Head first.'
+                              : 'Select Head for the Household Head, or select their family relationship.'),
+                    suffixIcon: (_isDraft && _selectedRelationOption != null)
+                        ? IconButton(
+                            key: const ValueKey(
+                              'staff_member_edit_relation_clear',
+                            ),
+                            icon: const Icon(
+                              Icons.clear_rounded,
+                              size: 18,
+                              color: Color(0xFF6B7280),
+                            ),
+                            tooltip: 'Clear Relation',
+                            onPressed: (_saving || _reloading)
+                                ? null
+                                : () {
+                                    setState(() {
+                                      _selectedRelationOption = null;
+                                      _otherRelationController.clear();
+                                    });
+                                  },
+                          )
+                        : null,
+                    onChanged: (v) {
+                      setState(() {
+                        _selectedRelationOption = v;
+                        if (v != 'Other') {
+                          _otherRelationController.clear();
+                        }
+                      });
                     },
                   ),
+                  if (_selectedRelationOption == 'Other')
+                    _textField(
+                      fieldKey: const ValueKey(
+                        'staff_member_edit_relation_other',
+                      ),
+                      controller: _otherRelationController,
+                      label: 'Specify Relationship',
+                      icon: Icons.edit_note_rounded,
+                      required: true,
+                      hint: 'e.g. Grandfather, Nephew, Late...',
+                      validator: validateCustomMemberRelation,
+                    ),
                 ],
               ),
 

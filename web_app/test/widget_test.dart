@@ -27,6 +27,70 @@ import 'package:web_app/staff_login_page.dart';
 import 'package:web_app/staff_member_edit_page.dart';
 
 void main() {
+  Future<void> selectDropdownByKey(
+    WidgetTester tester,
+    Key dropdownKey,
+    String option, {
+    bool settle = true,
+  }) async {
+    final dropdown = find.byKey(dropdownKey);
+    await tester.ensureVisible(dropdown);
+    await tester.tap(dropdown);
+    if (settle) {
+      await tester.pumpAndSettle();
+    } else {
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+    await tester.tap(find.text(option).last);
+    if (settle) {
+      await tester.pumpAndSettle();
+    } else {
+      await tester.pump();
+    }
+  }
+
+  Future<void> selectMemberFormRelation(
+    WidgetTester tester,
+    String option, {
+    String? otherText,
+    bool settle = true,
+  }) async {
+    await selectDropdownByKey(
+      tester,
+      const ValueKey('member_relation_dropdown'),
+      option,
+      settle: settle,
+    );
+    if (option == 'Other' && otherText != null) {
+      final otherField = find.byKey(const ValueKey('member_relation_other_field'));
+      await tester.ensureVisible(otherField);
+      await tester.enterText(otherField, otherText);
+      if (settle) {
+        await tester.pump();
+      }
+    }
+  }
+
+  Future<void> selectStaffMemberRelation(
+    WidgetTester tester,
+    String option, {
+    String? otherText,
+  }) async {
+    await selectDropdownByKey(
+      tester,
+      const ValueKey('staff_member_edit_relation_dropdown'),
+      option,
+    );
+    if (option == 'Other' && otherText != null) {
+      final otherField = find.byKey(
+        const ValueKey('staff_member_edit_relation_other'),
+      );
+      await tester.ensureVisible(otherField);
+      await tester.enterText(otherField, otherText);
+      await tester.pump();
+    }
+  }
+
   Finder committeeDialogInput(int index) => find
       .descendant(
         of: find.byType(Dialog).last,
@@ -6259,19 +6323,11 @@ void main() {
       expect(calls, hasLength(8));
       expect(calls[7]['payload'], {'interested_in_blood_donation': true});
 
-      // Debounced Relation and Remarks delta writes
-      await tester.ensureVisible(
-        find.widgetWithText(
-          TextFormField,
-          'Head, Wife, Son, Daughter, Brother, Nephew, Uncle...',
-        ),
-      );
-      await tester.enterText(
-        find.widgetWithText(
-          TextFormField,
-          'Head, Wife, Son, Daughter, Brother, Nephew, Uncle...',
-        ),
-        'Wife',
+      // Relation ('Other' -> 'Wife') and Remarks delta writes
+      await selectMemberFormRelation(
+        tester,
+        'Other',
+        otherText: 'Wife',
       );
       await tester.ensureVisible(
         find.widgetWithText(TextFormField, 'Any additional notes or details'),
@@ -6465,21 +6521,7 @@ void main() {
       expect(find.text('Saved'), findsOneWidget);
 
       // Subsequent edit performs an UPDATE on that recovered UUID (never a 2nd row insert)
-      await tester.ensureVisible(
-        find.widgetWithText(
-          TextFormField,
-          'Head, Wife, Son, Daughter, Brother, Nephew, Uncle...',
-        ),
-      );
-      await tester.enterText(
-        find.widgetWithText(
-          TextFormField,
-          'Head, Wife, Son, Daughter, Brother, Nephew, Uncle...',
-        ),
-        'Son',
-      );
-      await tester.pump(const Duration(milliseconds: 750));
-      await tester.pumpAndSettle();
+      await selectMemberFormRelation(tester, 'Son');
 
       expect(insertIds, hasLength(2));
       expect(updateCalls, hasLength(1));
@@ -8953,10 +8995,16 @@ void main() {
         findsNothing,
       );
       expect(
-        find.text(
-          'Enter Head for the household head. For other members, enter their actual relationship to the household head.',
-        ),
+        find.byKey(const ValueKey('member_relation_dropdown')),
         findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<DropdownButtonFormField<String>>(
+              find.byKey(const ValueKey('member_relation_dropdown')),
+            )
+            .initialValue,
+        'Head',
       );
 
       await tester.tap(find.byType(DropdownButtonFormField<String>).first);
@@ -8969,7 +9017,7 @@ void main() {
       expect(calls.first['payload']['relation'], 'Head');
       expect(calls.first['payload']['gender'], 'Male');
 
-      // 2. Existing Head renders unlocked free-typing Relation to Head with normalized 'Head' and can demote directly
+      // 2. Existing Head renders unlocked Relation to Head dropdown with normalized 'Head' and can demote directly
       await tester.pumpWidget(
         const MaterialApp(
           key: ValueKey('existing-head-form'),
@@ -8994,20 +9042,18 @@ void main() {
         findsNothing,
       );
       expect(find.text('Relation to Head: Head (Locked)'), findsNothing);
-      expect(find.widgetWithText(TextFormField, 'Head'), findsOneWidget);
+      final existingHeadDropdown = tester.widget<DropdownButtonFormField<String>>(
+        find.byKey(const ValueKey('member_relation_dropdown')),
+      );
+      expect(existingHeadDropdown.initialValue, 'Head');
 
       calls.clear();
-      await tester.enterText(
-        find.widgetWithText(TextFormField, 'Head'),
-        'Father',
-      );
-      await tester.pump(const Duration(seconds: 1));
-      await tester.pumpAndSettle();
+      await selectMemberFormRelation(tester, 'Father');
       expect(calls, hasLength(1));
       expect(calls.single['isEdit'], isTrue);
       expect(calls.single['payload']['relation'], 'Father');
 
-      // 3. Household already having Head has no Household Head chip, blocks duplicate Head, and accepts custom relations
+      // 3. Household already having Head has no Household Head chip, blocks duplicate Head on new member, and accepts 'Other' custom relation
       calls.clear();
       await tester.pumpWidget(
         const MaterialApp(
@@ -9029,15 +9075,7 @@ void main() {
         findsNothing,
       );
 
-      await tester.enterText(
-        find.widgetWithText(
-          TextFormField,
-          'Head, Wife, Son, Daughter, Brother, Nephew, Uncle...',
-        ),
-        '  head  ',
-      );
-      await tester.pump(const Duration(milliseconds: 800));
-      await tester.pumpAndSettle();
+      await selectMemberFormRelation(tester, 'Head');
 
       expect(
         find.byKey(const ValueKey('duplicate_head_error_banner')),
@@ -9045,12 +9083,10 @@ void main() {
       );
       expect(calls, isEmpty);
 
-      await tester.enterText(
-        find.widgetWithText(
-          TextFormField,
-          'Head, Wife, Son, Daughter, Brother, Nephew, Uncle...',
-        ),
-        'Grandmother',
+      await selectMemberFormRelation(
+        tester,
+        'Other',
+        otherText: 'Grandmother',
       );
       await tester.pump(const Duration(milliseconds: 800));
       await tester.pumpAndSettle();
@@ -11026,15 +11062,14 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Household Head button/ChoiceChip is absent; new free-text hint & helper are shown
+      // Household Head button/ChoiceChip is absent; Relation to Head dropdown is shown
       expect(find.byType(ChoiceChip), findsNothing);
       expect(find.text('Household Head'), findsNothing);
       expect(
-        find.text(
-          'Enter Head for the household head. For other members, enter their actual relationship to the household head.',
-        ),
+        find.byKey(const ValueKey('member_relation_dropdown')),
         findsOneWidget,
       );
+      expect(find.text('Select relationship'), findsOneWidget);
 
       // Provide required Approved core fields so initial insert starts & holds on pendingInsertCompleter
       await tester.enterText(
@@ -11048,18 +11083,18 @@ void main() {
 
       expect(calls.where((c) => c['isEdit'] == false), hasLength(1));
 
-      // While initial insert is pending, type an extended-family relationship & select Marital Status
-      final relationField = find.widgetWithText(
-        TextFormField,
-        'Head, Wife, Son, Daughter, Brother, Nephew, Uncle...',
+      // While initial insert is pending, select 'Other' -> extended-family relationship & select Marital Status
+      await selectMemberFormRelation(
+        tester,
+        'Other',
+        otherText: "Brother's Son",
+        settle: false,
       );
-      await tester.ensureVisible(relationField);
-      await tester.enterText(relationField, "Brother's Son");
       await tester.pump(const Duration(milliseconds: 750));
 
-      final maritalDropdown = find
-          .byType(DropdownButtonFormField<String>)
-          .at(1);
+      final maritalDropdown = find.byKey(
+        const ValueKey('member_dropdown_Marital Status'),
+      );
       await tester.ensureVisible(maritalDropdown);
       await tester.tap(maritalDropdown);
       await tester.pump(const Duration(milliseconds: 300));
@@ -11143,13 +11178,7 @@ void main() {
         find.widgetWithText(TextFormField, 'Member full name'),
         'Yusuf',
       );
-      await tester.enterText(
-        find.widgetWithText(
-          TextFormField,
-          'Head, Wife, Son, Daughter, Brother, Nephew, Uncle...',
-        ),
-        '  head ',
-      );
+      await selectMemberFormRelation(tester, 'Head');
       await tester.tap(find.byType(DropdownButtonFormField<String>).first);
       await tester.pumpAndSettle();
       await tester.tap(find.text('Male').last);
@@ -11233,6 +11262,7 @@ void main() {
       addTearDown(() {
         MemberFormPage.testVersionedSaveHandler = null;
         MemberFormPage.testFetchHouseCompletionHandler = null;
+        MemberFormPage.testFetchTransferContextHandler = null;
       });
       final calls = <Map<String, dynamic>>[];
       const statusByHouse = <String, String>{
@@ -11248,11 +11278,20 @@ void main() {
       MemberFormPage.testFetchHouseCompletionHandler = (houseId) async => {
         'household_status': statusByHouse[houseId],
       };
-
-      Finder relationField() => find.widgetWithText(
-        TextFormField,
-        'Head, Wife, Son, Daughter, Brother, Nephew, Uncle...',
-      );
+      MemberFormPage.testFetchTransferContextHandler = (houseId, memberId) async =>
+          {
+            'state': 'single_head',
+            'current_head': {
+              'id': 'head-existing-1',
+              'full_name': 'Hamsa',
+              'gender': 'Male',
+              'relation': 'Head',
+              'row_version': 5,
+            },
+            'details_row_version': 3,
+            'member_row_version':
+                memberId == 'member-draft-blank-dup' ? 1 : 2,
+          };
 
       // 1. Approved existing member with non-blank relation ('Son') and no Head in household:
       //    entering 'Head' triggers 0 RPCs on debounce, 0 RPCs on Back flush, shows clear validation,
@@ -11310,24 +11349,20 @@ void main() {
       await tester.tap(find.text('Open Approved Son'));
       await tester.pumpAndSettle();
 
-      await tester.ensureVisible(relationField());
-      await tester.enterText(relationField(), '  head ');
-      await tester.pump(const Duration(seconds: 1));
-      await tester.pumpAndSettle();
+      await selectMemberFormRelation(tester, 'Head');
 
       expect(calls, hasLength(1));
       expect(calls.single['isEdit'], isTrue);
       expect(calls.single['recordId'], 'member-appr-son');
       expect(calls.single['expectedRowVersion'], 3);
       expect(calls.single['payload']['relation'], 'Head');
-      expect(
-        find.byKey(const ValueKey('pending_head_transfer_card')),
-        findsNothing,
-      );
 
       // Head can also step back cleanly to an ordinary relationship without deleting the member
-      await tester.ensureVisible(relationField());
-      await tester.enterText(relationField(), "Brother's Son");
+      await selectMemberFormRelation(
+        tester,
+        'Other',
+        otherText: "Brother's Son",
+      );
       await tester.pump(const Duration(seconds: 1));
       await tester.pumpAndSettle();
 
@@ -11340,14 +11375,10 @@ void main() {
         find.byKey(const ValueKey('invalid_head_conversion_error_banner')),
         findsNothing,
       );
-      expect(
-        find.byKey(const ValueKey('pending_head_transfer_card')),
-        findsNothing,
-      );
 
       // 2. Approved existing member when ANOTHER Head already exists & Retry guard:
-      //    typing 'Head' activates pending_head_transfer_card, holds Occupation without
-      //    partial silent save, and restoring an ordinary relation + Retry saves both cleanly.
+      //    selecting 'Head' opens Head transfer dialog; cancelling reverts relation safely without partial save.
+      //    Then editing Occupation + restoring valid relation tests Retry recovery cleanly.
       calls.clear();
       var failNext = true;
       MemberFormPage.testVersionedSaveHandler =
@@ -11392,18 +11423,21 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.ensureVisible(relationField());
-      await tester.enterText(relationField(), 'Head');
-      await tester.pump(const Duration(seconds: 2));
+      await selectMemberFormRelation(tester, 'Head');
+      expect(find.text('Change Household Head'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
       expect(calls, isEmpty);
       expect(
-        find.byKey(const ValueKey('pending_head_transfer_card')),
-        findsOneWidget,
+        tester
+            .widget<DropdownButtonFormField<String>>(
+              find.byKey(const ValueKey('member_relation_dropdown')),
+            )
+            .initialValue,
+        isNull,
       );
 
-      // Edit occupation while unresolved 'Head' remains -> holds all edits so Occupation
-      // is NOT silently partial-saved while Head designation is unconfirmed; restoring valid relation saves both cleanly.
+      // Edit occupation -> transient failure shows Retry -> selecting Son + Retry saves both cleanly
       final occField = find.widgetWithText(
         TextFormField,
         'e.g. Farmer, Teacher, Student',
@@ -11412,24 +11446,18 @@ void main() {
       await tester.enterText(occField, 'Driver');
       await tester.pump(const Duration(seconds: 1));
       await tester.pumpAndSettle();
-      expect(calls, isEmpty);
-      expect(find.text('Confirm Set as Household Head to save changes'), findsOneWidget);
-
-      // Restore valid family relation -> transient failure shows Retry, then Retry saves both cleanly
-      await tester.ensureVisible(relationField());
-      await tester.enterText(relationField(), 'Son');
-      await tester.pump(const Duration(seconds: 1));
-      await tester.pumpAndSettle();
       expect(calls, hasLength(1));
-      expect(calls.single['payload']['relation'], 'Son');
-      expect(calls.single['payload']['occupation'], 'Driver');
       expect(find.text('Retry'), findsOneWidget);
+
+      await selectMemberFormRelation(tester, 'Son');
+      expect(calls, hasLength(2));
+      expect(calls.last['payload']['relation'], 'Son');
 
       failNext = false;
       await tester.ensureVisible(find.text('Retry'));
       await tester.tap(find.text('Retry'));
       await tester.pumpAndSettle();
-      expect(calls, hasLength(2));
+      expect(calls, hasLength(3));
       expect(calls.last['payload']['relation'], 'Son');
       expect(calls.last['payload']['occupation'], 'Driver');
 
@@ -11455,17 +11483,10 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        await tester.ensureVisible(relationField());
-        await tester.enterText(relationField(), 'Head');
-        await tester.pump(const Duration(seconds: 1));
-        await tester.pumpAndSettle();
+        await selectMemberFormRelation(tester, 'Head');
 
         expect(calls, hasLength(1));
         expect(calls.single['payload']['relation'], 'Head');
-        expect(
-          find.byKey(const ValueKey('pending_head_transfer_card')),
-          findsNothing,
-        );
       }
 
       // 4. Draft existing member without existing Head:
@@ -11490,16 +11511,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.ensureVisible(relationField());
-      await tester.enterText(relationField(), 'head');
-      await tester.pump(const Duration(seconds: 1));
-      await tester.pumpAndSettle();
+      await selectMemberFormRelation(tester, 'Head');
       expect(calls, hasLength(1));
       expect(calls.single['payload']['relation'], 'Head');
-      expect(
-        find.byKey(const ValueKey('pending_head_transfer_card')),
-        findsNothing,
-      );
 
       //    - Draft existing member with blank (null) relation & no Head -> permitted and saves 'Head'
       calls.clear();
@@ -11522,10 +11536,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.ensureVisible(relationField());
-      await tester.enterText(relationField(), '  head ');
-      await tester.pump(const Duration(seconds: 1));
-      await tester.pumpAndSettle();
+      await selectMemberFormRelation(tester, 'Head');
       expect(calls, hasLength(1));
       expect(calls.single['isEdit'], isTrue);
       expect(calls.single['payload']['relation'], 'Head');
@@ -11534,7 +11545,7 @@ void main() {
         findsNothing,
       );
 
-      //    - Draft existing member with blank (null) relation when another Head already exists -> prompts Head Transfer (0 autosave RPCs)
+      //    - Draft existing member with blank (null) relation when another Head already exists -> opens Head Transfer dialog & reverts on cancel
       calls.clear();
       await tester.pumpWidget(
         const MaterialApp(
@@ -11555,19 +11566,11 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.ensureVisible(relationField());
-      await tester.enterText(relationField(), 'Head');
-      await tester.pump(const Duration(seconds: 2));
+      await selectMemberFormRelation(tester, 'Head');
+      expect(find.text('Change Household Head'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
       expect(calls, isEmpty);
-      expect(
-        find.byKey(const ValueKey('pending_head_transfer_card')),
-        findsOneWidget,
-      );
-      expect(
-        find.byKey(const ValueKey('member_form_transfer_head_button')),
-        findsOneWidget,
-      );
 
       // 5. Existing Head member still edits Full Name cleanly AND keeps Relation to Head editable without lock card
       calls.clear();
@@ -11595,7 +11598,14 @@ void main() {
         findsNothing,
       );
       expect(find.text('Relation to Head: Head (Locked)'), findsNothing);
-      expect(find.widgetWithText(TextFormField, 'Head'), findsOneWidget);
+      expect(
+        tester
+            .widget<DropdownButtonFormField<String>>(
+              find.byKey(const ValueKey('member_relation_dropdown')),
+            )
+            .initialValue,
+        'Head',
+      );
       await tester.enterText(
         find.widgetWithText(TextFormField, 'Member full name'),
         'Hamsa K',
@@ -11624,8 +11634,7 @@ void main() {
         find.widgetWithText(TextFormField, 'Member full name'),
         'Sulaiman',
       );
-      await tester.ensureVisible(relationField());
-      await tester.enterText(relationField(), '  head ');
+      await selectMemberFormRelation(tester, 'Head');
       await tester.pump(const Duration(seconds: 1));
       await tester.pumpAndSettle();
       expect(calls, hasLength(1));
@@ -11648,11 +11657,6 @@ void main() {
       });
 
       final calls = <Map<String, dynamic>>[];
-
-      Finder relationField() => find.widgetWithText(
-        TextFormField,
-        'Head, Wife, Son, Daughter, Brother, Nephew, Uncle...',
-      );
 
       Finder occupationField() =>
           find.widgetWithText(TextFormField, 'e.g. Farmer, Teacher, Student');
@@ -11716,10 +11720,7 @@ void main() {
 
       expect(find.text('Verifying household status…'), findsOneWidget);
 
-      await tester.ensureVisible(relationField());
-      await tester.enterText(relationField(), '  head ');
-      await tester.pump(const Duration(seconds: 2));
-      await tester.pumpAndSettle();
+      await selectMemberFormRelation(tester, 'Head');
 
       expect(calls, isEmpty);
       expect(
@@ -11728,12 +11729,8 @@ void main() {
       );
       expect(find.textContaining('Verifying household status.'), findsWidgets);
       expect(find.text('Head change not saved'), findsOneWidget);
-      expect(
-        tester.widget<TextFormField>(relationField()).controller?.text,
-        '  head ',
-      );
 
-      // Confirm Approved with an existing Head -> shows Set as Household Head guidance instead of obsolete error (0 autosave RPCs)
+      // Confirm Approved with an existing Head -> holds 'Head' safely (0 autosave RPCs)
       approvedStatusCompleter.complete({
         'household_status': 'approved',
         'completeness': {
@@ -11748,14 +11745,6 @@ void main() {
       expect(calls, isEmpty);
       expect(find.text('Approved'), findsOneWidget);
       expect(
-        find.byKey(const ValueKey('pending_head_transfer_card')),
-        findsOneWidget,
-      );
-      expect(
-        find.byKey(const ValueKey('member_form_transfer_head_button')),
-        findsOneWidget,
-      );
-      expect(
         find.textContaining(
           'No current Household Head record exists to transfer from.',
         ),
@@ -11767,25 +11756,23 @@ void main() {
         ),
         findsNothing,
       );
-      expect(
-        tester.widget<TextFormField>(relationField()).controller?.text,
-        '  head ',
-      );
 
-      // Edit another valid field while unresolved 'Head' remains in Relation -> holds ALL edits
-      // (does NOT silently partial-save Occupation while Head wasn't confirmed).
+      // Edit another valid field while unresolved 'Head' remains -> holds ALL edits
       await tester.ensureVisible(occupationField());
       await tester.enterText(occupationField(), 'Driver');
       await tester.pump(const Duration(seconds: 1));
       await tester.pumpAndSettle();
 
       expect(calls, isEmpty);
-      expect(find.text('Confirm Set as Household Head to save changes'), findsOneWidget);
+      expect(find.text('Confirm Household Head change to save'), findsOneWidget);
       expect(find.text('Saved'), findsNothing);
 
-      // Fixing Relation to ordinary free-text relation saves both Occupation & Relation and restores green 'Saved'
-      await tester.ensureVisible(relationField());
-      await tester.enterText(relationField(), "Brother's Son");
+      // Fixing Relation to 'Other' -> "Brother's Son" saves both Occupation & Relation and restores green 'Saved'
+      await selectMemberFormRelation(
+        tester,
+        'Other',
+        otherText: "Brother's Son",
+      );
       await tester.pump(const Duration(seconds: 1));
       await tester.pumpAndSettle();
 
@@ -11820,9 +11807,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.ensureVisible(relationField());
-      await tester.enterText(relationField(), 'Head');
-      await tester.pump(const Duration(seconds: 2));
+      await selectMemberFormRelation(tester, 'Head');
       expect(calls, isEmpty);
 
       // 2. Status lookup confirms Pending Review with an existing Head -> conversion remains blocked (0 RPCs)
@@ -11839,14 +11824,7 @@ void main() {
 
       expect(calls, isEmpty);
       expect(find.text('Pending review'), findsOneWidget);
-      expect(
-        find.byKey(const ValueKey('pending_head_transfer_card')),
-        findsOneWidget,
-      );
-      expect(
-        find.byKey(const ValueKey('member_form_transfer_head_button')),
-        findsOneWidget,
-      );
+      expect(find.text('Confirm Household Head change to save'), findsOneWidget);
 
       // 3. Status lookup confirms Draft -> blank-relation member with no Head saves canonical 'Head'
       calls.clear();
@@ -11872,9 +11850,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.ensureVisible(relationField());
-      await tester.enterText(relationField(), '  head ');
-      await tester.pump(const Duration(seconds: 2));
+      await selectMemberFormRelation(tester, 'Head');
       expect(calls, isEmpty);
 
       draftStatusCompleter.complete({
@@ -11915,10 +11891,7 @@ void main() {
 
       expect(find.text('Household status unconfirmed'), findsOneWidget);
 
-      await tester.ensureVisible(relationField());
-      await tester.enterText(relationField(), 'Head');
-      await tester.pump(const Duration(seconds: 2));
-      await tester.pumpAndSettle();
+      await selectMemberFormRelation(tester, 'Head');
 
       expect(calls, isEmpty);
       expect(find.text('Head change not saved'), findsOneWidget);
@@ -11963,10 +11936,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Household status unconfirmed'), findsOneWidget);
 
-        await tester.ensureVisible(relationField());
-        await tester.enterText(relationField(), 'Head');
-        await tester.pump(const Duration(seconds: 2));
-        await tester.pumpAndSettle();
+        await selectMemberFormRelation(tester, 'Head');
 
         expect(calls, isEmpty);
         expect(find.text('Head change not saved'), findsOneWidget);
@@ -12184,13 +12154,7 @@ void main() {
       );
       expect(find.text('Verifying household status…'), findsOneWidget);
 
-      final relationField = find.widgetWithText(
-        TextFormField,
-        'Head, Wife, Son, Daughter, Brother, Nephew, Uncle...',
-      );
-      await tester.ensureVisible(relationField);
-      await tester.enterText(relationField, 'Head');
-      await tester.pump(const Duration(seconds: 1));
+      await selectMemberFormRelation(tester, 'Head');
       expect(calls, isEmpty);
 
       listStatusCompleter.complete('approved');
@@ -12207,15 +12171,27 @@ void main() {
       expect(calls, isEmpty);
       expect(find.text('Approved'), findsWidgets);
 
-      await tester.enterText(relationField, 'Daughter');
-      await tester.pump(const Duration(seconds: 1));
-      await tester.pumpAndSettle();
+      await selectMemberFormRelation(tester, 'Daughter');
       expect(calls, hasLength(1));
       expect(calls.single['recordId'], 'member-list-test');
       expect(calls.single['expectedRowVersion'], 12);
       expect(calls.single['payload'], {'relation': 'Daughter'});
       await tester.tap(find.byIcon(Icons.arrow_back_rounded));
       await tester.pumpAndSettle();
+
+      MemberFormPage.testFetchTransferContextHandler = (hId, mId) async => {
+        'state': 'single_head',
+        'current_head': {
+          'id': 'other-head',
+          'full_name': 'Sulaiman',
+          'gender': 'Male',
+          'relation': 'Head',
+          'row_version': 1,
+        },
+        'details_row_version': 1,
+        'member_row_version': 12,
+      };
+      addTearDown(() => MemberFormPage.testFetchTransferContextHandler = null);
 
       for (final status in ['approved', 'pending']) {
         calls.clear();
@@ -12250,15 +12226,13 @@ void main() {
           status,
         );
 
-        await tester.ensureVisible(relationField);
-        await tester.enterText(relationField, 'Head');
-        await tester.pump(const Duration(seconds: 1));
+        await selectMemberFormRelation(tester, 'Head');
+        expect(find.text('Change Household Head'), findsOneWidget);
+        await tester.tap(find.text('Cancel'));
         await tester.pumpAndSettle();
         expect(calls, isEmpty);
 
-        await tester.enterText(relationField, 'Brother');
-        await tester.pump(const Duration(seconds: 1));
-        await tester.pumpAndSettle();
+        await selectMemberFormRelation(tester, 'Brother');
         expect(calls, hasLength(1));
         expect(calls.single['recordId'], 'member-list-test');
         expect(calls.single['expectedRowVersion'], 12);
@@ -14227,11 +14201,6 @@ void main() {
         MemberFormPage.testTransferHeadHandler = null;
       });
 
-      Finder relationField() => find.widgetWithText(
-        TextFormField,
-        'Head, Wife, Son, Daughter, Brother, Nephew, Uncle...',
-      );
-
       Finder occupationField() =>
           find.widgetWithText(TextFormField, 'e.g. Farmer, Teacher, Student');
 
@@ -14362,60 +14331,24 @@ void main() {
 
         expect(
           find.byKey(const ValueKey('member_form_transfer_head_button')),
-          findsOneWidget,
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('pending_head_transfer_card')),
+          findsNothing,
         );
 
         if (status == 'draft') {
-          // Enter 'Head' and also edit Occupation -> holds BOTH without silent partial save
-          await tester.ensureVisible(relationField());
-          await tester.enterText(relationField(), '  head ');
-          await tester.pump(const Duration(seconds: 1));
-          await tester.pumpAndSettle();
-
+          // Edit Occupation BEFORE selecting 'Head' -> pre-transfer flush saves Engineer first,
+          // then opens the Head transfer dialog without leaving a separate card in the form.
           await tester.ensureVisible(occupationField());
           await tester.enterText(occupationField(), 'Engineer');
-          await tester.pump(const Duration(seconds: 2));
-          await tester.pumpAndSettle();
-
+          await tester.pump();
           expect(autosaveCalls, isEmpty);
           expect(transferCalls, isEmpty);
-          expect(
-            find.byKey(const ValueKey('pending_head_transfer_card')),
-            findsOneWidget,
-          );
-          expect(
-            find.text('Change Household Head'),
-            findsOneWidget,
-          );
-
-          // Back while Head transfer is pending must prompt and still emit 0 autosave RPCs
-          await tester.tap(find.byIcon(Icons.arrow_back_rounded));
-          await tester.pumpAndSettle();
-          expect(autosaveCalls, isEmpty);
-          expect(find.text('Confirm Household Head Change'), findsOneWidget);
-          await tester.tap(find.text('Stay & Confirm'));
-          await tester.pumpAndSettle();
-        } else if (status == 'approved') {
-          await tester.ensureVisible(relationField());
-          await tester.enterText(relationField(), 'Head');
-          await tester.pump(const Duration(seconds: 1));
-          await tester.pumpAndSettle();
-          expect(
-            find.byKey(const ValueKey('pending_head_transfer_card')),
-            findsOneWidget,
-          );
-          expect(autosaveCalls, isEmpty);
-        } else {
-          // Pending review: tap 'Set as Household Head' directly without typing 'Head'
-          expect(find.text('Set as Household Head'), findsOneWidget);
         }
 
-        final transferBtn = find.byKey(
-          const ValueKey('member_form_transfer_head_button'),
-        );
-        await tester.ensureVisible(transferBtn);
-        await tester.tap(transferBtn);
-        await tester.pumpAndSettle();
+        await selectMemberFormRelation(tester, 'Head');
 
         // Dialog opens with member-son-1 preselected and asks previous Head's relation
         expect(
@@ -14473,13 +14406,20 @@ void main() {
         expect(transferCalls.single['expected_previous_head_row_version'], 5);
         expect(transferCalls.single['transfer_reason'], 'Updated family head');
 
-        // MemberFormPage now shows unlocked 'Head' relation and green Saved banner + snackbar
+        // MemberFormPage now shows unlocked 'Head' in Relation dropdown (no lock card) + Saved banner + snackbar
         expect(
           find.byKey(const ValueKey('member_head_locked_card')),
           findsNothing,
         );
         expect(find.text('Relation to Head: Head (Locked)'), findsNothing);
-        expect(find.widgetWithText(TextFormField, 'Head'), findsOneWidget);
+        expect(
+          tester
+              .widget<DropdownButtonFormField<String>>(
+                find.byKey(const ValueKey('member_relation_dropdown')),
+              )
+              .initialValue,
+          'Head',
+        );
         expect(find.text('Saved'), findsOneWidget);
         expect(
           find.text('Household Head updated to Salim'),
@@ -14566,7 +14506,7 @@ void main() {
             return {'success': true};
           };
 
-      // 1. Missing Gender prevents transfer dialog & RPC
+      // 1. Missing Gender prevents transfer dialog & RPC, and reverts dropdown back to Daughter
       await tester.pumpWidget(
         const MaterialApp(
           key: ValueKey('member-form-transfer-validation'),
@@ -14584,10 +14524,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final btn = find.byKey(const ValueKey('member_form_transfer_head_button'));
-      await tester.ensureVisible(btn);
-      await tester.tap(btn);
-      await tester.pumpAndSettle();
+      final relDropdown = find.byKey(const ValueKey('member_relation_dropdown'));
+      await selectMemberFormRelation(tester, 'Head');
 
       expect(find.text('Change Household Head'), findsNothing);
       expect(transferAttempts, 0);
@@ -14597,8 +14535,12 @@ void main() {
         ),
         findsOneWidget,
       );
+      expect(
+        tester.widget<DropdownButtonFormField<String>>(relDropdown).initialValue,
+        'Daughter',
+      );
 
-      // 2. Dialog cancel -> 0 RPCs, member stays non-Head
+      // 2. Dialog cancel -> 0 RPCs, member stays 'Son' (reverted on cancel)
       await tester.pumpWidget(
         const MaterialApp(
           key: ValueKey('member-form-transfer-errors'),
@@ -14616,23 +14558,23 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.ensureVisible(btn);
-      await tester.tap(btn);
-      await tester.pumpAndSettle();
+      await selectMemberFormRelation(tester, 'Head');
       expect(find.text('Change Household Head'), findsOneWidget);
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
       expect(transferAttempts, 0);
       expect(find.byKey(const ValueKey('member_head_locked_card')), findsNothing);
+      expect(
+        tester.widget<DropdownButtonFormField<String>>(relDropdown).initialValue,
+        'Son',
+      );
 
       // 3. Concurrent 40001 error -> safe message + reloads latest member without locking Head
       forcedRpcError = const PostgrestException(
         message: 'raw concurrent secret detail',
         code: '40001',
       );
-      await tester.ensureVisible(btn);
-      await tester.tap(btn);
-      await tester.pumpAndSettle();
+      await selectMemberFormRelation(tester, 'Head');
       await tester.tap(
         find.byKey(const ValueKey('transfer_head_relation_dropdown')),
       );
@@ -14676,12 +14618,10 @@ void main() {
           'could not satisfy household completeness rules',
         ),
       ]) {
-        ScaffoldMessenger.of(tester.element(btn)).clearSnackBars();
+        ScaffoldMessenger.of(tester.element(relDropdown)).clearSnackBars();
         await tester.pump();
         forcedRpcError = err;
-        await tester.ensureVisible(btn);
-        await tester.tap(btn);
-        await tester.pumpAndSettle();
+        await selectMemberFormRelation(tester, 'Head');
         await tester.tap(
           find.byKey(const ValueKey('transfer_head_relation_dropdown')),
         );
@@ -14700,15 +14640,13 @@ void main() {
       }
       expect(reloadCalls, 3);
 
-      // 5. Double-tap protection while transfer RPC is in flight
-      ScaffoldMessenger.of(tester.element(btn)).clearSnackBars();
+      // 5. While transfer RPC is in flight, selecting again does not fire a 2nd RPC
+      ScaffoldMessenger.of(tester.element(relDropdown)).clearSnackBars();
       await tester.pump();
       forcedRpcError = null;
       final inFlightCompleter = Completer<Map<String, dynamic>>();
       pendingRpcCompleter = inFlightCompleter;
-      await tester.ensureVisible(btn);
-      await tester.tap(btn);
-      await tester.pumpAndSettle();
+      await selectMemberFormRelation(tester, 'Head');
       await tester.tap(
         find.byKey(const ValueKey('transfer_head_relation_dropdown')),
       );
@@ -14723,15 +14661,17 @@ void main() {
         find.byKey(const ValueKey('transfer_head_confirm_button')),
       );
       await tester.pump();
-      await tester.ensureVisible(btn);
-      await tester.tap(btn, warnIfMissed: false);
+      await tester.tap(relDropdown, warnIfMissed: false);
       await tester.pump();
       expect(transferAttempts, 4);
       inFlightCompleter.complete({'success': true, 'new_head_row_version': 13});
       pendingRpcCompleter = null;
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('member_head_locked_card')), findsNothing);
-      expect(find.widgetWithText(TextFormField, 'Head'), findsOneWidget);
+      expect(
+        tester.widget<DropdownButtonFormField<String>>(relDropdown).initialValue,
+        'Head',
+      );
     },
   );
 
@@ -15177,8 +15117,25 @@ void main() {
       expect(transferCalls.single['expected_previous_head_row_version'], 4);
       expect(transferCalls.single['new_head_member_id'], 'son-1');
 
-      // B. Single 'hea' in MemberFormPage (without typing 'head')
+      // B. Single 'hea' in MemberFormPage maps to Other ('hea') and selecting Head resolves directly;
+      //    selecting Head on son-1 triggers legacy 'hea' replacement transfer dialog.
       transferCalls.clear();
+      final resolvedHeaAutosaves = <Map<String, dynamic>>[];
+      MemberFormPage.testVersionedSaveHandler =
+          (
+            payload, {
+            required bool isEdit,
+            String? recordId,
+            int? expectedRowVersion,
+          }) async {
+            resolvedHeaAutosaves.add(Map<String, dynamic>.from(payload));
+            return {
+              'id': recordId,
+              'row_version': (expectedRowVersion ?? 4) + 1,
+              'household_status': 'approved',
+            };
+          };
+      addTearDown(() => MemberFormPage.testVersionedSaveHandler = null);
       MemberFormPage.testFetchHouseCompletionHandler = (_) async => {
         'household_status': 'approved',
         'completeness': {
@@ -15224,22 +15181,21 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const ValueKey('legacy_hea_member_notice')), findsOneWidget);
-      await tester.ensureVisible(
-        find.byKey(const ValueKey('member_form_transfer_head_button')),
-      );
-      await tester.tap(
-        find.byKey(const ValueKey('member_form_transfer_head_button')),
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('first_head_confirm_button')));
-      await tester.pumpAndSettle();
-      expect(transferCalls, hasLength(1));
-      expect(transferCalls.single['previous_head_member_id'], isNull);
-      expect(transferCalls.single['new_head_member_id'], 'hea-1');
+      expect(find.widgetWithText(TextFormField, 'hea'), findsOneWidget);
+      await selectMemberFormRelation(tester, 'Head');
+      expect(resolvedHeaAutosaves, hasLength(1));
+      expect(resolvedHeaAutosaves.single['relation'], 'Head');
       expect(find.byKey(const ValueKey('member_head_locked_card')), findsNothing);
-      expect(find.widgetWithText(TextFormField, 'Head'), findsOneWidget);
+      expect(
+        tester
+            .widget<DropdownButtonFormField<String>>(
+              find.byKey(const ValueKey('member_relation_dropdown')),
+            )
+            .initialValue,
+        'Head',
+      );
 
-      // Opening son-1 on MemberFormPage in a single-'hea' household asks previous 'hea' relationship
+      // Opening son-1 on MemberFormPage in a single-'hea' household asks previous 'hea' relationship when selecting Head
       transferCalls.clear();
       MemberFormPage.testFetchTransferContextHandler = (hId, mId) async => {
         'state': 'single_legacy_hea',
@@ -15270,13 +15226,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.ensureVisible(
-        find.byKey(const ValueKey('member_form_transfer_head_button')),
-      );
-      await tester.tap(
-        find.byKey(const ValueKey('member_form_transfer_head_button')),
-      );
-      await tester.pumpAndSettle();
+      await selectMemberFormRelation(tester, 'Head');
       expect(find.text('Incomplete Legacy Head ("hea") Record'), findsOneWidget);
       await tester.tap(
         find.byKey(const ValueKey('transfer_head_relation_dropdown')),
@@ -15297,7 +15247,14 @@ void main() {
       expect(transferCalls.single['previous_head_new_relation'], 'Father');
       expect(transferCalls.single['new_head_member_id'], 'son-1');
       expect(find.byKey(const ValueKey('member_head_locked_card')), findsNothing);
-      expect(find.widgetWithText(TextFormField, 'Head'), findsOneWidget);
+      expect(
+        tester
+            .widget<DropdownButtonFormField<String>>(
+              find.byKey(const ValueKey('member_relation_dropdown')),
+            )
+            .initialValue,
+        'Head',
+      );
 
       // C. Ambiguous >=2 'hea' and >=2 'Head' hide actions and block silent overwrite
       for (final (label, ambiguousMembers, compHeadCount, compHeaCount) in [
@@ -15378,14 +15335,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      final ambigRelationField = find.widgetWithText(
-        TextFormField,
-        'Head, Wife, Son, Daughter, Brother, Nephew, Uncle...',
-      );
-      await tester.ensureVisible(ambigRelationField);
-      await tester.enterText(ambigRelationField, 'Head');
-      await tester.pump(const Duration(seconds: 2));
-      await tester.pumpAndSettle();
+      await selectMemberFormRelation(tester, 'Head');
       expect(autosaveCalls, isEmpty);
       expect(
         find.byKey(const ValueKey('invalid_head_conversion_error_banner')),
@@ -16137,10 +16087,6 @@ void main() {
       await tester.pumpAndSettle();
 
       final nameField = find.byType(TextFormField).first;
-      final relationField = find.widgetWithText(
-        TextFormField,
-        'Head, Wife, Son, Daughter, Brother, Nephew, Uncle...',
-      );
       final occupationField = find.widgetWithText(
         TextFormField,
         'e.g. Farmer, Teacher, Student',
@@ -16151,12 +16097,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(savedSnapshots, hasLength(1));
 
-      await tester.ensureVisible(relationField);
-      await tester.enterText(relationField, 'H');
-      await tester.pump(const Duration(milliseconds: 150));
-      await tester.enterText(relationField, 'He');
-      await tester.pump(const Duration(milliseconds: 150));
-      await tester.enterText(relationField, 'Hea');
+      await selectMemberFormRelation(tester, 'Other', otherText: 'Hea');
       await tester.pump(const Duration(milliseconds: 900));
       await tester.pumpAndSettle();
 
@@ -16171,14 +16112,14 @@ void main() {
         findsOneWidget,
       );
 
-      // Completing "Head" clears the holdback and saves 'Head'
-      await tester.enterText(relationField, 'Head');
+      // Selecting "Head" clears the holdback and saves 'Head'
+      await selectMemberFormRelation(tester, 'Head');
       await tester.pump(const Duration(milliseconds: 900));
       await tester.pumpAndSettle();
       expect(savedSnapshots, hasLength(2));
       expect(savedSnapshots.last['fields']['relation'], 'Head');
 
-      // 1b. Editing existing non-hea member ('Son') and typing 'Hea' does NOT fire autosave
+      // 1b. Editing existing non-hea member ('Son') -> 'Other' + 'Hea' does NOT fire autosave
       savedSnapshots.clear();
       await tester.pumpWidget(
         const MaterialApp(
@@ -16197,8 +16138,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.ensureVisible(relationField);
-      await tester.enterText(relationField, 'Hea');
+      await selectMemberFormRelation(tester, 'Other', otherText: 'Hea');
       await tester.pump(const Duration(milliseconds: 900));
       await tester.pumpAndSettle();
       expect(savedSnapshots, isEmpty);
@@ -16207,7 +16147,7 @@ void main() {
         findsOneWidget,
       );
 
-      // 2. Editing non-relation field on ALREADY persisted 'hea' member still autosaves
+      // 2. Editing non-relation field on ALREADY persisted 'hea' member preserves 'Other' ('hea') and still autosaves
       savedSnapshots.clear();
       MemberFormPage.testFetchHouseCompletionHandler = (_) async => {
         'household_status': 'approved',
@@ -16565,33 +16505,35 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final relField = find.widgetWithText(
-        TextFormField,
-        'Head, Wife, Son, Daughter, Brother, Nephew, Uncle...',
-      );
+      final relDropdown = find.byKey(const ValueKey('member_relation_dropdown'));
       expect(find.byKey(const ValueKey('member_head_locked_card')), findsNothing);
-      expect(relField, findsOneWidget);
+      expect(find.byKey(const ValueKey('member_form_transfer_head_button')), findsNothing);
+      expect(relDropdown, findsOneWidget);
+      expect(
+        tester.widget<DropdownButtonFormField<String>>(relDropdown).initialValue,
+        'Head',
+      );
 
-      // Backspacing Head -> Hea must hold 'hea' safely without autosave
-      await tester.ensureVisible(relField);
-      await tester.enterText(relField, 'Hea');
+      // Selecting 'Other' without custom text holds cleanly, and 'Hea' holds safely without autosave
+      await selectMemberFormRelation(tester, 'Other', otherText: 'Hea');
       await tester.pump(const Duration(seconds: 2));
       await tester.pumpAndSettle();
       expect(savedCalls, isEmpty);
       expect(find.text('Incomplete relationship not saved'), findsOneWidget);
 
-      // Entering 'Late' (or 'Father') saves relation demotion cleanly
-      await tester.enterText(relField, 'Late');
+      // Entering 'Late' saves relation demotion cleanly
+      await tester.enterText(
+        find.byKey(const ValueKey('member_relation_other_field')),
+        'Late',
+      );
       await tester.pump(const Duration(seconds: 1));
       await tester.pumpAndSettle();
       expect(savedCalls, hasLength(1));
       expect(savedCalls.single['expectedRowVersion'], 5);
       expect(savedCalls.single['payload'], {'relation': 'Late'});
 
-      // Since this member was demoted, household is now headless -> typing 'Head' promotes back directly
-      await tester.enterText(relField, 'Head');
-      await tester.pump(const Duration(seconds: 1));
-      await tester.pumpAndSettle();
+      // Since this member was demoted, household is now headless -> selecting 'Head' promotes back directly
+      await selectMemberFormRelation(tester, 'Head');
       expect(savedCalls, hasLength(2));
       expect(savedCalls.last['expectedRowVersion'], 6);
       expect(savedCalls.last['payload'], {'relation': 'Head'});
@@ -16744,21 +16686,20 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('staff_edit_member_button')));
       await tester.pumpAndSettle();
 
-      // Pre-populated fields including unlocked Relation to Head = 'Head'
+      // Pre-populated fields including unlocked Relation to Head dropdown = 'Head'
+      final staffRelDropdown = find.byKey(
+        const ValueKey('staff_member_edit_relation_dropdown'),
+      );
+      expect(staffRelDropdown, findsOneWidget);
       expect(
-        find.widgetWithText(TextFormField, 'Head'),
-        findsOneWidget,
+        tester
+            .widget<DropdownButtonFormField<String>>(staffRelDropdown)
+            .initialValue,
+        'Head',
       );
 
-      // Entering 'hea' triggers local validation without API call
-      await tester.ensureVisible(
-        find.byKey(const ValueKey('staff_member_edit_relation')),
-      );
-      await tester.enterText(
-        find.byKey(const ValueKey('staff_member_edit_relation')),
-        'hea',
-      );
-      await tester.pump();
+      // Selecting 'Other' -> entering 'hea' or 'Head' triggers Specify Relationship validation without API call
+      await selectStaffMemberRelation(tester, 'Other', otherText: 'hea');
       await tester.ensureVisible(
         find.byKey(const ValueKey('staff_member_edit_save_button')),
       );
@@ -16772,15 +16713,19 @@ void main() {
         findsOneWidget,
       );
 
-      // Update Relation -> 'Late', toggle Health & Blood Group -> tap Back to test Discard dialog -> Keep Editing -> Save Changes
-      await tester.ensureVisible(
-        find.byKey(const ValueKey('staff_member_edit_relation')),
+      await selectStaffMemberRelation(tester, 'Other', otherText: 'Head');
+      await tester.tap(
+        find.byKey(const ValueKey('staff_member_edit_save_button')),
       );
-      await tester.enterText(
-        find.byKey(const ValueKey('staff_member_edit_relation')),
-        'Late',
+      await tester.pumpAndSettle();
+      expect(updateCalls, isEmpty);
+      expect(
+        find.text('Select "Head" from the Relation to Head dropdown above instead.'),
+        findsOneWidget,
       );
-      await tester.pump();
+
+      // Update Relation -> Other ('Late') and Remarks -> 'Passed away in 2026'
+      await selectStaffMemberRelation(tester, 'Other', otherText: 'Late');
       await tester.ensureVisible(
         find.byKey(const ValueKey('staff_member_edit_remarks')),
       );
@@ -16838,14 +16783,7 @@ void main() {
       membersList[1]['row_version'] = 2;
       membersList[1]['occupation'] = 'Supervisor';
 
-      await tester.ensureVisible(
-        find.byKey(const ValueKey('staff_member_edit_relation')),
-      );
-      await tester.enterText(
-        find.byKey(const ValueKey('staff_member_edit_relation')),
-        'Head',
-      );
-      await tester.pump();
+      await selectStaffMemberRelation(tester, 'Head');
       await tester.ensureVisible(
         find.byKey(const ValueKey('staff_member_edit_save_button')),
       );
@@ -16865,14 +16803,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.widgetWithText(TextFormField, 'Supervisor'), findsOneWidget);
 
-      await tester.ensureVisible(
-        find.byKey(const ValueKey('staff_member_edit_relation')),
-      );
-      await tester.enterText(
-        find.byKey(const ValueKey('staff_member_edit_relation')),
-        'Head',
-      );
-      await tester.pump();
+      await selectStaffMemberRelation(tester, 'Head');
       await tester.ensureVisible(
         find.byKey(const ValueKey('staff_member_edit_save_button')),
       );
@@ -17060,4 +16991,63 @@ void main() {
       });
     },
   );
+
+  test('Shared relation dropdown mapper and custom validator handle presets, casing, unknown/legacy values, and validation rules', () {
+    expect(memberRelationDropdownOptions, [
+      'Head',
+      'Father',
+      'Mother',
+      'Spouse',
+      'Son',
+      'Daughter',
+      'Brother',
+      'Sister',
+      'Other',
+    ]);
+
+    expect(
+      resolveMemberRelationDropdownState(null),
+      (selectedOption: null, customOtherText: ''),
+    );
+    expect(
+      resolveMemberRelationDropdownState('   '),
+      (selectedOption: null, customOtherText: ''),
+    );
+    expect(
+      resolveMemberRelationDropdownState('son'),
+      (selectedOption: 'Son', customOtherText: ''),
+    );
+    expect(
+      resolveMemberRelationDropdownState('  HEAD '),
+      (selectedOption: 'Head', customOtherText: ''),
+    );
+    expect(
+      resolveMemberRelationDropdownState('Grandfather'),
+      (selectedOption: 'Other', customOtherText: 'Grandfather'),
+    );
+    expect(
+      resolveMemberRelationDropdownState('Late'),
+      (selectedOption: 'Other', customOtherText: 'Late'),
+    );
+    expect(
+      resolveMemberRelationDropdownState('hea'),
+      (selectedOption: 'Other', customOtherText: 'hea'),
+    );
+
+    expect(validateCustomMemberRelation(''), 'Please specify the relationship.');
+    expect(validateCustomMemberRelation('   '), 'Please specify the relationship.');
+    expect(
+      validateCustomMemberRelation('a' * 81),
+      'Relationship must not exceed 80 characters.',
+    );
+    expect(
+      validateCustomMemberRelation(' Head '),
+      'Select "Head" from the Relation to Head dropdown above instead.',
+    );
+    expect(
+      validateCustomMemberRelation('Hea'),
+      'Relationship cannot be incomplete "hea". Enter a full family relationship.',
+    );
+    expect(validateCustomMemberRelation('Grandfather'), isNull);
+  });
 }

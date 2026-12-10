@@ -100,6 +100,56 @@ const List<String> headTransferRelationOptions = [
   'Other',
 ];
 
+const List<String> memberRelationDropdownOptions = [
+  'Head',
+  'Father',
+  'Mother',
+  'Spouse',
+  'Son',
+  'Daughter',
+  'Brother',
+  'Sister',
+  'Other',
+];
+
+/// Maps any stored member relation string to its preset dropdown option and
+/// conditional `'Other'` text case-insensitively. Unknown/legacy values (such
+/// as `'Grandfather'`, `'Late'`, or `'hea'`) preserve cleanly under `'Other'`.
+({String? selectedOption, String customOtherText})
+resolveMemberRelationDropdownState(dynamic rawRelation) {
+  final trimmed = rawRelation?.toString().trim() ?? '';
+  if (trimmed.isEmpty) {
+    return (selectedOption: null, customOtherText: '');
+  }
+  final lower = trimmed.toLowerCase();
+  for (final option in memberRelationDropdownOptions) {
+    if (option != 'Other' && option.toLowerCase() == lower) {
+      return (selectedOption: option, customOtherText: '');
+    }
+  }
+  return (selectedOption: 'Other', customOtherText: trimmed);
+}
+
+/// Validates the custom `'Specify Relationship *'` field when `'Other'` is
+/// selected in member forms.
+String? validateCustomMemberRelation(String? rawRelation) {
+  final trimmed = rawRelation?.trim() ?? '';
+  if (trimmed.isEmpty) {
+    return 'Please specify the relationship.';
+  }
+  if (trimmed.length > 80) {
+    return 'Relationship must not exceed 80 characters.';
+  }
+  final lower = trimmed.toLowerCase();
+  if (lower == 'head') {
+    return 'Select "Head" from the Relation to Head dropdown above instead.';
+  }
+  if (lower == 'hea') {
+    return 'Relationship cannot be incomplete "hea". Enter a full family relationship.';
+  }
+  return null;
+}
+
 const Set<String> _validHeadTransferGenders = {'Male', 'Female', 'Other'};
 
 int? parseHeadTransferPositiveRowVersion(dynamic value) {
