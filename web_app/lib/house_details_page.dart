@@ -144,6 +144,8 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
       'Kallaramkunnu',
       'Avathkattil Kulambu',
       'Mele Kalavu',
+      'Konganpara',
+      'Urunian Kulambu',
     ],
     '2': [
       'Konganpara',
@@ -165,6 +167,7 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
       'Schoolpadi',
       'Mambatta kunnu',
       'Kallayi mukk',
+      'Chovvana',
     ],
     '4': [
       'Punarppa',
@@ -176,6 +179,8 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
       'Kallayi mukk',
       'pallipadi',
       'Kodumbally',
+      'Karinchapadi',
+      'Chovvana',
     ],
   };
   static const _rationCardTypes = [
@@ -1309,7 +1314,6 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
             ),
             dropdownColor: Colors.white,
             borderRadius: BorderRadius.circular(16),
-            menuMaxHeight: 320,
             icon: Icon(
               Icons.keyboard_arrow_down_rounded,
               color: enabled ? const Color(0xFF9CA3AF) : const Color(0xFFD1D5DB),

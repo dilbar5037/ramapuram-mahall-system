@@ -1184,6 +1184,8 @@ class _SetUpOwnHouseholdPageState extends State<SetUpOwnHouseholdPage> {
       'Kallaramkunnu',
       'Avathkattil Kulambu',
       'Mele Kalavu',
+      'Konganpara',
+      'Urunian Kulambu',
     ],
     '2': [
       'Konganpara',
@@ -1205,6 +1207,7 @@ class _SetUpOwnHouseholdPageState extends State<SetUpOwnHouseholdPage> {
       'Schoolpadi',
       'Mambatta kunnu',
       'Kallayi mukk',
+      'Chovvana',
     ],
     '4': [
       'Punarppa',
@@ -1216,6 +1219,8 @@ class _SetUpOwnHouseholdPageState extends State<SetUpOwnHouseholdPage> {
       'Kallayi mukk',
       'pallipadi',
       'Kodumbally',
+      'Karinchapadi',
+      'Chovvana',
     ],
   };
 

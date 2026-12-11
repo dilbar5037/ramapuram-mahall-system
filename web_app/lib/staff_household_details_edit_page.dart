@@ -51,6 +51,8 @@ class _StaffHouseholdDetailsEditPageState
       'Kallaramkunnu',
       'Avathkattil Kulambu',
       'Mele Kalavu',
+      'Konganpara',
+      'Urunian Kulambu',
     ],
     '2': [
       'Konganpara',
@@ -72,6 +74,7 @@ class _StaffHouseholdDetailsEditPageState
       'Schoolpadi',
       'Mambatta kunnu',
       'Kallayi mukk',
+      'Chovvana',
     ],
     '4': [
       'Punarppa',
@@ -83,6 +86,8 @@ class _StaffHouseholdDetailsEditPageState
       'Kallayi mukk',
       'pallipadi',
       'Kodumbally',
+      'Karinchapadi',
+      'Chovvana',
     ],
   };
   static const _rationCardTypes = [

@@ -17347,4 +17347,222 @@ void main() {
       });
     },
   );
+
+  testWidgets(
+    'Ward 1 (Konganpara, Urunian Kulambu), Ward 3 (Chovvana), and Ward 4 (Karinchapadi, Chovvana) work across HouseDetailsPage, StaffHouseholdDetailsEditPage, and SetUpOwnHouseholdPage without cross-ward collisions',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(800, 1400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        HouseDetailsPage.testLoadHouseDefaultsHandler = null;
+        HouseDetailsPage.testFetchCompletionStatusHandler = null;
+        HouseDetailsPage.testVersionedSaveHandler = null;
+        SetUpOwnHouseholdPage.testClaimHandler = null;
+        SetUpOwnHouseholdPage.testRefreshModulesHandler = null;
+      });
+
+      final houseCalls = <Map<String, dynamic>>[];
+      HouseDetailsPage.testVersionedSaveHandler =
+          (payload, {required isEdit, recordId, expectedRowVersion}) async {
+            houseCalls.add(Map<String, dynamic>.from(payload));
+            return {
+              'id': recordId ?? 'hd-new-localities',
+              'row_version': (expectedRowVersion ?? 1) + 1,
+              if (payload.containsKey('mahall_ward_number'))
+                'mahall_ward_number': payload['mahall_ward_number'],
+              if (payload.containsKey('locality'))
+                'locality': payload['locality'],
+            };
+          };
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('new-localities-resident'),
+          home: HouseDetailsPage(
+            houseId: 'house-new-localities',
+            houseNumber: '801',
+            initialHouseStatus: 'approved',
+            existingData: {
+              'id': 'hd-new-localities',
+              'row_version': 1,
+              'head_name': 'Sulaiman',
+              'house_name': 'Baitul Salam',
+              'phone_number': '9876543210',
+              'expected_member_count': 2,
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      Future<void> pickResidentWardAndLocality(
+        String ward,
+        List<String> localitiesToTry,
+      ) async {
+        final wardFinder = find.byKey(
+          const ValueKey('house_details_dropdown_Mahall Ward Number'),
+        );
+        await tester.ensureVisible(wardFinder);
+        await tester.tap(wardFinder);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(ward).last);
+        await tester.pumpAndSettle();
+
+        for (final loc in localitiesToTry) {
+          final locFinder = find.byKey(
+            const ValueKey('house_details_dropdown_Locality'),
+          );
+          await tester.ensureVisible(locFinder);
+          await tester.tap(locFinder);
+          await tester.pumpAndSettle();
+          await tester.tap(find.text(loc).last);
+          await tester.pumpAndSettle();
+        }
+      }
+
+      await pickResidentWardAndLocality('1', ['Konganpara', 'Urunian Kulambu']);
+      await pickResidentWardAndLocality('3', ['Chovvana']);
+      await pickResidentWardAndLocality('4', ['Karinchapadi', 'Chovvana']);
+
+      expect(houseCalls, [
+        {'mahall_ward_number': '1'},
+        {'locality': 'Konganpara'},
+        {'locality': 'Urunian Kulambu'},
+        {'mahall_ward_number': '3', 'locality': null},
+        {'locality': 'Chovvana'},
+        {'mahall_ward_number': '4'},
+        {'locality': 'Karinchapadi'},
+        {'locality': 'Chovvana'},
+      ]);
+
+      // StaffHouseholdDetailsEditPage supports saving Ward 4 + Karinchapadi cleanly
+      final staffSaves = <Map<String, dynamic>>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('new-localities-staff'),
+          home: StaffHouseholdDetailsEditPage(
+            houseId: 'house-staff-new-loc',
+            household: const {
+              'id': 'house-staff-new-loc',
+              'mahall_house_number': 'A-801',
+              'status': 'approved',
+              'is_approved': true,
+              'mahall_ward_number': '1',
+              'locality': 'Konganpara',
+            },
+            details: const {
+              'id': 'hd-staff-new-loc',
+              'house_id': 'house-staff-new-loc',
+              'mahall_house_number': 'A-801',
+              'head_name': 'Sulaiman',
+              'house_name': 'Baitul Salam',
+              'mahall_ward_number': '1',
+              'locality': 'Konganpara',
+              'phone_number': '9876543210',
+              'expected_member_count': 2,
+              'row_version': 4,
+            },
+            onReload: () async => {},
+            onSave: ({
+              required int expectedRowVersion,
+              required Map<String, dynamic> updates,
+            }) async {
+              staffSaves.add(Map<String, dynamic>.from(updates));
+              return {'ok': true};
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final staffWardFinder = find
+          .byType(DropdownButtonFormField<String?>)
+          .at(1);
+      final staffLocalityFinder = find
+          .byType(DropdownButtonFormField<String?>)
+          .at(2);
+      await tester.ensureVisible(staffWardFinder);
+      await tester.tap(staffWardFinder);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('4').last);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(staffLocalityFinder);
+      await tester.tap(staffLocalityFinder);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Karinchapadi').last);
+      await tester.pumpAndSettle();
+
+      final staffSaveBtn = find.ancestor(
+        of: find.text('Save'),
+        matching: find.byWidgetPredicate((widget) => widget is FilledButton),
+      );
+      await tester.ensureVisible(staffSaveBtn);
+      await tester.tap(staffSaveBtn);
+      await tester.pumpAndSettle();
+
+      expect(staffSaves, hasLength(1));
+      expect(staffSaves.single, {
+        'mahall_ward_number': '4',
+        'locality': 'Karinchapadi',
+      });
+
+      // SetUpOwnHouseholdPage supports Ward 1 -> Urunian Kulambu & sends exact claim RPC params
+      Map<String, dynamic>? claimParams;
+      SetUpOwnHouseholdPage.testClaimHandler = (p) async => claimParams = p;
+      SetUpOwnHouseholdPage.testRefreshModulesHandler = () async => [
+        'committee',
+        'household',
+      ];
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('new-localities-setup'),
+          home: SetUpOwnHouseholdPage(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Official Mahall house number *'),
+        'M-802',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'House name *'),
+        'Baitul Falah',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Head of family name *'),
+        'Basheer',
+      );
+      await tester.tap(find.text('Mahall Ward *'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Ward 1').last);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Locality *'));
+      await tester.pumpAndSettle();
+      expect(find.text('Konganpara'), findsWidgets);
+      await tester.tap(find.text('Urunian Kulambu').last);
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Household contact phone *'),
+        '9876543210',
+      );
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('setup_own_household_submit')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('setup_own_household_submit')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(claimParams, isNotNull);
+      expect(claimParams!['p_mahall_ward_number'], '1');
+      expect(claimParams!['p_locality'], 'Urunian Kulambu');
+    },
+  );
 }

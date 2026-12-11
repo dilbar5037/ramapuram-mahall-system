@@ -746,6 +746,8 @@ const LOCALITIES_BY_WARD: Record<string, readonly string[]> = {
     "Kallaramkunnu",
     "Avathkattil Kulambu",
     "Mele Kalavu",
+    "Konganpara",
+    "Urunian Kulambu",
   ],
   "2": [
     "Konganpara",
@@ -767,6 +769,7 @@ const LOCALITIES_BY_WARD: Record<string, readonly string[]> = {
     "Schoolpadi",
     "Mambatta kunnu",
     "Kallayi mukk",
+    "Chovvana",
   ],
   "4": [
     "Punarppa",
@@ -778,6 +781,8 @@ const LOCALITIES_BY_WARD: Record<string, readonly string[]> = {
     "Kallayi mukk",
     "pallipadi",
     "Kodumbally",
+    "Karinchapadi",
+    "Chovvana",
   ],
 };
 

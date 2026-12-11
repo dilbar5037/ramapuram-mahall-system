@@ -1008,3 +1008,55 @@ Deno.test("migration 20261211000000 preserves service_role-only staff member edi
   assert.equal(migrationSql.includes("set head_name = null"), true);
   assert.equal(migrationSql.includes("expected_member_count"), true);
 });
+
+Deno.test("LOCALITIES_BY_WARD and migration 20261211180000 include new Ward 1, Ward 3, and Ward 4 localities cleanly per (ward, locality) pair", () => {
+  const indexSource = Deno.readTextFileSync(
+    new URL("./index.ts", import.meta.url),
+  );
+  const migrationSql = Deno.readTextFileSync(
+    new URL(
+      "../../migrations/20261211180000_add_ward_localities.sql",
+      import.meta.url,
+    ),
+  );
+
+  // Extract LOCALITIES_BY_WARD object literal safely without running index.ts
+  const match = indexSource.match(
+    /const LOCALITIES_BY_WARD:\s*Record<string,\s*readonly string\[]>\s*=\s*(\{[\s\S]*?\n\});/,
+  );
+  assert.ok(match, "LOCALITIES_BY_WARD definition must exist in index.ts");
+  const localitiesByWard = JSON.parse(
+    match![1].replace(/,(\s*[}\]])/g, "$1"),
+  ) as Record<string, string[]>;
+
+  assert.equal(localitiesByWard["1"].includes("Konganpara"), true);
+  assert.equal(localitiesByWard["1"].includes("Urunian Kulambu"), true);
+  assert.equal(localitiesByWard["2"].includes("Konganpara"), true);
+  assert.equal(localitiesByWard["3"].includes("Chovvana"), true);
+  assert.equal(localitiesByWard["3"].includes("Karinchapadi"), false);
+  assert.equal(localitiesByWard["4"].includes("Karinchapadi"), true);
+  assert.equal(localitiesByWard["4"].includes("Chovvana"), true);
+
+  // Zero duplicate locality names within any individual ward
+  for (const [ward, list] of Object.entries(localitiesByWard)) {
+    assert.equal(
+      new Set(list).size,
+      list.length,
+      `Duplicate locality found inside Ward ${ward}`,
+    );
+  }
+
+  for (const pair of [
+    "('1', 'Konganpara')",
+    "('1', 'Urunian Kulambu')",
+    "('3', 'Chovvana')",
+    "('4', 'Karinchapadi')",
+    "('4', 'Chovvana')",
+  ]) {
+    assert.equal(
+      migrationSql.includes(pair),
+      true,
+      `Migration must include ${pair}`,
+    );
+  }
+});
