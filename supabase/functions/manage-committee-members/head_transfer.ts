@@ -440,6 +440,11 @@ export const ALLOWED_MARITAL_STATUSES = [
   "Widowed",
 ] as const;
 
+export const ALLOWED_EDUCATION_STATUSES = [
+  "Currently Studying",
+  "Completed / Passed Out",
+] as const;
+
 export const ALLOWED_BLOOD_GROUPS = [
   "A+",
   "A-",
@@ -459,6 +464,7 @@ const LEGACY_HEAD_ALLOWED_KEYS = new Set<string>([
   "relation",
   "marital_status",
   "education",
+  "education_status",
   "occupation",
   "madrasa_education",
   "is_bedridden",
@@ -473,6 +479,51 @@ const LEGACY_HEAD_ALLOWED_KEYS = new Set<string>([
   "interested_in_blood_donation",
   "remarks",
 ]);
+
+export function isBlankOrNilEducation(value: unknown): boolean {
+  if (value === null || value === undefined) return true;
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  return trimmed.length === 0 || trimmed.toLowerCase() === "nil";
+}
+
+export function normalizeEducationTextValue(
+  rawValue: unknown,
+  maxLength = 300,
+): { ok: true; value: string | null } | { ok: false; error: string } {
+  const parsed = parseOptionalTrimmedText(rawValue, "education", maxLength);
+  if (!parsed.ok) return parsed;
+  if (parsed.value !== null && parsed.value.toLowerCase() === "nil") {
+    return { ok: true, value: "NIL" };
+  }
+  return parsed;
+}
+
+export function parseOptionalEducationStatus(
+  rawValue: unknown,
+): { ok: true; value: string | null } | { ok: false; error: string } {
+  if (rawValue === null) {
+    return { ok: true, value: null };
+  }
+  if (typeof rawValue !== "string") {
+    return {
+      ok: false,
+      error: "'education_status' must be a string or null",
+    };
+  }
+  const trimmed = rawValue.trim();
+  if (trimmed.length === 0) {
+    return { ok: true, value: null };
+  }
+  if ((ALLOWED_EDUCATION_STATUSES as readonly string[]).includes(trimmed)) {
+    return { ok: true, value: trimmed };
+  }
+  return {
+    ok: false,
+    error:
+      "'education_status' must be Currently Studying, Completed / Passed Out, or null",
+  };
+}
 
 export function getTodayIsoInIndia(): string {
   return new Intl.DateTimeFormat("en-CA", {
@@ -727,9 +778,28 @@ export function validateAndSanitizeLegacyMemberPayload(
     }
   }
 
+  if (Object.prototype.hasOwnProperty.call(input, "education")) {
+    const parsedEdu = normalizeEducationTextValue(input.education, 300);
+    if (!parsedEdu.ok) return parsedEdu;
+    sanitized.education = parsedEdu.value;
+  }
+
+  if (Object.prototype.hasOwnProperty.call(input, "education_status")) {
+    const parsedEduStatus = parseOptionalEducationStatus(
+      input.education_status,
+    );
+    if (!parsedEduStatus.ok) return parsedEduStatus;
+    sanitized.education_status = parsedEduStatus.value;
+  }
+
+  if (isBlankOrNilEducation(sanitized.education)) {
+    if (Object.prototype.hasOwnProperty.call(sanitized, "education_status")) {
+      sanitized.education_status = null;
+    }
+  }
+
   for (
     const textField of [
-      "education",
       "occupation",
       "madrasa_education",
       "remarks",

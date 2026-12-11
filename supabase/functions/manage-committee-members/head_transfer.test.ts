@@ -3,14 +3,18 @@
 
 import assert from "node:assert/strict";
 import {
+  ALLOWED_EDUCATION_STATUSES,
   DESIGNATION_ERROR_CODES,
   HEAD_TRANSFER_ERROR_CODES,
   type AdminClientForHeadTransfer,
   type RpcErrorLike,
   type StaffCallerRow,
   handleTransferHouseholdHeadAction,
+  isBlankOrNilEducation,
   mapDesignationRpcError,
   mapLegacyMemberInsertRpcError,
+  normalizeEducationTextValue,
+  parseOptionalEducationStatus,
   resolveAuthorizedStaffCaller,
   validateAndSanitizeLegacyMemberPayload,
 } from "./head_transfer.ts";
@@ -1059,4 +1063,135 @@ Deno.test("LOCALITIES_BY_WARD and migration 20261211180000 include new Ward 1, W
       `Migration must include ${pair}`,
     );
   }
+});
+
+Deno.test("Education and education_status helpers validate options and clear status on blank or NIL education", () => {
+  assert.deepEqual([...ALLOWED_EDUCATION_STATUSES], [
+    "Currently Studying",
+    "Completed / Passed Out",
+  ]);
+  assert.equal(isBlankOrNilEducation(null), true);
+  assert.equal(isBlankOrNilEducation("   "), true);
+  assert.equal(isBlankOrNilEducation("nil"), true);
+  assert.equal(isBlankOrNilEducation("NIL"), true);
+  assert.equal(isBlankOrNilEducation("Degree"), false);
+
+  assert.deepEqual(normalizeEducationTextValue(" nil "), {
+    ok: true,
+    value: "NIL",
+  });
+  assert.deepEqual(normalizeEducationTextValue("  B.Tech  "), {
+    ok: true,
+    value: "B.Tech",
+  });
+
+  assert.deepEqual(parseOptionalEducationStatus("Currently Studying"), {
+    ok: true,
+    value: "Currently Studying",
+  });
+  assert.deepEqual(parseOptionalEducationStatus("Completed / Passed Out"), {
+    ok: true,
+    value: "Completed / Passed Out",
+  });
+  assert.deepEqual(parseOptionalEducationStatus("  "), {
+    ok: true,
+    value: null,
+  });
+  assert.equal(parseOptionalEducationStatus("Dropped Out").ok, false);
+  assert.equal(parseOptionalEducationStatus(123).ok, false);
+
+  const validLegacy = validateAndSanitizeLegacyMemberPayload(
+    {
+      full_name: "Amina",
+      gender: "Female",
+      relation: "Daughter",
+      education: "Degree",
+      education_status: "Currently Studying",
+    },
+    { requireHead: false },
+  );
+  assert.equal(validLegacy.ok, true);
+  if (validLegacy.ok) {
+    assert.equal(validLegacy.payload.education, "Degree");
+    assert.equal(validLegacy.payload.education_status, "Currently Studying");
+  }
+
+  const nilLegacy = validateAndSanitizeLegacyMemberPayload(
+    {
+      full_name: "Amina",
+      gender: "Female",
+      relation: "Daughter",
+      education: "nil",
+      education_status: "Currently Studying",
+    },
+    { requireHead: false },
+  );
+  assert.equal(nilLegacy.ok, true);
+  if (nilLegacy.ok) {
+    assert.equal(nilLegacy.payload.education, "NIL");
+    assert.equal(nilLegacy.payload.education_status, null);
+  }
+
+  const omittedEduLegacy = validateAndSanitizeLegacyMemberPayload(
+    {
+      full_name: "Amina",
+      gender: "Female",
+      relation: "Daughter",
+      education_status: "Completed / Passed Out",
+    },
+    { requireHead: false },
+  );
+  assert.equal(omittedEduLegacy.ok, true);
+  if (omittedEduLegacy.ok) {
+    assert.equal(omittedEduLegacy.payload.education_status, null);
+  }
+
+  const invalidStatusLegacy = validateAndSanitizeLegacyMemberPayload(
+    {
+      full_name: "Amina",
+      gender: "Female",
+      relation: "Daughter",
+      education: "HSS",
+      education_status: "Graduated",
+    },
+    { requireHead: false },
+  );
+  assert.equal(invalidStatusLegacy.ok, false);
+});
+
+Deno.test("index.ts and migration 20261211210000 preserve security contracts for education_status", () => {
+  const indexSource = Deno.readTextFileSync(
+    new URL("./index.ts", import.meta.url),
+  );
+  const migrationSql = Deno.readTextFileSync(
+    new URL(
+      "../../migrations/20261211210000_add_education_dropdown_and_status.sql",
+      import.meta.url,
+    ),
+  );
+
+  assert.equal(
+    indexSource.includes('"education_status",'),
+    true,
+  );
+  assert.equal(
+    indexSource.includes("education, education_status, occupation"),
+    true,
+  );
+  assert.equal(
+    migrationSql.includes("add column if not exists education_status text;"),
+    true,
+  );
+  assert.equal(
+    migrationSql.includes("members_education_status_check"),
+    true,
+  );
+  assert.equal(
+    migrationSql.includes("set search_path = ''"),
+    true,
+  );
+  assert.equal(
+    migrationSql.includes("grant execute on function public.autosave_member(uuid, uuid, boolean, bigint, jsonb)"),
+    true,
+  );
 });

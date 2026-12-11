@@ -10,14 +10,18 @@ import {
   ADDITIONAL_BOOLEAN_FIELDS,
   type AdminClientForHeadTransfer,
   ALLOWED_BLOOD_GROUPS,
+  ALLOWED_EDUCATION_STATUSES,
   ALLOWED_GENDERS,
   ALLOWED_MARITAL_STATUSES,
   DESIGNATION_ERROR_CODES,
   designationError,
   handleTransferHouseholdHeadAction,
   HEALTH_BOOLEAN_FIELDS,
+  isBlankOrNilEducation,
   mapDesignationRpcError,
   mapLegacyMemberInsertRpcError,
+  normalizeEducationTextValue,
+  parseOptionalEducationStatus,
   parseOptionalTrimmedText,
   parseOptionalTriStateBoolean,
   resolveAuthorizedStaffCaller,
@@ -123,6 +127,7 @@ const ALLOWED_UPDATE_MEMBER_FIELDS = new Set([
   "relation",
   "marital_status",
   "education",
+  "education_status",
   "occupation",
   "madrasa_education",
   ...HEALTH_BOOLEAN_FIELDS,
@@ -136,6 +141,7 @@ const UPDATE_MEMBER_TEXT_MAX_LENGTHS: Record<string, number> = {
   full_name: 150,
   relation: 100,
   education: 300,
+  education_status: 40,
   occupation: 300,
   madrasa_education: 300,
   other_health_condition_details: 500,
@@ -340,6 +346,23 @@ function sanitizeStaffMemberUpdates(
       };
     }
 
+    if (key === "education") {
+      const parsed = normalizeEducationTextValue(
+        val,
+        UPDATE_MEMBER_TEXT_MAX_LENGTHS.education,
+      );
+      if (!parsed.ok) return parsed;
+      sanitized.education = parsed.value;
+      continue;
+    }
+
+    if (key === "education_status") {
+      const parsed = parseOptionalEducationStatus(val);
+      if (!parsed.ok) return parsed;
+      sanitized.education_status = parsed.value;
+      continue;
+    }
+
     if (allowedBooleanSet.has(key)) {
       if (val !== null && typeof val !== "boolean") {
         return { ok: false, error: `'${key}' must be a boolean or null` };
@@ -371,6 +394,13 @@ function sanitizeStaffMemberUpdates(
     } else {
       sanitized.other_health_condition_details = null;
     }
+  }
+
+  if (
+    Object.prototype.hasOwnProperty.call(sanitized, "education") &&
+    isBlankOrNilEducation(sanitized.education)
+  ) {
+    sanitized.education_status = null;
   }
 
   return { ok: true, updates: sanitized };
@@ -501,6 +531,15 @@ function mapStaffMemberUpdateRpcError(
     }
     if (msgLower.includes("100 characters")) {
       return jsonErr("Relation must not exceed 100 characters.", 400);
+    }
+    if (msgLower.includes("invalid education_status")) {
+      return jsonErr(
+        `Education status must be ${ALLOWED_EDUCATION_STATUSES.join(" or ")}.`,
+        400,
+      );
+    }
+    if (msgLower.includes("education must not exceed 300 characters")) {
+      return jsonErr("Education must not exceed 300 characters.", 400);
     }
     return jsonErr("Invalid member update values provided.", 400);
   }
@@ -723,7 +762,7 @@ function isPhoneUpdateRetryMatch(
 }
 
 const MEMBER_SELECT_COLUMNS =
-  "id, house_id, full_name, gender, age, relation, marital_status, education, occupation, madrasa_education, disease, is_bedridden, has_cancer, has_kidney_disease, has_serious_illness, has_disability_over_40_percent, has_other_health_condition, other_health_condition_details, is_orphan_under_18, blood_group, interested_in_blood_donation, remarks, date_of_birth, row_version";
+  "id, house_id, full_name, gender, age, relation, marital_status, education, education_status, occupation, madrasa_education, disease, is_bedridden, has_cancer, has_kidney_disease, has_serious_illness, has_disability_over_40_percent, has_other_health_condition, other_health_condition_details, is_orphan_under_18, blood_group, interested_in_blood_donation, remarks, date_of_birth, row_version";
 
 const MAX_EXPECTED_MEMBER_COUNT = 2147483647;
 

@@ -4118,6 +4118,10 @@ class _StaffMemberDetailPageState extends State<_StaffMemberDetailPage> {
                             value: _display(_member['education']),
                           ),
                           _InfoRow(
+                            label: 'Education status',
+                            value: _display(_member['education_status']),
+                          ),
+                          _InfoRow(
                             label: 'Occupation',
                             value: _display(_member['occupation']),
                           ),
@@ -4617,7 +4621,9 @@ class _AddLegacyApprovedMemberDialogState
   final _relationController = TextEditingController();
   final _dobController = TextEditingController();
   final _ageController = TextEditingController();
-  final _educationController = TextEditingController();
+  String? _selectedEducationOption;
+  final _otherEducationController = TextEditingController();
+  String? _educationStatus;
   final _occupationController = TextEditingController();
   final _madrasaController = TextEditingController();
   final _remarksController = TextEditingController();
@@ -4645,7 +4651,7 @@ class _AddLegacyApprovedMemberDialogState
     _relationController.dispose();
     _dobController.dispose();
     _ageController.dispose();
-    _educationController.dispose();
+    _otherEducationController.dispose();
     _occupationController.dispose();
     _madrasaController.dispose();
     _remarksController.dispose();
@@ -4864,13 +4870,74 @@ class _AddLegacyApprovedMemberDialogState
                   onChanged: (v) => setState(() => _maritalStatus = v),
                 ),
                 const SizedBox(height: 12),
-                TextFormField(
-                  controller: _educationController,
+                DropdownButtonFormField<String?>(
+                  key: const ValueKey('legacy_member_education_dropdown'),
+                  initialValue: _selectedEducationOption,
                   decoration: const InputDecoration(
                     labelText: 'Education (Optional)',
                     border: OutlineInputBorder(),
                   ),
+                  items: [
+                    const DropdownMenuItem<String?>(
+                      value: null,
+                      child: Text('Not specified'),
+                    ),
+                    ...memberEducationDropdownOptions.map(
+                      (e) =>
+                          DropdownMenuItem<String?>(value: e, child: Text(e)),
+                    ),
+                  ],
+                  onChanged: (v) {
+                    setState(() {
+                      _selectedEducationOption = v;
+                      if (v != 'Others') {
+                        _otherEducationController.clear();
+                      }
+                      if (v == null || v == 'NIL') {
+                        _educationStatus = null;
+                      }
+                    });
+                  },
                 ),
+                if (_selectedEducationOption == 'Others') ...[
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    key: const ValueKey('legacy_member_education_other'),
+                    controller: _otherEducationController,
+                    decoration: const InputDecoration(
+                      labelText: 'Specify Education *',
+                      border: OutlineInputBorder(),
+                    ),
+                    validator: validateCustomMemberEducation,
+                  ),
+                ],
+                if (_selectedEducationOption != null &&
+                    _selectedEducationOption != 'NIL') ...[
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String?>(
+                    key: const ValueKey(
+                      'legacy_member_education_status_dropdown',
+                    ),
+                    initialValue: _educationStatus,
+                    decoration: const InputDecoration(
+                      labelText: 'Education Status (Optional)',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: [
+                      const DropdownMenuItem<String?>(
+                        value: null,
+                        child: Text('Not specified'),
+                      ),
+                      ...memberEducationStatusOptions.map(
+                        (s) => DropdownMenuItem<String?>(
+                          value: s,
+                          child: Text(s),
+                        ),
+                      ),
+                    ],
+                    onChanged: (v) => setState(() => _educationStatus = v),
+                  ),
+                ],
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: _occupationController,
@@ -5031,7 +5098,14 @@ class _AddLegacyApprovedMemberDialogState
                   : null,
               'age': parsedAge,
               'marital_status': _maritalStatus,
-              'education': optText(_educationController),
+              'education': _selectedEducationOption == 'Others'
+                  ? optText(_otherEducationController)
+                  : _selectedEducationOption,
+              'education_status':
+                  (_selectedEducationOption != null &&
+                      _selectedEducationOption != 'NIL')
+                  ? _educationStatus
+                  : null,
               'occupation': optText(_occupationController),
               'madrasa_education': optText(_madrasaController),
               ..._healthController.toPayload(),

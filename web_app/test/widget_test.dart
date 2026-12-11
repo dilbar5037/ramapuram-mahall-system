@@ -1344,6 +1344,7 @@ void main() {
       expect(find.text('None of these'), findsOneWidget);
       expect(find.text('Remarks'), findsOneWidget);
       expect(find.text('Education'), findsOneWidget);
+      expect(find.text('Education Status'), findsNothing);
       expect(find.text('Occupation'), findsOneWidget);
       expect(find.text('Madrasa Education'), findsOneWidget);
     },
@@ -1418,6 +1419,7 @@ void main() {
       expect(find.text('Other health condition'), findsOneWidget);
       expect(find.text('None of these (All marked No)'), findsOneWidget);
       expect(find.text('Education'), findsOneWidget);
+      expect(find.text('Education status'), findsOneWidget);
       expect(find.text('Occupation'), findsOneWidget);
       expect(find.text('Madrasa education'), findsOneWidget);
       expect(find.text('Save Member'), findsNothing);
@@ -14134,9 +14136,6 @@ void main() {
                 : null,
             'members': members,
             'completeness': {
-              'has_head_member': true,
-              'head_member_count': 1,
-              'head_member_valid': true,
               'head_name_matches': hasDetails,
             },
           };
@@ -16932,10 +16931,19 @@ void main() {
         '25',
       );
       await tester.ensureVisible(
-        find.byKey(const ValueKey('staff_member_edit_education')),
+        find.byKey(const ValueKey('staff_member_edit_education_dropdown')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('staff_member_edit_education_dropdown')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Others').last);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('staff_member_edit_education_other')),
       );
       await tester.enterText(
-        find.byKey(const ValueKey('staff_member_edit_education')),
+        find.byKey(const ValueKey('staff_member_edit_education_other')),
         'B.Tech',
       );
       await tester.enterText(
@@ -17563,6 +17571,392 @@ void main() {
       expect(claimParams, isNotNull);
       expect(claimParams!['p_mahall_ward_number'], '1');
       expect(claimParams!['p_locality'], 'Urunian Kulambu');
+    },
+  );
+
+  test(
+    'Shared education dropdown mapper and validators handle presets, case-insensitivity, legacy text, and status eligibility',
+    () {
+      expect(memberEducationDropdownOptions, [
+        'KG',
+        'LP',
+        'UP',
+        'HS',
+        'HSS',
+        'Diploma',
+        'Degree',
+        'PG',
+        'Others',
+        'NIL',
+      ]);
+      expect(memberEducationStatusOptions, [
+        'Currently Studying',
+        'Completed / Passed Out',
+      ]);
+
+      expect(resolveMemberEducationDropdownState(null), (
+        selectedOption: null,
+        customOtherText: '',
+      ));
+      expect(resolveMemberEducationDropdownState('  '), (
+        selectedOption: null,
+        customOtherText: '',
+      ));
+      expect(resolveMemberEducationDropdownState('degree'), (
+        selectedOption: 'Degree',
+        customOtherText: '',
+      ));
+      expect(resolveMemberEducationDropdownState('kg'), (
+        selectedOption: 'KG',
+        customOtherText: '',
+      ));
+      expect(resolveMemberEducationDropdownState('nil'), (
+        selectedOption: 'NIL',
+        customOtherText: '',
+      ));
+      expect(resolveMemberEducationDropdownState('others'), (
+        selectedOption: 'Others',
+        customOtherText: '',
+      ));
+      expect(resolveMemberEducationDropdownState('SSLC'), (
+        selectedOption: 'Others',
+        customOtherText: 'SSLC',
+      ));
+      expect(resolveMemberEducationDropdownState(' B.Com '), (
+        selectedOption: 'Others',
+        customOtherText: 'B.Com',
+      ));
+
+      expect(validateCustomMemberEducation(''), isNotNull);
+      expect(validateCustomMemberEducation('nil'), isNotNull);
+      expect(validateCustomMemberEducation('A' * 101), isNotNull);
+      expect(validateCustomMemberEducation('B.Tech'), isNull);
+
+      expect(
+        resolveMemberEducationStatusValue('currently studying'),
+        'Currently Studying',
+      );
+      expect(
+        resolveMemberEducationStatusValue('Completed / Passed Out'),
+        'Completed / Passed Out',
+      );
+      expect(resolveMemberEducationStatusValue('Invalid'), isNull);
+
+      expect(isEducationStatusEligible(null), isFalse);
+      expect(isEducationStatusEligible('NIL'), isFalse);
+      expect(isEducationStatusEligible('nil'), isFalse);
+      expect(isEducationStatusEligible('Degree'), isTrue);
+      expect(isEducationStatusEligible('ITI'), isTrue);
+    },
+  );
+
+  testWidgets(
+    'Resident MemberFormPage Education dropdown shows Education Status only when non-NIL, supports Others input, and clears status on NIL',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 1400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final savedPayloads = <Map<String, dynamic>>[];
+      addTearDown(() {
+        MemberFormPage.testVersionedSaveHandler = null;
+        MemberFormPage.testFetchHouseCompletionHandler = null;
+      });
+      MemberFormPage.testFetchHouseCompletionHandler = (_) async => {
+        'household_status': 'draft',
+        'status': 'draft',
+        'has_head_member': false,
+        'head_member_count': 0,
+        'legacy_hea_member_count': 0,
+      };
+      MemberFormPage.testVersionedSaveHandler =
+          (
+            payload, {
+            required bool isEdit,
+            String? recordId,
+            int? expectedRowVersion,
+          }) async {
+            savedPayloads.add(Map<String, dynamic>.from(payload));
+            return {
+              'id': recordId ?? 'member-edu-1',
+              'row_version': isEdit ? (expectedRowVersion ?? 1) + 1 : 1,
+            };
+          };
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MemberFormPage(
+            houseId: 'house-edu-1',
+            existingMember: {
+              'id': 'member-edu-1',
+              'full_name': 'Fathima',
+              'gender': 'Female',
+              'relation': 'Daughter',
+              'education': 'Plus Two',
+              'education_status': 'Currently Studying',
+              'row_version': 1,
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Legacy value 'Plus Two' maps cleanly into Others + custom text, with status preserved.
+      expect(
+        find.byKey(const ValueKey('member_education_other')),
+        findsOneWidget,
+      );
+      expect(find.text('Plus Two'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('member_education_status_dropdown')),
+        findsOneWidget,
+      );
+      expect(find.text('Currently Studying'), findsOneWidget);
+
+      // Switch to preset 'Degree' -> hides Specify Education, keeps Education Status visible
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('member_education_dropdown')),
+      );
+      await tester.tap(find.byKey(const ValueKey('member_education_dropdown')));
+      await tester.pumpAndSettle();
+      for (final opt in memberEducationDropdownOptions) {
+        expect(find.text(opt), findsWidgets);
+      }
+      await tester.tap(find.text('Degree').last);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('member_education_other')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('member_education_status_dropdown')),
+        findsOneWidget,
+      );
+
+      // Update Education Status to Completed / Passed Out and settle debounce
+      await tester.tap(
+        find.byKey(const ValueKey('member_education_status_dropdown')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Completed / Passed Out').last);
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pumpAndSettle();
+
+      expect(savedPayloads, hasLength(2));
+      expect(savedPayloads.first, {'education': 'Degree'});
+      expect(savedPayloads.last, {'education_status': 'Completed / Passed Out'});
+
+      // Switch to 'NIL' -> hides Education Status and clears education_status to null
+      await tester.tap(find.byKey(const ValueKey('member_education_dropdown')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('NIL').last);
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('member_education_status_dropdown')),
+        findsNothing,
+      );
+      expect(savedPayloads.last['education'], 'NIL');
+      expect(savedPayloads.last['education_status'], isNull);
+
+      // Switch to 'Others' with blank text -> holds back incomplete Others until specified
+      final countBeforeBlankOthers = savedPayloads.length;
+      await tester.tap(find.byKey(const ValueKey('member_education_dropdown')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Others').last);
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('member_education_other')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('member_education_status_dropdown')),
+        findsOneWidget,
+      );
+      expect(savedPayloads.length, countBeforeBlankOthers);
+
+      await tester.enterText(
+        find.byKey(const ValueKey('member_education_other')),
+        'ITI',
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('member_education_status_dropdown')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Currently Studying').last);
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pumpAndSettle();
+
+      expect(savedPayloads.length, countBeforeBlankOthers + 1);
+      expect(savedPayloads.last['education'], 'ITI');
+      expect(savedPayloads.last['education_status'], 'Currently Studying');
+    },
+  );
+
+  testWidgets(
+    'StaffMemberEditPage maps legacy education cleanly, saves preset + status, and clears education_status on NIL',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 1400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final savedCalls = <Map<String, dynamic>>[];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StaffMemberEditPage(
+            houseId: 'house-staff-edu',
+            mahallHouseNumber: 'M-220',
+            householdStatus: 'approved',
+            initialMember: {
+              'id': 'member-staff-edu',
+              'full_name': 'Salman',
+              'gender': 'Male',
+              'age': 21,
+              'relation': 'Son',
+              'education': 'B.Com',
+              'education_status': 'Currently Studying',
+              'row_version': 3,
+            },
+            onSave: (payload) async {
+              savedCalls.add(Map<String, dynamic>.from(payload));
+              final updates = payload['updates'] as Map<String, dynamic>;
+              return {
+                'success': true,
+                'member': {
+                  'id': 'member-staff-edu',
+                  'full_name': 'Salman',
+                  'gender': 'Male',
+                  'age': 21,
+                  'relation': 'Son',
+                  'education': updates['education'],
+                  'education_status': updates['education_status'],
+                  'row_version': (payload['expected_row_version'] as int) + 1,
+                },
+              };
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Legacy B.Com maps to Others + 'B.Com' with Currently Studying
+      expect(
+        find.byKey(const ValueKey('staff_member_edit_education_other')),
+        findsOneWidget,
+      );
+      expect(find.text('B.Com'), findsOneWidget);
+      expect(find.text('Currently Studying'), findsOneWidget);
+
+      // Select HSS and Completed / Passed Out -> saves both cleanly
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('staff_member_edit_education_dropdown')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('staff_member_edit_education_dropdown')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('HSS').last);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(
+        find.byKey(
+          const ValueKey('staff_member_edit_education_status_dropdown'),
+        ),
+      );
+      await tester.tap(
+        find.byKey(
+          const ValueKey('staff_member_edit_education_status_dropdown'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Completed / Passed Out').last);
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.byKey(const ValueKey('staff_member_edit_save_button')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(savedCalls, hasLength(1));
+      expect(savedCalls.single['updates'], {
+        'education': 'HSS',
+        'education_status': 'Completed / Passed Out',
+      });
+
+      // Re-open with HSS / Completed / Passed Out and switch to NIL -> sends education_status: null
+      savedCalls.clear();
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('staff-edu-nil-reset'),
+          home: StaffMemberEditPage(
+            houseId: 'house-staff-edu',
+            mahallHouseNumber: 'M-220',
+            householdStatus: 'approved',
+            initialMember: {
+              'id': 'member-staff-edu',
+              'full_name': 'Salman',
+              'gender': 'Male',
+              'age': 21,
+              'relation': 'Son',
+              'education': 'HSS',
+              'education_status': 'Completed / Passed Out',
+              'row_version': 4,
+            },
+            onSave: (payload) async {
+              savedCalls.add(Map<String, dynamic>.from(payload));
+              return {
+                'success': true,
+                'member': {
+                  'id': 'member-staff-edu',
+                  'full_name': 'Salman',
+                  'gender': 'Male',
+                  'age': 21,
+                  'relation': 'Son',
+                  'education': 'NIL',
+                  'education_status': null,
+                  'row_version': 5,
+                },
+              };
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('staff_member_edit_education_dropdown')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('staff_member_edit_education_dropdown')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('NIL').last);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(
+          const ValueKey('staff_member_edit_education_status_dropdown'),
+        ),
+        findsNothing,
+      );
+
+      await tester.tap(
+        find.byKey(const ValueKey('staff_member_edit_save_button')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(savedCalls, hasLength(1));
+      expect(savedCalls.single['updates'], {
+        'education': 'NIL',
+        'education_status': null,
+      });
     },
   );
 }

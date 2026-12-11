@@ -150,6 +150,76 @@ String? validateCustomMemberRelation(String? rawRelation) {
   return null;
 }
 
+const List<String> memberEducationDropdownOptions = [
+  'KG',
+  'LP',
+  'UP',
+  'HS',
+  'HSS',
+  'Diploma',
+  'Degree',
+  'PG',
+  'Others',
+  'NIL',
+];
+
+const List<String> memberEducationStatusOptions = [
+  'Currently Studying',
+  'Completed / Passed Out',
+];
+
+bool isEducationStatusEligible(String? rawEducation) {
+  final trimmed = rawEducation?.trim() ?? '';
+  return trimmed.isNotEmpty && trimmed.toLowerCase() != 'nil';
+}
+
+/// Maps any stored member education string to its preset dropdown option and
+/// conditional `'Other'`/`'Others'` text case-insensitively. Legacy free-text
+/// values (such as `'B.Tech'`, `'B.Com'`, `'SSLC'`) preserve cleanly under
+/// `'Others'`.
+({String? selectedOption, String customOtherText})
+resolveMemberEducationDropdownState(dynamic rawEducation) {
+  final trimmed = rawEducation?.toString().trim() ?? '';
+  if (trimmed.isEmpty) {
+    return (selectedOption: null, customOtherText: '');
+  }
+  final lower = trimmed.toLowerCase();
+  for (final option in memberEducationDropdownOptions) {
+    if (option.toLowerCase() == lower) {
+      return (selectedOption: option, customOtherText: '');
+    }
+  }
+  return (selectedOption: 'Others', customOtherText: trimmed);
+}
+
+String? resolveMemberEducationStatusValue(dynamic rawStatus) {
+  final trimmed = rawStatus?.toString().trim() ?? '';
+  if (trimmed.isEmpty) return null;
+  final lower = trimmed.toLowerCase();
+  for (final option in memberEducationStatusOptions) {
+    if (option.toLowerCase() == lower) {
+      return option;
+    }
+  }
+  return null;
+}
+
+/// Validates the custom `'Specify Education *'` field when `'Others'` is
+/// selected in member forms.
+String? validateCustomMemberEducation(String? rawEducation) {
+  final trimmed = rawEducation?.trim() ?? '';
+  if (trimmed.isEmpty) {
+    return 'Please specify education.';
+  }
+  if (trimmed.length > 100) {
+    return 'Education must not exceed 100 characters.';
+  }
+  if (trimmed.toLowerCase() == 'nil') {
+    return 'Select "NIL" from the Education dropdown above instead.';
+  }
+  return null;
+}
+
 const Set<String> _validHeadTransferGenders = {'Male', 'Female', 'Other'};
 
 int? parseHeadTransferPositiveRowVersion(dynamic value) {
