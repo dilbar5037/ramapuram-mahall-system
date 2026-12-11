@@ -98,6 +98,8 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
   String? _houseType;
   String? _wardNumber;
   String? _locality;
+  String? _officialWard;
+  String? _officialLocality;
   String? _rationCardType;
   bool? _fatherAlive;
 
@@ -199,8 +201,8 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
       _applyRecordToForm(d);
     } else {
       _lastSyncedValues = _captureCurrentValues();
-      _loadParentHouseDefaults();
     }
+    unawaited(_loadParentHouseDefaults());
     unawaited(_loadCompletionStatus());
 
     _headNameController.addListener(
@@ -312,6 +314,9 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
         res = await HouseDetailsPage.testLoadHouseDefaultsHandler!(
           widget.houseId,
         );
+      } else if (HouseDetailsPage.testSaveHandler != null ||
+          HouseDetailsPage.testVersionedSaveHandler != null) {
+        return;
       } else {
         res = await Supabase.instance.client
             .from('houses')
@@ -319,18 +324,27 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
             .eq('id', widget.houseId)
             .maybeSingle();
       }
-      if (res == null || !mounted || _recordId != null) return;
+      if (res == null || !mounted) return;
+
+      final loadedWard = _cleanText(res['mahall_ward_number']);
+      final loadedLocality = _cleanText(res['locality']);
+      final normalizedOfficialWard = loadedWard != null
+          ? (_valid(loadedWard, _wardNumbers) ?? loadedWard)
+          : null;
 
       setState(() {
-        if (!_userEditedFields.contains('mahall_ward_number') &&
-            res!['mahall_ward_number'] != null) {
-          final loadedWard = _valid(res['mahall_ward_number'], _wardNumbers);
-          _wardNumber = loadedWard;
-          _lastSyncedValues['mahall_ward_number'] = loadedWard;
+        if (normalizedOfficialWard != null) {
+          _officialWard = normalizedOfficialWard;
         }
-        if (!_userEditedFields.contains('locality') &&
-            res!['locality'] != null) {
-          final loadedLocality = _cleanText(res['locality']);
+        if (loadedLocality != null) {
+          _officialLocality = loadedLocality;
+        }
+
+        if (_recordId == null) {
+          if (normalizedOfficialWard != null) {
+            _wardNumber = normalizedOfficialWard;
+            _lastSyncedValues['mahall_ward_number'] = normalizedOfficialWard;
+          }
           if (loadedLocality != null) {
             _locality = loadedLocality;
             _lastSyncedValues['locality'] = loadedLocality;
@@ -648,7 +662,14 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
       for (final key in _mutableFieldKeys) {
         final value = snapshot[key];
         final isDirty = value != _lastSyncedValues[key];
-        if (value != null || isDirty) {
+        final matchesOfficialDefault =
+            (key == 'mahall_ward_number' &&
+                _officialWard != null &&
+                value == _officialWard) ||
+            (key == 'locality' &&
+                _officialLocality != null &&
+                value == _officialLocality);
+        if ((value != null || isDirty) && !matchesOfficialDefault) {
           insertPayload[key] = value;
         }
         snapshotForInsert[key] = value;
@@ -662,6 +683,11 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
       try {
         savedRow = await _executeInsert(insertPayload);
       } on PostgrestException catch (error) {
+        if (_isOfficialWardOrLocalityRejection(error)) {
+          _revertRejectedWardOrLocality();
+          unawaited(_loadParentHouseDefaults());
+          rethrow;
+        }
         if (error.code == '23505' && _isPhoneUniqueConstraintError(error)) {
           rethrow;
         }
@@ -691,7 +717,16 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
     }
 
     final updatePayload = <String, dynamic>{...changed};
-    final updatedRow = await _executeUpdate(updatePayload);
+    final Map<String, dynamic>? updatedRow;
+    try {
+      updatedRow = await _executeUpdate(updatePayload);
+    } on PostgrestException catch (error) {
+      if (_isOfficialWardOrLocalityRejection(error)) {
+        _revertRejectedWardOrLocality();
+        unawaited(_loadParentHouseDefaults());
+      }
+      rethrow;
+    }
     if (updatedRow == null) {
       throw const _VersionConflictException();
     }
@@ -944,11 +979,80 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
         combined.contains('phone_number');
   }
 
+  bool _isOfficialWardOrLocalityRejection(PostgrestException error) {
+    final msg = error.message.toLowerCase();
+    return (error.code == 'P0004' &&
+            (msg.contains('official house locality') ||
+                msg.contains('official house ward'))) ||
+        (error.code == 'P0001' &&
+            (msg.contains('official house locality') ||
+                msg.contains('official house ward') ||
+                msg.contains('submitted locality') ||
+                msg.contains('submitted ward')));
+  }
+
+  void _revertRejectedWardOrLocality() {
+    if (!mounted) {
+      _wardNumber = _lastSyncedValues['mahall_ward_number'] as String?;
+      _locality = _lastSyncedValues['locality'] as String?;
+      return;
+    }
+    setState(() {
+      _wardNumber = _lastSyncedValues['mahall_ward_number'] as String?;
+      _locality = _lastSyncedValues['locality'] as String?;
+    });
+  }
+
   String _friendlySaveError(Object error) {
-    if (error is PostgrestException &&
-        error.code == '23505' &&
-        _isPhoneUniqueConstraintError(error)) {
-      return 'This contact phone number is already registered with another household.';
+    if (error is PostgrestException) {
+      final msg = error.message.trim();
+      final lower = msg.toLowerCase();
+      if (error.code == '23505' && _isPhoneUniqueConstraintError(error)) {
+        return 'This contact phone number is already registered with another household.';
+      }
+      if (error.code == 'P0004') {
+        if (lower.contains('official house locality')) {
+          return 'Official house locality cannot be changed. Other household details can still be edited.';
+        }
+        if (lower.contains('official house ward')) {
+          return 'Official house ward cannot be changed. Other household details can still be edited.';
+        }
+        if (lower.contains('stored household ward or locality conflicts')) {
+          return 'Stored household ward or locality conflicts with the official house record. Contact a Committee Member to align it.';
+        }
+        if (lower.contains('cannot be edited in its current status')) {
+          return 'Household details cannot be edited in the current household status.';
+        }
+        return 'Could not save household details due to an official record restriction.';
+      }
+      if (error.code == 'P0001') {
+        if (lower.contains('official house locality') ||
+            lower.contains('submitted locality')) {
+          return 'Official house locality cannot be changed. Other household details can still be edited.';
+        }
+        if (lower.contains('official house ward') ||
+            lower.contains('submitted ward')) {
+          return 'Official house ward cannot be changed. Other household details can still be edited.';
+        }
+      }
+      if (error.code == '22023') {
+        if (lower.contains('selected locality is not valid')) {
+          return 'Selected locality is not valid for the selected ward.';
+        }
+        if (lower.contains('existing locality does not belong')) {
+          return 'Existing locality does not belong to the selected ward.';
+        }
+        if (lower.contains('clear locality before clearing ward')) {
+          return 'Clear locality before clearing ward number.';
+        }
+        if (msg.isNotEmpty) {
+          return msg;
+        }
+      }
+      if (error.code == '42501') {
+        return 'You do not have permission to edit these household details.';
+      }
+      return 'Unable to save household details right now. Please try again.';
     }
     return error
         .toString()
@@ -1258,10 +1362,11 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
     required IconData icon,
     required List<String> items,
     required String? value,
-    required void Function(String?) onChanged,
+    required void Function(String?)? onChanged,
     bool required = false,
     String? helperText,
   }) {
+    final enabled = onChanged != null;
     return Padding(
       padding: const EdgeInsets.only(bottom: 18),
       child: Column(
@@ -1271,16 +1376,25 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
           DropdownButtonFormField<String>(
             key: ValueKey('house_details_dropdown_$label'),
             initialValue: value,
-            style: const TextStyle(fontSize: 14, color: Color(0xFF111827)),
+            style: TextStyle(
+              fontSize: 14,
+              color: enabled ? const Color(0xFF111827) : const Color(0xFF6B7280),
+            ),
             dropdownColor: Colors.white,
             borderRadius: BorderRadius.circular(16),
             menuMaxHeight: 320,
-            icon: const Icon(Icons.keyboard_arrow_down_rounded, color: Color(0xFF9CA3AF)),
+            icon: Icon(
+              Icons.keyboard_arrow_down_rounded,
+              color: enabled ? const Color(0xFF9CA3AF) : const Color(0xFFD1D5DB),
+            ),
             decoration: InputDecoration(
               prefixIcon: Icon(icon, color: _green, size: 18),
               filled: true,
-              fillColor: const Color(0xFFF9FAFB),
+              fillColor: enabled
+                  ? const Color(0xFFF9FAFB)
+                  : const Color(0xFFF3F4F6),
               helperText: helperText,
+              helperMaxLines: 3,
               contentPadding: const EdgeInsets.symmetric(
                 horizontal: 16,
                 vertical: 16,
@@ -1637,43 +1751,97 @@ class _HouseDetailsPageState extends State<HouseDetailsPage> {
                           required: true,
                           hint: 'House name',
                         ),
-                        _dropdown(
-                          label: 'Mahall Ward Number',
-                          icon: Icons.map_outlined,
-                          items: _wardNumbers,
-                          value: _wardNumber,
-                          onChanged: (v) {
-                            setState(() {
-                              _userEditedFields.add('mahall_ward_number');
-                              _wardNumber = v;
-                              if (!_localitiesFor(v).contains(_locality)) {
-                                _userEditedFields.add('locality');
-                                _locality = null;
-                              }
-                            });
-                            _onDropdownChanged();
+                        Builder(
+                          builder: (context) {
+                            final wardLocked = _officialWard != null;
+                            final displayWard = _wardNumber ?? _officialWard;
+                            final wardItems = (displayWard != null &&
+                                    !_wardNumbers.contains(displayWard))
+                                ? <String>[displayWard, ..._wardNumbers]
+                                : _wardNumbers;
+                            final wardMismatch = _officialWard != null &&
+                                _wardNumber != null &&
+                                _wardNumber != _officialWard;
+                            return _dropdown(
+                              label: 'Mahall Ward Number',
+                              icon: Icons.map_outlined,
+                              items: wardItems,
+                              value: displayWard,
+                              helperText: wardMismatch
+                                  ? 'Stored ward (Ward $_wardNumber) differs from official house ward (Ward $_officialWard). Contact a Committee Member to align it.'
+                                  : (wardLocked
+                                        ? 'Locked to official assigned house ward (Ward $_officialWard).'
+                                        : null),
+                              onChanged: wardLocked
+                                  ? null
+                                  : (v) {
+                                      setState(() {
+                                        _userEditedFields.add(
+                                          'mahall_ward_number',
+                                        );
+                                        _wardNumber = v;
+                                        if (!_localitiesFor(v)
+                                            .contains(_locality)) {
+                                          _userEditedFields.add('locality');
+                                          _locality = null;
+                                        }
+                                      });
+                                      _onDropdownChanged();
+                                    },
+                            );
                           },
                         ),
-                        _dropdown(
-                          label: 'Locality',
-                          icon: Icons.place_outlined,
-                          items: _localitiesFor(_wardNumber),
-                          value: _localitiesFor(_wardNumber).contains(_locality)
-                              ? _locality
-                              : null,
-                          helperText:
-                              _locality != null &&
-                                  !_localitiesFor(
-                                    _wardNumber,
-                                  ).contains(_locality)
-                              ? 'Existing locality "$_locality" is not listed for Ward ${_wardNumber ?? '—'}; select a locality to replace it.'
-                              : null,
-                          onChanged: (v) {
-                            setState(() {
-                              _userEditedFields.add('locality');
-                              _locality = v;
-                            });
-                            _onDropdownChanged();
+                        Builder(
+                          builder: (context) {
+                            final localityLocked = _officialLocality != null;
+                            final displayWard = _wardNumber ?? _officialWard;
+                            final wardLocalities = _localitiesFor(displayWard);
+                            final displayLocality =
+                                _locality ?? _officialLocality;
+                            final effectiveLocalityValue = localityLocked
+                                ? displayLocality
+                                : (wardLocalities.contains(_locality)
+                                      ? _locality
+                                      : null);
+                            final localityItems = (localityLocked &&
+                                    effectiveLocalityValue != null &&
+                                    !wardLocalities.contains(
+                                      effectiveLocalityValue,
+                                    ))
+                                ? <String>[
+                                    effectiveLocalityValue,
+                                    ...wardLocalities,
+                                  ]
+                                : wardLocalities;
+                            final localityMismatch =
+                                _officialLocality != null &&
+                                _locality != null &&
+                                _locality != _officialLocality;
+                            return _dropdown(
+                              label: 'Locality',
+                              icon: Icons.place_outlined,
+                              items: localityItems,
+                              value: effectiveLocalityValue,
+                              helperText: localityMismatch
+                                  ? 'Stored locality "$_locality" differs from official house locality "$_officialLocality". Contact a Committee Member to align it.'
+                                  : (localityLocked
+                                        ? 'Locked to official assigned house locality ($_officialLocality).'
+                                        : (_locality != null &&
+                                                  !wardLocalities.contains(
+                                                    _locality,
+                                                  )
+                                              ? 'Existing locality "$_locality" is not listed for Ward ${displayWard ?? '—'}; select a locality to replace it.'
+                                              : null)),
+                              onChanged: localityLocked
+                                  ? null
+                                  : (v) {
+                                      setState(() {
+                                        _userEditedFields.add('locality');
+                                        _locality = v;
+                                      });
+                                      _onDropdownChanged();
+                                    },
+                            );
                           },
                         ),
                         _field(

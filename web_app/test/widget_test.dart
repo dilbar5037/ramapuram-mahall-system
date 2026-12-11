@@ -17044,10 +17044,239 @@ void main() {
       validateCustomMemberRelation(' Head '),
       'Select "Head" from the Relation to Head dropdown above instead.',
     );
-    expect(
-      validateCustomMemberRelation('Hea'),
+    expect(validateCustomMemberRelation('Hea'),
       'Relationship cannot be incomplete "hea". Enter a full family relationship.',
     );
     expect(validateCustomMemberRelation('Grandfather'), isNull);
   });
+
+  testWidgets(
+    'HouseDetailsPage Edit House Details on Approved house locks official ward/locality and maps/recovers P0004 locality errors cleanly without blocking unrelated edits',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(800, 1400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        HouseDetailsPage.testLoadHouseDefaultsHandler = null;
+        HouseDetailsPage.testFetchCompletionStatusHandler = null;
+        HouseDetailsPage.testVersionedSaveHandler = null;
+      });
+
+      final calls = <Map<String, dynamic>>[];
+
+      // 1. Approved Edit House Details loads official houses ward/locality, preserves legacy casing,
+      //    locks Ward/Locality dropdowns, and saves Head/Father/House edits without sending locality.
+      HouseDetailsPage.testLoadHouseDefaultsHandler = (_) async => {
+        'mahall_ward_number': '4',
+        'locality': 'Pallipadi',
+      };
+      HouseDetailsPage.testFetchCompletionStatusHandler = (_) async => {
+        'household_status': 'approved',
+        'completeness': {
+          'household_status': 'approved',
+          'is_complete': true,
+          'has_head_member': true,
+        },
+      };
+      HouseDetailsPage.testVersionedSaveHandler =
+          (payload, {required isEdit, recordId, expectedRowVersion}) async {
+            calls.add(Map<String, dynamic>.from(payload));
+            return {
+              'id': recordId ?? 'hd-appr-loc-1',
+              'row_version': (expectedRowVersion ?? 1) + 1,
+              'mahall_ward_number': '4',
+              'locality': 'Pallipadi',
+            };
+          };
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('approved-edit-locked-locality'),
+          home: HouseDetailsPage(
+            houseId: 'house-appr-loc-1',
+            houseNumber: '701',
+            initialHouseStatus: 'approved',
+            existingData: {
+              'id': 'hd-appr-loc-1',
+              'row_version': 5,
+              'head_name': 'Sulaiman',
+              'father_name': 'Kunjumon',
+              'house_name': 'Baitul Noor',
+              'mahall_ward_number': '4',
+              'locality': 'Pallipadi',
+              'phone_number': '9876543210',
+              'expected_member_count': 4,
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final wardDropdown = tester.widget<DropdownButtonFormField<String>>(
+        find.byKey(const ValueKey('house_details_dropdown_Mahall Ward Number')),
+      );
+      final localityDropdown = tester.widget<DropdownButtonFormField<String>>(
+        find.byKey(const ValueKey('house_details_dropdown_Locality')),
+      );
+      expect(wardDropdown.onChanged, isNull);
+      expect(localityDropdown.onChanged, isNull);
+      expect(
+        find.text('Locked to official assigned house ward (Ward 4).'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Locked to official assigned house locality (Pallipadi).'),
+        findsOneWidget,
+      );
+
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Family head name'),
+        'Sulaiman K',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Father of head'),
+        'Kunjumon M',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'House name'),
+        'Baitul Noor New',
+      );
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pumpAndSettle();
+
+      expect(calls, hasLength(1));
+      expect(calls.single, {
+        'head_name': 'Sulaiman K',
+        'father_name': 'Kunjumon M',
+        'house_name': 'Baitul Noor New',
+      });
+      expect(calls.single.containsKey('locality'), isFalse);
+      expect(find.text('Saved'), findsOneWidget);
+
+      // 2. If P0004 Official house locality error ever occurs (e.g. before defaults resolve),
+      //    error text is user-friendly (no raw PostgrestException), rejected locality delta is reverted,
+      //    and editing Head Name immediately afterward succeeds without resending locality.
+      calls.clear();
+      var rejectLocality = true;
+      HouseDetailsPage.testLoadHouseDefaultsHandler = (_) async => null;
+      HouseDetailsPage.testVersionedSaveHandler =
+          (payload, {required isEdit, recordId, expectedRowVersion}) async {
+            calls.add(Map<String, dynamic>.from(payload));
+            if (rejectLocality && payload.containsKey('locality')) {
+              throw const PostgrestException(
+                message: 'Official house locality (Naranath) cannot be changed',
+                code: 'P0004',
+              );
+            }
+            return {
+              'id': recordId ?? 'hd-appr-loc-2',
+              'row_version': (expectedRowVersion ?? 1) + 1,
+            };
+          };
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('approved-edit-p0004-recovery'),
+          home: HouseDetailsPage(
+            houseId: 'house-appr-loc-2',
+            houseNumber: '702',
+            initialHouseStatus: 'approved',
+            existingData: {
+              'id': 'hd-appr-loc-2',
+              'row_version': 2,
+              'head_name': 'Hamsa',
+              'father_name': 'Ali',
+              'house_name': 'Rose Villa',
+              'mahall_ward_number': '1',
+              'locality': 'Naranath',
+              'phone_number': '9876543211',
+              'expected_member_count': 3,
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('house_details_dropdown_Locality')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('house_details_dropdown_Locality')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Melechola').last);
+      await tester.pumpAndSettle();
+
+      expect(calls, hasLength(1));
+      expect(calls.single, {'locality': 'Melechola'});
+      expect(find.textContaining('PostgrestException'), findsNothing);
+      expect(find.textContaining('P0004'), findsNothing);
+      expect(
+        find.text(
+          'Official house locality cannot be changed. Other household details can still be edited.',
+        ),
+        findsOneWidget,
+      );
+
+      // Next unrelated edit (Head Name) must NOT resend the rejected locality!
+      await tester.ensureVisible(
+        find.widgetWithText(TextFormField, 'Family head name'),
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Family head name'),
+        'Hamsa P',
+      );
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pumpAndSettle();
+
+      expect(calls, hasLength(2));
+      expect(calls.last, {'head_name': 'Hamsa P'});
+      expect(find.text('Saved'), findsOneWidget);
+
+      // 3. Stored mismatch P0004 & ward/locality 22023 errors also render clean user-friendly text.
+      calls.clear();
+      var errorMode = 'conflict_p0004';
+      HouseDetailsPage.testVersionedSaveHandler =
+          (payload, {required isEdit, recordId, expectedRowVersion}) async {
+            if (errorMode == 'conflict_p0004') {
+              throw const PostgrestException(
+                message:
+                    'Stored household ward or locality conflicts with the official house assignment. Reconcile with the official house values before saving.',
+                code: 'P0004',
+              );
+            }
+            throw const PostgrestException(
+              message: 'Selected locality is not valid for the selected ward',
+              code: '22023',
+            );
+          };
+
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'House name'),
+        'Rose Villa Updated',
+      );
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('PostgrestException'), findsNothing);
+      expect(
+        find.text(
+          'Stored household ward or locality conflicts with the official house record. Contact a Committee Member to align it.',
+        ),
+        findsOneWidget,
+      );
+
+      errorMode = 'invalid_22023';
+      await tester.ensureVisible(find.text('Retry'));
+      await tester.tap(find.text('Retry'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('PostgrestException'), findsNothing);
+      expect(
+        find.text('Selected locality is not valid for the selected ward.'),
+        findsOneWidget,
+      );
+    },
+  );
 }
