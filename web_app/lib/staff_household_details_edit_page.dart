@@ -130,10 +130,7 @@ class _StaffHouseholdDetailsEditPageState
   bool _reloading = false;
   bool _hasConflict = false;
   bool _forceAllowPop = false;
-  bool _reconcileOfficialMismatch = false;
   String? _errorMessage;
-  String? _wardMismatchMessage;
-  String? _localityMismatchMessage;
 
   @override
   void initState() {
@@ -233,20 +230,12 @@ class _StaffHouseholdDetailsEditPageState
     return _localitiesByWard[ward] ?? const [];
   }
 
-  String? get _lockedOfficialWard =>
-      _cleanText(_household['mahall_ward_number']);
-
-  String? get _lockedOfficialLocality => _cleanText(_household['locality']);
-
   String get _householdStatus =>
       (_cleanText(_household['status']) ?? '').toLowerCase();
 
   bool get _isDraftHousehold => _householdStatus == 'draft';
 
   bool get _requiresCoreFields => !_isDraftHousehold;
-
-  bool get _hasOfficialDetailsMismatch =>
-      _wardMismatchMessage != null || _localityMismatchMessage != null;
 
   void _applySnapshot(
     Map<String, dynamic> household,
@@ -266,26 +255,13 @@ class _StaffHouseholdDetailsEditPageState
 
     _fatherAlive = _parseBool(_details['father_alive']);
 
-    final officialWard = _cleanText(_household['mahall_ward_number']);
     final detailsWard = _cleanText(_details['mahall_ward_number']);
-    final officialLocality = _cleanText(_household['locality']);
+    final householdWard = _cleanText(_household['mahall_ward_number']);
     final detailsLocality = _cleanText(_details['locality']);
+    final householdLocality = _cleanText(_household['locality']);
 
-    _wardMismatchMessage = (officialWard != null &&
-            detailsWard != null &&
-            officialWard != detailsWard)
-        ? 'Official house ward is Ward $officialWard, while stored household details currently store Ward $detailsWard.'
-        : null;
-    _localityMismatchMessage = (officialLocality != null &&
-            detailsLocality != null &&
-            officialLocality != detailsLocality)
-        ? 'Official house locality is "$officialLocality", while stored household details currently store "$detailsLocality".'
-        : null;
-    _reconcileOfficialMismatch = false;
-
-    // Prefer non-NULL official houses assignment; use house_details only when NULL.
-    _wardNumber = officialWard ?? _validOption(detailsWard, _wardNumbers);
-    _locality = officialLocality ?? detailsLocality;
+    _wardNumber = detailsWard ?? householdWard;
+    _locality = detailsLocality ?? householdLocality;
 
     _houseType = _validOption(_details['house_type'], _houseTypes);
     _rationCardType = _validOption(
@@ -320,15 +296,6 @@ class _StaffHouseholdDetailsEditPageState
     for (final key in _editableFieldKeys) {
       if (current[key] != _baselineValues[key]) {
         changes[key] = current[key];
-      }
-    }
-    if (_reconcileOfficialMismatch) {
-      if (_wardMismatchMessage != null && _lockedOfficialWard != null) {
-        changes['mahall_ward_number'] = _lockedOfficialWard;
-      }
-      if (_localityMismatchMessage != null &&
-          _lockedOfficialLocality != null) {
-        changes['locality'] = _lockedOfficialLocality;
       }
     }
     return changes;
@@ -434,14 +401,6 @@ class _StaffHouseholdDetailsEditPageState
       return;
     }
 
-    if (_hasOfficialDetailsMismatch && !_reconcileOfficialMismatch) {
-      setState(() {
-        _errorMessage =
-            'Resolve the official ward/locality mismatch by confirming alignment with the official house values above before saving.';
-      });
-      return;
-    }
-
     final changes = _computeChangedFields();
     if (changes.isEmpty) {
       setState(() => _forceAllowPop = true);
@@ -485,11 +444,16 @@ class _StaffHouseholdDetailsEditPageState
 
   @override
   Widget build(BuildContext context) {
-    final wardLocked = _lockedOfficialWard != null;
-    final localityLocked = _lockedOfficialLocality != null;
+    final wardItems =
+        (_wardNumber != null && !_wardNumbers.contains(_wardNumber))
+        ? <String>[_wardNumber!, ..._wardNumbers]
+        : _wardNumbers;
     final availableLocalities = _localitiesFor(_wardNumber);
     final localityHasUnlistedValue =
         _locality != null && !availableLocalities.contains(_locality);
+    final localityItems = localityHasUnlistedValue
+        ? <String>[_locality!, ...availableLocalities]
+        : availableLocalities;
 
     return PopScope<bool>(
       canPop: _forceAllowPop || (!_hasUnsavedChanges && !_saving && !_reloading),
@@ -580,105 +544,6 @@ class _StaffHouseholdDetailsEditPageState
                         ],
                       ),
                     ),
-
-                    if (_hasOfficialDetailsMismatch)
-                      Container(
-                        key: const ValueKey(
-                          'staff_house_ward_locality_mismatch_banner',
-                        ),
-                        margin: const EdgeInsets.only(bottom: 14),
-                        padding: const EdgeInsets.all(14),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFFFFBEB),
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: const Color(0xFFFDE68A)),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Row(
-                              children: [
-                                Icon(
-                                  Icons.warning_amber_rounded,
-                                  color: Color(0xFFB45309),
-                                  size: 20,
-                                ),
-                                SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    'Official house ward/locality mismatch detected',
-                                    style: TextStyle(
-                                      fontSize: 13.5,
-                                      fontWeight: FontWeight.w700,
-                                      color: Color(0xFF92400E),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 6),
-                            if (_wardMismatchMessage != null)
-                              Text(
-                                _wardMismatchMessage!,
-                                style: const TextStyle(
-                                  fontSize: 12.5,
-                                  color: Color(0xFF92400E),
-                                ),
-                              ),
-                            if (_localityMismatchMessage != null)
-                              Padding(
-                                padding: const EdgeInsets.only(top: 4),
-                                child: Text(
-                                  _localityMismatchMessage!,
-                                  style: const TextStyle(
-                                    fontSize: 12.5,
-                                    color: Color(0xFF92400E),
-                                  ),
-                                ),
-                              ),
-                            const SizedBox(height: 6),
-                            const Text(
-                              'The official house assignment is authoritative and locked below.',
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                color: Color(0xFF78350F),
-                              ),
-                            ),
-                            Material(
-                              color: Colors.transparent,
-                              child: CheckboxListTile(
-                                key: const ValueKey(
-                                  'staff_house_reconcile_mismatch_checkbox',
-                                ),
-                                value: _reconcileOfficialMismatch,
-                                onChanged: (_saving || _reloading)
-                                    ? null
-                                    : (checked) {
-                                        setState(() {
-                                          _reconcileOfficialMismatch =
-                                              checked == true;
-                                          if (_reconcileOfficialMismatch) {
-                                            _errorMessage = null;
-                                          }
-                                        });
-                                      },
-                                contentPadding: EdgeInsets.zero,
-                                dense: true,
-                                controlAffinity:
-                                    ListTileControlAffinity.leading,
-                                title: const Text(
-                                  'Align stored household details with official house assignment on save',
-                                  style: TextStyle(
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: Color(0xFF92400E),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
 
                     if (_errorMessage != null)
                       Container(
@@ -804,16 +669,8 @@ class _StaffHouseholdDetailsEditPageState
                         _dropdownField(
                           label: 'Mahall Ward Number',
                           icon: Icons.map_outlined,
-                          items: wardLocked &&
-                                  _wardNumber != null &&
-                                  !_wardNumbers.contains(_wardNumber)
-                              ? [_wardNumber!, ..._wardNumbers]
-                              : _wardNumbers,
+                          items: wardItems,
                           value: _wardNumber,
-                          enabled: !wardLocked,
-                          helperText: wardLocked
-                              ? 'Locked to official assigned house ward ($_lockedOfficialWard).'
-                              : null,
                           onChanged: (v) {
                             setState(() {
                               _wardNumber = v;
@@ -826,20 +683,10 @@ class _StaffHouseholdDetailsEditPageState
                         _dropdownField(
                           label: 'Locality',
                           icon: Icons.place_outlined,
-                          items: localityLocked &&
-                                  _locality != null &&
-                                  !availableLocalities.contains(_locality)
-                              ? [_locality!]
-                              : availableLocalities,
-                          value: (localityLocked ||
-                                  availableLocalities.contains(_locality))
-                              ? _locality
-                              : null,
-                          enabled: !localityLocked,
-                          helperText: localityLocked
-                              ? 'Locked to official assigned house locality ($_lockedOfficialLocality).'
-                              : localityHasUnlistedValue
-                              ? 'Existing locality "$_locality" is not listed for Ward ${_wardNumber ?? '—'}; select a locality to replace it.'
+                          items: localityItems,
+                          value: _locality,
+                          helperText: localityHasUnlistedValue
+                              ? 'Existing locality "$_locality" is preserved; select a locality below to update it.'
                               : null,
                           onChanged: (v) {
                             setState(() => _locality = v);

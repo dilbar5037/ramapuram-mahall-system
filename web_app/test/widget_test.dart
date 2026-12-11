@@ -1815,10 +1815,11 @@ void main() {
         findsNothing,
       );
 
-      // 2. Incomplete draft allows saving optional field without required core fields and detects official ward mismatch
+      // 2. Incomplete draft allows saving optional field without required core fields and freely edits ward/locality
       Map<String, dynamic>? savedPayload;
       String? currentHouseType;
       String? currentDetailsWard = '1';
+      String? currentDetailsLocality = 'Naranath';
       int rowVersion = 2;
 
       StaffHouseholdManagementPage.testApiHandler = (action, values) async {
@@ -1829,6 +1830,8 @@ void main() {
               updates['house_type'] as String? ?? currentHouseType;
           currentDetailsWard =
               updates['mahall_ward_number'] as String? ?? currentDetailsWard;
+          currentDetailsLocality =
+              updates['locality'] as String? ?? currentDetailsLocality;
           rowVersion++;
           return {
             'household': {
@@ -1836,15 +1839,15 @@ void main() {
               'mahall_house_number': 'M-502',
               'status': 'draft',
               'is_approved': false,
-              'mahall_ward_number': '2',
-              'locality': 'Konganpara',
+              'mahall_ward_number': currentDetailsWard,
+              'locality': currentDetailsLocality,
             },
             'details': {
               'head_name': null,
               'house_name': null,
               'phone_number': null,
               'mahall_ward_number': currentDetailsWard,
-              'locality': 'Konganpara',
+              'locality': currentDetailsLocality,
               'house_type': currentHouseType,
               'row_version': rowVersion,
             },
@@ -1864,7 +1867,7 @@ void main() {
             'house_name': null,
             'phone_number': null,
             'mahall_ward_number': currentDetailsWard,
-            'locality': 'Konganpara',
+            'locality': currentDetailsLocality,
             'house_type': currentHouseType,
             'row_version': rowVersion,
           },
@@ -1890,17 +1893,26 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Official ward ('2') shown even though house_details had '1', with mismatch banner
       expect(
         find.byKey(const ValueKey('staff_house_ward_locality_mismatch_banner')),
-        findsOneWidget,
+        findsNothing,
       );
-      expect(find.text('2'), findsWidgets);
+      expect(find.textContaining('Locked to official'), findsNothing);
 
-      // Reconcile official mismatch and update House Type while leaving null core fields untouched
-      await tester.tap(
-        find.byKey(const ValueKey('staff_house_reconcile_mismatch_checkbox')),
-      );
+      final wardDropdown = find.byType(DropdownButtonFormField<String?>).at(1);
+      await tester.ensureVisible(wardDropdown);
+      await tester.tap(wardDropdown);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('2').last);
+      await tester.pumpAndSettle();
+
+      final localityDropdown = find
+          .byType(DropdownButtonFormField<String?>)
+          .at(2);
+      await tester.ensureVisible(localityDropdown);
+      await tester.tap(localityDropdown);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Konganpara').last);
       await tester.pumpAndSettle();
 
       final houseTypeDropdown = find
@@ -1928,6 +1940,7 @@ void main() {
       );
       expect(sentUpdates['house_type'], 'Terrace');
       expect(sentUpdates['mahall_ward_number'], '2');
+      expect(sentUpdates['locality'], 'Konganpara');
       expect(sentUpdates.containsKey('head_name'), isFalse);
       expect(sentUpdates.containsKey('house_name'), isFalse);
       expect(sentUpdates.containsKey('phone_number'), isFalse);
@@ -10568,14 +10581,23 @@ void main() {
           TextFormField,
           'Total members including household head (min 1)',
         );
-        // Official ward & locality stay locked while Expected Number of Members is editable
+        // Ward & locality remain editable while Expected Number of Members is edited
+        expect(find.textContaining('Locked to official'), findsNothing);
         expect(
-          find.text('Locked to official assigned house ward (1).'),
-          findsOneWidget,
+          tester
+              .widget<DropdownButtonFormField<String?>>(
+                find.byType(DropdownButtonFormField<String?>).at(1),
+              )
+              .onChanged,
+          isNotNull,
         );
         expect(
-          find.text('Locked to official assigned house locality (Naranath).'),
-          findsOneWidget,
+          tester
+              .widget<DropdownButtonFormField<String?>>(
+                find.byType(DropdownButtonFormField<String?>).at(2),
+              )
+              .onChanged,
+          isNotNull,
         );
 
         final targetCount = isAdmin ? '2' : '5';
@@ -17051,7 +17073,7 @@ void main() {
   });
 
   testWidgets(
-    'HouseDetailsPage Edit House Details on Approved house locks official ward/locality and maps/recovers P0004 locality errors cleanly without blocking unrelated edits',
+    'Approved households allow editing Mahall Ward Number and Locality cleanly in HouseDetailsPage and StaffHouseholdDetailsEditPage with legacy fallback and friendly errors',
     (WidgetTester tester) async {
       tester.view.physicalSize = const Size(800, 1400);
       tester.view.devicePixelRatio = 1;
@@ -17065,8 +17087,8 @@ void main() {
 
       final calls = <Map<String, dynamic>>[];
 
-      // 1. Approved Edit House Details loads official houses ward/locality, preserves legacy casing,
-      //    locks Ward/Locality dropdowns, and saves Head/Father/House edits without sending locality.
+      // 1. HouseDetailsPage on Approved household: preserves legacy/custom fallback ('4', 'Pallipadi'),
+      //    keeps Ward/Locality unlocked & editable, and saves changed Ward, Locality, and text fields cleanly.
       HouseDetailsPage.testLoadHouseDefaultsHandler = (_) async => {
         'mahall_ward_number': '4',
         'locality': 'Pallipadi',
@@ -17085,14 +17107,14 @@ void main() {
             return {
               'id': recordId ?? 'hd-appr-loc-1',
               'row_version': (expectedRowVersion ?? 1) + 1,
-              'mahall_ward_number': '4',
-              'locality': 'Pallipadi',
+              'mahall_ward_number': payload['mahall_ward_number'] ?? '4',
+              'locality': payload['locality'] ?? 'Pallipadi',
             };
           };
 
       await tester.pumpWidget(
         const MaterialApp(
-          key: ValueKey('approved-edit-locked-locality'),
+          key: ValueKey('approved-edit-unlocked-locality'),
           home: HouseDetailsPage(
             houseId: 'house-appr-loc-1',
             houseNumber: '701',
@@ -17119,17 +17141,13 @@ void main() {
       final localityDropdown = tester.widget<DropdownButtonFormField<String>>(
         find.byKey(const ValueKey('house_details_dropdown_Locality')),
       );
-      expect(wardDropdown.onChanged, isNull);
-      expect(localityDropdown.onChanged, isNull);
-      expect(
-        find.text('Locked to official assigned house ward (Ward 4).'),
-        findsOneWidget,
-      );
-      expect(
-        find.text('Locked to official assigned house locality (Pallipadi).'),
-        findsOneWidget,
-      );
+      expect(wardDropdown.onChanged, isNotNull);
+      expect(localityDropdown.onChanged, isNotNull);
+      expect(wardDropdown.initialValue, '4');
+      expect(localityDropdown.initialValue, 'Pallipadi');
+      expect(find.textContaining('Locked to official'), findsNothing);
 
+      // Edit Head Name, Father Name, House Name first -> saves cleanly without touching locality
       await tester.enterText(
         find.widgetWithText(TextFormField, 'Family head name'),
         'Sulaiman K',
@@ -17151,52 +17169,21 @@ void main() {
         'father_name': 'Kunjumon M',
         'house_name': 'Baitul Noor New',
       });
-      expect(calls.single.containsKey('locality'), isFalse);
       expect(find.text('Saved'), findsOneWidget);
 
-      // 2. If P0004 Official house locality error ever occurs (e.g. before defaults resolve),
-      //    error text is user-friendly (no raw PostgrestException), rejected locality delta is reverted,
-      //    and editing Head Name immediately afterward succeeds without resending locality.
-      calls.clear();
-      var rejectLocality = true;
-      HouseDetailsPage.testLoadHouseDefaultsHandler = (_) async => null;
-      HouseDetailsPage.testVersionedSaveHandler =
-          (payload, {required isEdit, recordId, expectedRowVersion}) async {
-            calls.add(Map<String, dynamic>.from(payload));
-            if (rejectLocality && payload.containsKey('locality')) {
-              throw const PostgrestException(
-                message: 'Official house locality (Naranath) cannot be changed',
-                code: 'P0004',
-              );
-            }
-            return {
-              'id': recordId ?? 'hd-appr-loc-2',
-              'row_version': (expectedRowVersion ?? 1) + 1,
-            };
-          };
-
-      await tester.pumpWidget(
-        const MaterialApp(
-          key: ValueKey('approved-edit-p0004-recovery'),
-          home: HouseDetailsPage(
-            houseId: 'house-appr-loc-2',
-            houseNumber: '702',
-            initialHouseStatus: 'approved',
-            existingData: {
-              'id': 'hd-appr-loc-2',
-              'row_version': 2,
-              'head_name': 'Hamsa',
-              'father_name': 'Ali',
-              'house_name': 'Rose Villa',
-              'mahall_ward_number': '1',
-              'locality': 'Naranath',
-              'phone_number': '9876543211',
-              'expected_member_count': 3,
-            },
-          ),
-        ),
+      // Now freely change Mahall Ward Number ('4' -> '2') and Locality ('Konganpara') on Approved house
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('house_details_dropdown_Mahall Ward Number')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('house_details_dropdown_Mahall Ward Number')),
       );
       await tester.pumpAndSettle();
+      await tester.tap(find.text('2').last);
+      await tester.pumpAndSettle();
+
+      expect(calls, hasLength(2));
+      expect(calls[1], {'mahall_ward_number': '2', 'locality': null});
 
       await tester.ensureVisible(
         find.byKey(const ValueKey('house_details_dropdown_Locality')),
@@ -17205,71 +17192,37 @@ void main() {
         find.byKey(const ValueKey('house_details_dropdown_Locality')),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Melechola').last);
+      await tester.tap(find.text('Konganpara').last);
       await tester.pumpAndSettle();
 
-      expect(calls, hasLength(1));
-      expect(calls.single, {'locality': 'Melechola'});
-      expect(find.textContaining('PostgrestException'), findsNothing);
-      expect(find.textContaining('P0004'), findsNothing);
-      expect(
-        find.text(
-          'Official house locality cannot be changed. Other household details can still be edited.',
-        ),
-        findsOneWidget,
-      );
-
-      // Next unrelated edit (Head Name) must NOT resend the rejected locality!
-      await tester.ensureVisible(
-        find.widgetWithText(TextFormField, 'Family head name'),
-      );
-      await tester.enterText(
-        find.widgetWithText(TextFormField, 'Family head name'),
-        'Hamsa P',
-      );
-      await tester.pump(const Duration(milliseconds: 800));
-      await tester.pumpAndSettle();
-
-      expect(calls, hasLength(2));
-      expect(calls.last, {'head_name': 'Hamsa P'});
+      expect(calls, hasLength(3));
+      expect(calls[2], {'locality': 'Konganpara'});
       expect(find.text('Saved'), findsOneWidget);
 
-      // 3. Stored mismatch P0004 & ward/locality 22023 errors also render clean user-friendly text.
-      calls.clear();
-      var errorMode = 'conflict_p0004';
+      // 2. Friendly error mapping without raw PostgrestException on validation / permission failures.
+      var errorMode = 'invalid_22023';
       HouseDetailsPage.testVersionedSaveHandler =
           (payload, {required isEdit, recordId, expectedRowVersion}) async {
-            if (errorMode == 'conflict_p0004') {
+            if (errorMode == 'invalid_22023') {
               throw const PostgrestException(
-                message:
-                    'Stored household ward or locality conflicts with the official house assignment. Reconcile with the official house values before saving.',
-                code: 'P0004',
+                message: 'Selected locality is not valid for the selected ward',
+                code: '22023',
               );
             }
             throw const PostgrestException(
-              message: 'Selected locality is not valid for the selected ward',
-              code: '22023',
+              message: 'permission denied',
+              code: '42501',
             );
           };
 
+      await tester.ensureVisible(
+        find.widgetWithText(TextFormField, 'House name'),
+      );
       await tester.enterText(
         find.widgetWithText(TextFormField, 'House name'),
-        'Rose Villa Updated',
+        'Baitul Noor Error Check',
       );
       await tester.pump(const Duration(milliseconds: 800));
-      await tester.pumpAndSettle();
-
-      expect(find.textContaining('PostgrestException'), findsNothing);
-      expect(
-        find.text(
-          'Stored household ward or locality conflicts with the official house record. Contact a Committee Member to align it.',
-        ),
-        findsOneWidget,
-      );
-
-      errorMode = 'invalid_22023';
-      await tester.ensureVisible(find.text('Retry'));
-      await tester.tap(find.text('Retry'));
       await tester.pumpAndSettle();
 
       expect(find.textContaining('PostgrestException'), findsNothing);
@@ -17277,6 +17230,121 @@ void main() {
         find.text('Selected locality is not valid for the selected ward.'),
         findsOneWidget,
       );
+
+      errorMode = 'forbidden_42501';
+      await tester.ensureVisible(find.text('Retry'));
+      await tester.tap(find.text('Retry'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('PostgrestException'), findsNothing);
+      expect(
+        find.text('You do not have permission to edit these household details.'),
+        findsOneWidget,
+      );
+
+      // 3. StaffHouseholdDetailsEditPage on Approved household: preserves custom/legacy fallback ('4', 'Pallipadi'),
+      //    keeps Ward & Locality editable, and saves Ward, Locality, and House Name cleanly.
+      final staffSaves = <Map<String, dynamic>>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('staff-approved-ward-locality-edit'),
+          home: StaffHouseholdDetailsEditPage(
+            houseId: 'house-staff-appr-loc',
+            household: const {
+              'id': 'house-staff-appr-loc',
+              'mahall_house_number': 'A-701',
+              'status': 'approved',
+              'is_approved': true,
+              'mahall_ward_number': '4',
+              'locality': 'Pallipadi',
+            },
+            details: const {
+              'id': 'hd-staff-appr-loc',
+              'house_id': 'house-staff-appr-loc',
+              'mahall_house_number': 'A-701',
+              'head_name': 'Sulaiman',
+              'house_name': 'Baitul Noor',
+              'mahall_ward_number': '4',
+              'locality': 'Pallipadi',
+              'phone_number': '9876543210',
+              'expected_member_count': 4,
+              'row_version': 8,
+            },
+            onReload: () async => {},
+            onSave: ({
+              required int expectedRowVersion,
+              required Map<String, dynamic> updates,
+            }) async {
+              staffSaves.add({
+                'expected_row_version': expectedRowVersion,
+                'updates': Map<String, dynamic>.from(updates),
+              });
+              return {'ok': true};
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Locked to official'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('staff_house_ward_locality_mismatch_banner')),
+        findsNothing,
+      );
+
+      final staffWardFinder = find
+          .byType(DropdownButtonFormField<String?>)
+          .at(1);
+      final staffLocalityFinder = find
+          .byType(DropdownButtonFormField<String?>)
+          .at(2);
+      final staffWardField = tester.widget<DropdownButtonFormField<String?>>(
+        staffWardFinder,
+      );
+      final staffLocalityField = tester.widget<DropdownButtonFormField<String?>>(
+        staffLocalityFinder,
+      );
+      expect(staffWardField.onChanged, isNotNull);
+      expect(staffLocalityField.onChanged, isNotNull);
+      expect(staffWardField.initialValue, '4');
+      expect(staffLocalityField.initialValue, 'Pallipadi');
+
+      await tester.ensureVisible(staffWardFinder);
+      await tester.tap(staffWardFinder);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('2').last);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(staffLocalityFinder);
+      await tester.tap(staffLocalityFinder);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Konganpara').last);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(
+        find.widgetWithText(TextFormField, 'House name'),
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'House name'),
+        'Baitul Noor Updated',
+      );
+      await tester.pump();
+
+      final staffSaveBtn = find.ancestor(
+        of: find.text('Save'),
+        matching: find.byWidgetPredicate((widget) => widget is FilledButton),
+      );
+      await tester.ensureVisible(staffSaveBtn);
+      await tester.tap(staffSaveBtn);
+      await tester.pumpAndSettle();
+
+      expect(staffSaves, hasLength(1));
+      expect(staffSaves.single['expected_row_version'], 8);
+      expect(staffSaves.single['updates'], {
+        'house_name': 'Baitul Noor Updated',
+        'mahall_ward_number': '2',
+        'locality': 'Konganpara',
+      });
     },
   );
 }

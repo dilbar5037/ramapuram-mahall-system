@@ -3666,55 +3666,15 @@ Deno.serve(async (req: Request): Promise<Response> => {
       const hasWardUpdate = hasOwn(sanitizedUpdates, "mahall_ward_number");
       const hasLocalityUpdate = hasOwn(sanitizedUpdates, "locality");
 
-      if (
-        officialWard !== null &&
-        hasWardUpdate &&
-        sanitizedUpdates.mahall_ward_number !== officialWard
-      ) {
-        return jsonErr(
-          `Official house ward (${officialWard}) cannot be changed.`,
-          409,
-        );
-      }
-      if (
-        officialLocality !== null &&
-        hasLocalityUpdate &&
-        sanitizedUpdates.locality !== officialLocality
-      ) {
-        return jsonErr(
-          `Official house locality (${officialLocality}) cannot be changed.`,
-          409,
-        );
-      }
-
-      const hasConflictingStoredWard =
-        officialWard !== null &&
-        detailsWard !== null &&
-        officialWard !== detailsWard &&
-        !(hasWardUpdate && sanitizedUpdates.mahall_ward_number === officialWard);
-      const hasConflictingStoredLocality =
-        officialLocality !== null &&
-        detailsLocality !== null &&
-        officialLocality !== detailsLocality &&
-        !(
-          hasLocalityUpdate && sanitizedUpdates.locality === officialLocality
-        );
-      if (hasConflictingStoredWard || hasConflictingStoredLocality) {
-        return jsonErr(
-          "Stored household ward or locality conflicts with the official house assignment. Reconcile with the official house values before saving.",
-          409,
-        );
-      }
-
       const effectiveWard = (
         hasWardUpdate
           ? sanitizedUpdates.mahall_ward_number
-          : officialWard ?? detailsWard
+          : detailsWard ?? officialWard
       ) as string | null;
       const effectiveLocality = (
         hasLocalityUpdate
           ? sanitizedUpdates.locality
-          : officialLocality ?? detailsLocality
+          : detailsLocality ?? officialLocality
       ) as string | null;
 
       if (hasLocalityUpdate && sanitizedUpdates.locality !== null) {
