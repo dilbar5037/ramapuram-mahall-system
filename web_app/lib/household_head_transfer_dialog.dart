@@ -173,23 +173,78 @@ bool isEducationStatusEligible(String? rawEducation) {
   return trimmed.isNotEmpty && trimmed.toLowerCase() != 'nil';
 }
 
+bool doesEducationSupportDetails(String? selectedEducation) {
+  final trimmed = selectedEducation?.trim() ?? '';
+  return trimmed.isNotEmpty && trimmed.toLowerCase() != 'nil';
+}
+
+bool isEducationDetailsRequired(String? selectedEducation) =>
+    (selectedEducation?.trim().toLowerCase() ?? '') == 'others';
+
+String educationDetailsHintText(String? selectedEducation) {
+  switch (selectedEducation?.trim().toLowerCase()) {
+    case 'kg':
+      return 'e.g. PreKG, LKG, UKG';
+    case 'lp':
+      return 'e.g. Class 1, 2, 3, 4';
+    case 'up':
+      return 'e.g. Class 5, 6, 7';
+    case 'hs':
+      return 'e.g. Class 8, 9, 10';
+    case 'hss':
+      return 'e.g. Plus One, Plus Two (Science/Commerce)';
+    case 'diploma':
+      return 'e.g. Polytechnic, ITI';
+    case 'degree':
+      return 'e.g. BBA, BCom, BCA, BSc';
+    case 'pg':
+      return 'e.g. MBA, MCom, MCA, MSc';
+    case 'others':
+      return 'e.g. SSLC, B.Tech, ITI';
+    default:
+      return 'Specify class or course';
+  }
+}
+
+/// Maps any stored `(education, education_details)` pair into the preset
+/// dropdown option and specification text box. Legacy free-text `education`
+/// values (e.g. `'SSLC'`, `'B.Com'`, `'B.Tech'`) with blank `education_details`
+/// map cleanly into `('Others', legacyEducation)`.
+({String? selectedOption, String detailsText}) resolveMemberEducationState(
+  dynamic rawEducation, [
+  dynamic rawEducationDetails,
+]) {
+  final eduTrimmed = rawEducation?.toString().trim() ?? '';
+  final detailsTrimmed = rawEducationDetails?.toString().trim() ?? '';
+  if (eduTrimmed.isEmpty) {
+    return (selectedOption: null, detailsText: '');
+  }
+  final lower = eduTrimmed.toLowerCase();
+  for (final option in memberEducationDropdownOptions) {
+    if (option.toLowerCase() == lower) {
+      if (option == 'NIL') {
+        return (selectedOption: 'NIL', detailsText: '');
+      }
+      return (selectedOption: option, detailsText: detailsTrimmed);
+    }
+  }
+  return (
+    selectedOption: 'Others',
+    detailsText: detailsTrimmed.isNotEmpty ? detailsTrimmed : eduTrimmed,
+  );
+}
+
 /// Maps any stored member education string to its preset dropdown option and
 /// conditional `'Other'`/`'Others'` text case-insensitively. Legacy free-text
 /// values (such as `'B.Tech'`, `'B.Com'`, `'SSLC'`) preserve cleanly under
 /// `'Others'`.
 ({String? selectedOption, String customOtherText})
 resolveMemberEducationDropdownState(dynamic rawEducation) {
-  final trimmed = rawEducation?.toString().trim() ?? '';
-  if (trimmed.isEmpty) {
-    return (selectedOption: null, customOtherText: '');
-  }
-  final lower = trimmed.toLowerCase();
-  for (final option in memberEducationDropdownOptions) {
-    if (option.toLowerCase() == lower) {
-      return (selectedOption: option, customOtherText: '');
-    }
-  }
-  return (selectedOption: 'Others', customOtherText: trimmed);
+  final state = resolveMemberEducationState(rawEducation, null);
+  return (
+    selectedOption: state.selectedOption,
+    customOtherText: state.selectedOption == 'Others' ? state.detailsText : '',
+  );
 }
 
 String? resolveMemberEducationStatusValue(dynamic rawStatus) {
@@ -204,21 +259,31 @@ String? resolveMemberEducationStatusValue(dynamic rawStatus) {
   return null;
 }
 
-/// Validates the custom `'Specify Education *'` field when `'Others'` is
-/// selected in member forms.
-String? validateCustomMemberEducation(String? rawEducation) {
-  final trimmed = rawEducation?.trim() ?? '';
-  if (trimmed.isEmpty) {
-    return 'Please specify education.';
+/// Validates the `'Specify Education / Course *'` or `'Specify Class / Course'`
+/// field when `'Education'` is non-NIL.
+String? validateMemberEducationDetails(
+  String? rawDetails, {
+  required String? selectedEducation,
+}) {
+  final trimmed = rawDetails?.trim() ?? '';
+  if (isEducationDetailsRequired(selectedEducation)) {
+    if (trimmed.isEmpty) {
+      return 'Please specify education or course.';
+    }
+    if (trimmed.toLowerCase() == 'nil') {
+      return 'Select "NIL" from the Education dropdown above instead.';
+    }
   }
   if (trimmed.length > 100) {
-    return 'Education must not exceed 100 characters.';
-  }
-  if (trimmed.toLowerCase() == 'nil') {
-    return 'Select "NIL" from the Education dropdown above instead.';
+    return 'Class or course must not exceed 100 characters.';
   }
   return null;
 }
+
+/// Validates the custom `'Specify Education *'` field when `'Others'` is
+/// selected in member forms.
+String? validateCustomMemberEducation(String? rawEducation) =>
+    validateMemberEducationDetails(rawEducation, selectedEducation: 'Others');
 
 const Set<String> _validHeadTransferGenders = {'Male', 'Female', 'Other'};
 

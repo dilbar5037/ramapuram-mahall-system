@@ -110,7 +110,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
   static const Duration _autosaveDebounceDuration = Duration(milliseconds: 700);
   static const String _memberSelectColumns =
       'id, house_id, full_name, gender, date_of_birth, age, relation, '
-      'marital_status, education, education_status, occupation, madrasa_education, disease, '
+      'marital_status, education, education_details, education_status, occupation, madrasa_education, disease, '
       'is_bedridden, has_cancer, has_kidney_disease, has_serious_illness, '
       'has_disability_over_40_percent, has_other_health_condition, '
       'other_health_condition_details, is_orphan_under_18, blood_group, '
@@ -124,6 +124,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
     'relation',
     'marital_status',
     'education',
+    'education_details',
     'education_status',
     'occupation',
     'madrasa_education',
@@ -154,8 +155,9 @@ class _MemberFormPageState extends State<MemberFormPage> {
   // ── Personal ──────────────────────────────────────────────
   String? _maritalStatus;
   String? _selectedEducationOption;
-  final _otherEducationController = TextEditingController();
+  final _educationDetailsController = TextEditingController();
   String? _educationStatus;
+  String? _loadedRawEducation;
   final _occupationController = TextEditingController();
 
   // ── Religious ─────────────────────────────────────────────
@@ -291,20 +293,24 @@ class _MemberFormPageState extends State<MemberFormPage> {
           _isLegacyHeaRelation(_otherRelationController.text)) &&
       validateCustomMemberRelation(_otherRelationController.text) != null;
 
-  String? get _effectiveEducationValue {
-    if (_selectedEducationOption == 'Others') {
-      return _cleanText(_otherEducationController.text);
-    }
-    return _cleanText(_selectedEducationOption);
-  }
+  String? get _effectiveEducationValue => _cleanText(_selectedEducationOption);
+
+  String? get _effectiveEducationDetailsValue =>
+      doesEducationSupportDetails(_selectedEducationOption)
+      ? _cleanText(_educationDetailsController.text)
+      : null;
 
   bool get _hasIncompleteOtherEducationSelection =>
-      _selectedEducationOption == 'Others' &&
-      _cleanText(_otherEducationController.text) == null;
+      isEducationDetailsRequired(_selectedEducationOption) &&
+      _cleanText(_educationDetailsController.text) == null;
 
   bool get _hasInvalidOtherEducationText =>
-      _selectedEducationOption == 'Others' &&
-      validateCustomMemberEducation(_otherEducationController.text) != null;
+      doesEducationSupportDetails(_selectedEducationOption) &&
+      validateMemberEducationDetails(
+            _educationDetailsController.text,
+            selectedEducation: _selectedEducationOption,
+          ) !=
+          null;
 
   bool get _hasNewLegacyHeaEntry =>
       !_isPersistedLegacyHea &&
@@ -646,7 +652,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
     _nameController.addListener(_onDebouncedTextFieldChanged);
     _ageController.addListener(_onAgeTextChanged);
     _otherRelationController.addListener(_onDebouncedTextFieldChanged);
-    _otherEducationController.addListener(_onDebouncedTextFieldChanged);
+    _educationDetailsController.addListener(_onDebouncedTextFieldChanged);
     _occupationController.addListener(_onDebouncedTextFieldChanged);
     _madrasaController.addListener(_onDebouncedTextFieldChanged);
     _remarksController.addListener(_onDebouncedTextFieldChanged);
@@ -694,11 +700,14 @@ class _MemberFormPageState extends State<MemberFormPage> {
       );
 
       _madrasaController.text = m['madrasa_education']?.toString() ?? '';
-      final mappedEdu = resolveMemberEducationDropdownState(m['education']);
+      _loadedRawEducation = _cleanText(m['education']);
+      final mappedEdu = resolveMemberEducationState(
+        m['education'],
+        m['education_details'],
+      );
       _selectedEducationOption = mappedEdu.selectedOption;
-      _otherEducationController.text = mappedEdu.customOtherText;
-      _educationStatus =
-          (_selectedEducationOption != null && _selectedEducationOption != 'NIL')
+      _educationDetailsController.text = mappedEdu.detailsText;
+      _educationStatus = doesEducationSupportDetails(_selectedEducationOption)
           ? resolveMemberEducationStatusValue(m['education_status'])
           : null;
       _occupationController.text = m['occupation']?.toString() ?? '';
@@ -799,8 +808,9 @@ class _MemberFormPageState extends State<MemberFormPage> {
       'relation': _effectiveRelationValue,
       'marital_status': _maritalStatus,
       'education': _effectiveEducationValue,
+      'education_details': _effectiveEducationDetailsValue,
       'education_status':
-          (_selectedEducationOption != null && _selectedEducationOption != 'NIL')
+          doesEducationSupportDetails(_selectedEducationOption)
           ? _educationStatus
           : null,
       'occupation': _cleanText(_occupationController.text),
@@ -897,8 +907,10 @@ class _MemberFormPageState extends State<MemberFormPage> {
 
     if (_hasIncompleteOtherEducationSelection || _hasInvalidOtherEducationText) {
       current['education'] = _lastSyncedValues['education'];
+      current['education_details'] = _lastSyncedValues['education_details'];
       current['education_status'] = _lastSyncedValues['education_status'];
-    } else if (!isEducationStatusEligible(_cleanText(current['education']))) {
+    } else if (!doesEducationSupportDetails(_effectiveEducationValue)) {
+      current['education_details'] = null;
       current['education_status'] = null;
     }
 
@@ -912,6 +924,12 @@ class _MemberFormPageState extends State<MemberFormPage> {
       if (effective[key] != _lastSyncedValues[key]) {
         changes[key] = effective[key];
       }
+    }
+    if ((changes.containsKey('education_details') ||
+            changes.containsKey('education_status')) &&
+        _selectedEducationOption == 'Others' &&
+        (_loadedRawEducation?.toLowerCase() ?? '') != 'others') {
+      changes['education'] = 'Others';
     }
     return changes;
   }
@@ -939,7 +957,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
     _dobController.dispose();
     _ageController.dispose();
     _otherRelationController.dispose();
-    _otherEducationController.dispose();
+    _educationDetailsController.dispose();
     _occupationController.dispose();
     _madrasaController.dispose();
     _healthController.dispose();
@@ -1350,6 +1368,12 @@ class _MemberFormPageState extends State<MemberFormPage> {
     _attemptedInsertSnapshots.clear();
 
     final nextSynced = Map<String, dynamic>.from(syncedSnapshot);
+    if (savedRow.containsKey('education') ||
+        nextSynced.containsKey('education')) {
+      _loadedRawEducation =
+          _cleanText(savedRow['education']) ??
+          _cleanText(nextSynced['education']);
+    }
     if (savedRow.containsKey('age')) {
       final serverAge = _parseAgeValue(savedRow['age']);
       if (syncedSnapshot['date_of_birth'] != null && serverAge != null) {
@@ -1430,6 +1454,10 @@ class _MemberFormPageState extends State<MemberFormPage> {
     Map<String, dynamic> baseline, {
     bool allowTriggerAgeWhenDobSet = false,
   }) {
+    final normalizedRowEdu = resolveMemberEducationState(
+      row['education'],
+      row['education_details'],
+    );
     for (final key in _mutableFieldKeys) {
       if (allowTriggerAgeWhenDobSet && key == 'age') {
         continue;
@@ -1438,7 +1466,12 @@ class _MemberFormPageState extends State<MemberFormPage> {
         'age' => _parseAgeValue(row[key]),
         'gender' => _valid(row[key], _genders),
         'marital_status' => _valid(row[key], _maritalOptions),
-        'education_status' => resolveMemberEducationStatusValue(row[key]),
+        'education' => normalizedRowEdu.selectedOption,
+        'education_details' => _cleanText(normalizedRowEdu.detailsText),
+        'education_status' =>
+          doesEducationSupportDetails(normalizedRowEdu.selectedOption)
+          ? resolveMemberEducationStatusValue(row[key])
+          : null,
         'blood_group' => _valid(row[key], _bloodGroups),
         'is_bedridden' ||
         'has_cancer' ||
@@ -2248,12 +2281,15 @@ class _MemberFormPageState extends State<MemberFormPage> {
                     'Stay to specify the relationship or leave without saving that entry?';
           stayLabel = 'Stay & Edit';
         } else if (isIncompleteOtherEducation) {
-          dialogTitle = 'Specify Education';
-          final eduIssue = validateCustomMemberEducation(
-            _otherEducationController.text,
+          dialogTitle = isEducationDetailsRequired(_selectedEducationOption)
+              ? 'Specify Education / Course'
+              : 'Specify Class / Course';
+          final eduIssue = validateMemberEducationDetails(
+            _educationDetailsController.text,
+            selectedEducation: _selectedEducationOption,
           );
           dialogBody =
-              '${eduIssue ?? 'Enter valid education details for "Others" so it can be saved.'}\n\n'
+              '${eduIssue ?? 'Enter valid education or course details so it can be saved.'}\n\n'
               'Stay to update education or leave without saving that entry?';
           stayLabel = 'Stay & Edit';
         } else if (isPendingHeadTransfer) {
@@ -3110,7 +3146,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
                                   onPressed: () {
                                     setState(() {
                                       _selectedEducationOption = null;
-                                      _otherEducationController.clear();
+                                      _educationDetailsController.clear();
                                       _educationStatus = null;
                                     });
                                     _onSelectionChanged();
@@ -3120,28 +3156,44 @@ class _MemberFormPageState extends State<MemberFormPage> {
                           onChanged: (v) {
                             setState(() {
                               _selectedEducationOption = v;
-                              if (v != 'Others') {
-                                _otherEducationController.clear();
-                              }
                               if (v == null || v == 'NIL') {
+                                _educationDetailsController.clear();
                                 _educationStatus = null;
                               }
                             });
                             _onSelectionChanged();
                           },
                         ),
-                        if (_selectedEducationOption == 'Others')
+                        if (doesEducationSupportDetails(
+                          _selectedEducationOption,
+                        ))
                           _field(
-                            fieldKey: const ValueKey('member_education_other'),
-                            controller: _otherEducationController,
-                            label: 'Specify Education',
+                            fieldKey: const ValueKey('member_education_details'),
+                            controller: _educationDetailsController,
+                            label:
+                                isEducationDetailsRequired(
+                                  _selectedEducationOption,
+                                )
+                                ? 'Specify Education / Course'
+                                : 'Specify Class / Course',
                             icon: Icons.edit_note_rounded,
-                            required: true,
-                            hint: 'e.g. SSLC, B.Tech, ITI',
-                            validator: validateCustomMemberEducation,
+                            required: isEducationDetailsRequired(
+                              _selectedEducationOption,
+                            ),
+                            hint: educationDetailsHintText(
+                              _selectedEducationOption,
+                            ),
+                            formatters: [
+                              LengthLimitingTextInputFormatter(100),
+                            ],
+                            validator: (v) => validateMemberEducationDetails(
+                              v,
+                              selectedEducation: _selectedEducationOption,
+                            ),
                           ),
-                        if (_selectedEducationOption != null &&
-                            _selectedEducationOption != 'NIL')
+                        if (doesEducationSupportDetails(
+                          _selectedEducationOption,
+                        ))
                           _dropdown(
                             fieldKey: const ValueKey(
                               'member_education_status_dropdown',

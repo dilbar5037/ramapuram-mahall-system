@@ -4117,6 +4117,15 @@ class _StaffMemberDetailPageState extends State<_StaffMemberDetailPage> {
                             label: 'Education',
                             value: _display(_member['education']),
                           ),
+                          if ((_member['education_details']
+                                      ?.toString()
+                                      .trim() ??
+                                  '')
+                              .isNotEmpty)
+                            _InfoRow(
+                              label: 'Class / Course',
+                              value: _display(_member['education_details']),
+                            ),
                           _InfoRow(
                             label: 'Education status',
                             value: _display(_member['education_status']),
@@ -4622,7 +4631,7 @@ class _AddLegacyApprovedMemberDialogState
   final _dobController = TextEditingController();
   final _ageController = TextEditingController();
   String? _selectedEducationOption;
-  final _otherEducationController = TextEditingController();
+  final _educationDetailsController = TextEditingController();
   String? _educationStatus;
   final _occupationController = TextEditingController();
   final _madrasaController = TextEditingController();
@@ -4651,7 +4660,7 @@ class _AddLegacyApprovedMemberDialogState
     _relationController.dispose();
     _dobController.dispose();
     _ageController.dispose();
-    _otherEducationController.dispose();
+    _educationDetailsController.dispose();
     _occupationController.dispose();
     _madrasaController.dispose();
     _remarksController.dispose();
@@ -4890,25 +4899,34 @@ class _AddLegacyApprovedMemberDialogState
                   onChanged: (v) {
                     setState(() {
                       _selectedEducationOption = v;
-                      if (v != 'Others') {
-                        _otherEducationController.clear();
-                      }
                       if (v == null || v == 'NIL') {
+                        _educationDetailsController.clear();
                         _educationStatus = null;
                       }
                     });
                   },
                 ),
-                if (_selectedEducationOption == 'Others') ...[
+                if (doesEducationSupportDetails(_selectedEducationOption)) ...[
                   const SizedBox(height: 12),
                   TextFormField(
-                    key: const ValueKey('legacy_member_education_other'),
-                    controller: _otherEducationController,
-                    decoration: const InputDecoration(
-                      labelText: 'Specify Education *',
-                      border: OutlineInputBorder(),
+                    key: const ValueKey('legacy_member_education_details'),
+                    controller: _educationDetailsController,
+                    maxLength: 100,
+                    decoration: InputDecoration(
+                      labelText:
+                          isEducationDetailsRequired(_selectedEducationOption)
+                          ? 'Specify Education / Course *'
+                          : 'Specify Class / Course',
+                      hintText: educationDetailsHintText(
+                        _selectedEducationOption,
+                      ),
+                      counterText: '',
+                      border: const OutlineInputBorder(),
                     ),
-                    validator: validateCustomMemberEducation,
+                    validator: (v) => validateMemberEducationDetails(
+                      v,
+                      selectedEducation: _selectedEducationOption,
+                    ),
                   ),
                 ],
                 if (_selectedEducationOption != null &&
@@ -5098,12 +5116,13 @@ class _AddLegacyApprovedMemberDialogState
                   : null,
               'age': parsedAge,
               'marital_status': _maritalStatus,
-              'education': _selectedEducationOption == 'Others'
-                  ? optText(_otherEducationController)
-                  : _selectedEducationOption,
+              'education': _selectedEducationOption,
+              'education_details':
+                  doesEducationSupportDetails(_selectedEducationOption)
+                  ? optText(_educationDetailsController)
+                  : null,
               'education_status':
-                  (_selectedEducationOption != null &&
-                      _selectedEducationOption != 'NIL')
+                  doesEducationSupportDetails(_selectedEducationOption)
                   ? _educationStatus
                   : null,
               'occupation': optText(_occupationController),

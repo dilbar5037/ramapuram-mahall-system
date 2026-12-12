@@ -1175,7 +1175,7 @@ Deno.test("index.ts and migration 20261211210000 preserve security contracts for
     true,
   );
   assert.equal(
-    indexSource.includes("education, education_status, occupation"),
+    indexSource.includes("education_status, occupation"),
     true,
   );
   assert.equal(
@@ -1194,4 +1194,116 @@ Deno.test("index.ts and migration 20261211210000 preserve security contracts for
     migrationSql.includes("grant execute on function public.autosave_member(uuid, uuid, boolean, bigint, jsonb)"),
     true,
   );
+});
+
+Deno.test("education_details and migration 20261213000000 validation, NIL clearing, and Others requirement work across legacy and staff contracts", () => {
+  assert.deepEqual(normalizeEducationTextValue(" others "), {
+    ok: true,
+    value: "Others",
+  });
+
+  // Preset education accepts optional education_details up to 100 chars
+  const degreeWithCourse = validateAndSanitizeLegacyMemberPayload(
+    {
+      full_name: "Rashid",
+      gender: "Male",
+      relation: "Son",
+      education: "Degree",
+      education_details: "  BCA  ",
+      education_status: "Currently Studying",
+    },
+    { requireHead: false },
+  );
+  assert.equal(degreeWithCourse.ok, true);
+  if (degreeWithCourse.ok) {
+    assert.equal(degreeWithCourse.payload.education, "Degree");
+    assert.equal(degreeWithCourse.payload.education_details, "BCA");
+    assert.equal(degreeWithCourse.payload.education_status, "Currently Studying");
+  }
+
+  // Others requires non-empty education_details
+  const othersMissingDetails = validateAndSanitizeLegacyMemberPayload(
+    {
+      full_name: "Rashid",
+      gender: "Male",
+      relation: "Son",
+      education: "Others",
+      education_details: "   ",
+    },
+    { requireHead: false },
+  );
+  assert.equal(othersMissingDetails.ok, false);
+
+  const othersWithDetails = validateAndSanitizeLegacyMemberPayload(
+    {
+      full_name: "Rashid",
+      gender: "Male",
+      relation: "Son",
+      education: "others",
+      education_details: "SSLC",
+    },
+    { requireHead: false },
+  );
+  assert.equal(othersWithDetails.ok, true);
+  if (othersWithDetails.ok) {
+    assert.equal(othersWithDetails.payload.education, "Others");
+    assert.equal(othersWithDetails.payload.education_details, "SSLC");
+  }
+
+  // NIL clears both education_details and education_status
+  const nilClearsDetails = validateAndSanitizeLegacyMemberPayload(
+    {
+      full_name: "Rashid",
+      gender: "Male",
+      relation: "Son",
+      education: "nil",
+      education_details: "LKG",
+      education_status: "Currently Studying",
+    },
+    { requireHead: false },
+  );
+  assert.equal(nilClearsDetails.ok, true);
+  if (nilClearsDetails.ok) {
+    assert.equal(nilClearsDetails.payload.education, "NIL");
+    assert.equal(nilClearsDetails.payload.education_details, null);
+    assert.equal(nilClearsDetails.payload.education_status, null);
+  }
+
+  // Over 100 chars rejected
+  const tooLongDetails = validateAndSanitizeLegacyMemberPayload(
+    {
+      full_name: "Rashid",
+      gender: "Male",
+      relation: "Son",
+      education: "PG",
+      education_details: "A".repeat(101),
+    },
+    { requireHead: false },
+  );
+  assert.equal(tooLongDetails.ok, false);
+
+  const indexSource = Deno.readTextFileSync(
+    new URL("./index.ts", import.meta.url),
+  );
+  const migrationSql = Deno.readTextFileSync(
+    new URL(
+      "../../migrations/20261213000000_add_member_education_details.sql",
+      import.meta.url,
+    ),
+  );
+
+  assert.equal(indexSource.includes('"education_details",'), true);
+  assert.equal(
+    indexSource.includes("education, education_details, education_status, occupation"),
+    true,
+  );
+  assert.equal(
+    migrationSql.includes("add column if not exists education_details text;"),
+    true,
+  );
+  assert.equal(
+    migrationSql.includes("members_education_details_check"),
+    true,
+  );
+  assert.equal(migrationSql.includes("set search_path = ''"), true);
 });

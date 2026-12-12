@@ -464,6 +464,7 @@ const LEGACY_HEAD_ALLOWED_KEYS = new Set<string>([
   "relation",
   "marital_status",
   "education",
+  "education_details",
   "education_status",
   "occupation",
   "madrasa_education",
@@ -493,8 +494,14 @@ export function normalizeEducationTextValue(
 ): { ok: true; value: string | null } | { ok: false; error: string } {
   const parsed = parseOptionalTrimmedText(rawValue, "education", maxLength);
   if (!parsed.ok) return parsed;
-  if (parsed.value !== null && parsed.value.toLowerCase() === "nil") {
-    return { ok: true, value: "NIL" };
+  if (parsed.value !== null) {
+    const lower = parsed.value.toLowerCase();
+    if (lower === "nil") {
+      return { ok: true, value: "NIL" };
+    }
+    if (lower === "others") {
+      return { ok: true, value: "Others" };
+    }
   }
   return parsed;
 }
@@ -784,6 +791,16 @@ export function validateAndSanitizeLegacyMemberPayload(
     sanitized.education = parsedEdu.value;
   }
 
+  if (Object.prototype.hasOwnProperty.call(input, "education_details")) {
+    const parsedDetails = parseOptionalTrimmedText(
+      input.education_details,
+      "education_details",
+      100,
+    );
+    if (!parsedDetails.ok) return parsedDetails;
+    sanitized.education_details = parsedDetails.value;
+  }
+
   if (Object.prototype.hasOwnProperty.call(input, "education_status")) {
     const parsedEduStatus = parseOptionalEducationStatus(
       input.education_status,
@@ -796,6 +813,19 @@ export function validateAndSanitizeLegacyMemberPayload(
     if (Object.prototype.hasOwnProperty.call(sanitized, "education_status")) {
       sanitized.education_status = null;
     }
+    if (Object.prototype.hasOwnProperty.call(sanitized, "education_details")) {
+      sanitized.education_details = null;
+    }
+  } else if (
+    typeof sanitized.education === "string" &&
+    sanitized.education.trim().toLowerCase() === "others" &&
+    (typeof sanitized.education_details !== "string" ||
+      sanitized.education_details.trim().length === 0)
+  ) {
+    return {
+      ok: false,
+      error: "Please specify education or course when Education is Others",
+    };
   }
 
   for (

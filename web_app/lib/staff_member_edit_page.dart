@@ -70,6 +70,7 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
     'relation',
     'marital_status',
     'education',
+    'education_details',
     'education_status',
     'occupation',
     'madrasa_education',
@@ -94,8 +95,9 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
   String? _selectedRelationOption;
   final _otherRelationController = TextEditingController();
   String? _selectedEducationOption;
-  final _otherEducationController = TextEditingController();
+  final _educationDetailsController = TextEditingController();
   String? _educationStatus;
+  String? _loadedRawEducation;
   final _occupationController = TextEditingController();
   final _madrasaController = TextEditingController();
   final _remarksController = TextEditingController();
@@ -133,7 +135,7 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
       _fullNameController,
       _ageController,
       _otherRelationController,
-      _otherEducationController,
+      _educationDetailsController,
       _occupationController,
       _madrasaController,
       _remarksController,
@@ -151,7 +153,7 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
     _dobController.dispose();
     _ageController.dispose();
     _otherRelationController.dispose();
-    _otherEducationController.dispose();
+    _educationDetailsController.dispose();
     _occupationController.dispose();
     _madrasaController.dispose();
     _remarksController.dispose();
@@ -267,11 +269,14 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
     final ms = _clean(member['marital_status']);
     _maritalStatus = ms != null && _maritalOptions.contains(ms) ? ms : null;
 
-    final mappedEdu = resolveMemberEducationDropdownState(member['education']);
+    _loadedRawEducation = _clean(member['education']);
+    final mappedEdu = resolveMemberEducationState(
+      member['education'],
+      member['education_details'],
+    );
     _selectedEducationOption = mappedEdu.selectedOption;
-    _otherEducationController.text = mappedEdu.customOtherText;
-    _educationStatus =
-        (_selectedEducationOption != null && _selectedEducationOption != 'NIL')
+    _educationDetailsController.text = mappedEdu.detailsText;
+    _educationStatus = doesEducationSupportDetails(_selectedEducationOption)
         ? resolveMemberEducationStatusValue(member['education_status'])
         : null;
     _occupationController.text = _clean(member['occupation']) ?? '';
@@ -301,12 +306,13 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
         ? _clean(_otherRelationController.text)
         : _clean(_selectedRelationOption);
 
-    final String? resolvedEducation = _selectedEducationOption == 'Others'
-        ? _clean(_otherEducationController.text)
-        : _clean(_selectedEducationOption);
-
+    final String? resolvedEducation = _clean(_selectedEducationOption);
+    final String? resolvedEducationDetails =
+        doesEducationSupportDetails(_selectedEducationOption)
+        ? _clean(_educationDetailsController.text)
+        : null;
     final String? resolvedEducationStatus =
-        (_selectedEducationOption != null && _selectedEducationOption != 'NIL')
+        doesEducationSupportDetails(_selectedEducationOption)
         ? _educationStatus
         : null;
 
@@ -331,6 +337,7 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
       'relation': resolvedRelation,
       'marital_status': _maritalStatus,
       'education': resolvedEducation,
+      'education_details': resolvedEducationDetails,
       'education_status': resolvedEducationStatus,
       'occupation': _clean(_occupationController.text),
       'madrasa_education': _clean(_madrasaController.text),
@@ -354,6 +361,12 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
         changes[key] = current[key];
       }
     }
+    if ((changes.containsKey('education_details') ||
+            changes.containsKey('education_status')) &&
+        _selectedEducationOption == 'Others' &&
+        (_loadedRawEducation?.toLowerCase() ?? '') != 'others') {
+      changes['education'] = 'Others';
+    }
     return changes;
   }
 
@@ -367,8 +380,9 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
 
   bool get _hasEducationUiSelectionDifference {
     final baselineOption =
-        resolveMemberEducationDropdownState(
+        resolveMemberEducationState(
           _baselineValues['education'],
+          _baselineValues['education_details'],
         ).selectedOption;
     return _selectedEducationOption != baselineOption;
   }
@@ -1250,7 +1264,7 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
                                 ? null
                                 : () => setState(() {
                                     _selectedEducationOption = null;
-                                    _otherEducationController.clear();
+                                    _educationDetailsController.clear();
                                     _educationStatus = null;
                                   }),
                           )
@@ -1258,29 +1272,37 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
                     onChanged: (v) {
                       setState(() {
                         _selectedEducationOption = v;
-                        if (v != 'Others') {
-                          _otherEducationController.clear();
-                        }
                         if (v == null || v == 'NIL') {
+                          _educationDetailsController.clear();
                           _educationStatus = null;
                         }
                       });
                     },
                   ),
-                  if (_selectedEducationOption == 'Others')
+                  if (doesEducationSupportDetails(_selectedEducationOption))
                     _textField(
                       fieldKey: const ValueKey(
-                        'staff_member_edit_education_other',
+                        'staff_member_edit_education_details',
                       ),
-                      controller: _otherEducationController,
-                      label: 'Specify Education',
+                      controller: _educationDetailsController,
+                      label:
+                          isEducationDetailsRequired(_selectedEducationOption)
+                          ? 'Specify Education / Course'
+                          : 'Specify Class / Course',
                       icon: Icons.edit_note_rounded,
-                      required: true,
-                      hint: 'e.g. SSLC, B.Tech, ITI',
-                      validator: validateCustomMemberEducation,
+                      required: isEducationDetailsRequired(
+                        _selectedEducationOption,
+                      ),
+                      hint: educationDetailsHintText(_selectedEducationOption),
+                      inputFormatters: [
+                        LengthLimitingTextInputFormatter(100),
+                      ],
+                      validator: (v) => validateMemberEducationDetails(
+                        v,
+                        selectedEducation: _selectedEducationOption,
+                      ),
                     ),
-                  if (_selectedEducationOption != null &&
-                      _selectedEducationOption != 'NIL')
+                  if (doesEducationSupportDetails(_selectedEducationOption))
                     _dropdownField(
                       fieldKey: const ValueKey(
                         'staff_member_edit_education_status_dropdown',

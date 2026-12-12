@@ -127,6 +127,7 @@ const ALLOWED_UPDATE_MEMBER_FIELDS = new Set([
   "relation",
   "marital_status",
   "education",
+  "education_details",
   "education_status",
   "occupation",
   "madrasa_education",
@@ -141,6 +142,7 @@ const UPDATE_MEMBER_TEXT_MAX_LENGTHS: Record<string, number> = {
   full_name: 150,
   relation: 100,
   education: 300,
+  education_details: 100,
   education_status: 40,
   occupation: 300,
   madrasa_education: 300,
@@ -356,6 +358,17 @@ function sanitizeStaffMemberUpdates(
       continue;
     }
 
+    if (key === "education_details") {
+      const parsed = normalizeOptionalMemberText(
+        val,
+        "education_details",
+        UPDATE_MEMBER_TEXT_MAX_LENGTHS.education_details,
+      );
+      if (!parsed.ok) return parsed;
+      sanitized.education_details = parsed.value;
+      continue;
+    }
+
     if (key === "education_status") {
       const parsed = parseOptionalEducationStatus(val);
       if (!parsed.ok) return parsed;
@@ -401,6 +414,16 @@ function sanitizeStaffMemberUpdates(
     isBlankOrNilEducation(sanitized.education)
   ) {
     sanitized.education_status = null;
+    sanitized.education_details = null;
+  } else if (
+    sanitized.education === "Others" &&
+    (typeof sanitized.education_details !== "string" ||
+      sanitized.education_details.trim().length === 0)
+  ) {
+    return {
+      ok: false,
+      error: "Please specify education or course when Education is Others",
+    };
   }
 
   return { ok: true, updates: sanitized };
@@ -540,6 +563,18 @@ function mapStaffMemberUpdateRpcError(
     }
     if (msgLower.includes("education must not exceed 300 characters")) {
       return jsonErr("Education must not exceed 300 characters.", 400);
+    }
+    if (msgLower.includes("specify the education or course")) {
+      return jsonErr(
+        "Please specify education or course when Education is Others.",
+        400,
+      );
+    }
+    if (msgLower.includes("education details must not exceed 100 characters")) {
+      return jsonErr(
+        "Class or course details must not exceed 100 characters.",
+        400,
+      );
     }
     return jsonErr("Invalid member update values provided.", 400);
   }
@@ -762,7 +797,7 @@ function isPhoneUpdateRetryMatch(
 }
 
 const MEMBER_SELECT_COLUMNS =
-  "id, house_id, full_name, gender, age, relation, marital_status, education, education_status, occupation, madrasa_education, disease, is_bedridden, has_cancer, has_kidney_disease, has_serious_illness, has_disability_over_40_percent, has_other_health_condition, other_health_condition_details, is_orphan_under_18, blood_group, interested_in_blood_donation, remarks, date_of_birth, row_version";
+  "id, house_id, full_name, gender, age, relation, marital_status, education, education_details, education_status, occupation, madrasa_education, disease, is_bedridden, has_cancer, has_kidney_disease, has_serious_illness, has_disability_over_40_percent, has_other_health_condition, other_health_condition_details, is_orphan_under_18, blood_group, interested_in_blood_donation, remarks, date_of_birth, row_version";
 
 const MAX_EXPECTED_MEMBER_COUNT = 2147483647;
 
