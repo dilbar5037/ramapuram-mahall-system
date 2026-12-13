@@ -856,6 +856,8 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
             hint: hint != null
                 ? Text(
                     hint,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       color: Color(0xFF9CA3AF),
                       fontSize: 13,
@@ -1475,9 +1477,7 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
                         ? null
                         : (_wantsCompetitiveExamTraining! ? 'Yes' : 'No'),
                     items: const ['Yes', 'No'],
-                    hint: 'Select Yes or No',
-                    helperText:
-                        'PSC, Entrance, and other competitive examinations',
+                    hint: 'PSC, Entrance, and other competitive examinations',
                     suffixIcon: _wantsCompetitiveExamTraining != null
                         ? IconButton(
                             key: const ValueKey(

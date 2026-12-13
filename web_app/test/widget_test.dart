@@ -19395,7 +19395,7 @@ void main() {
         findsOneWidget,
       );
       expect(
-        find.text('PSC, Entrance, and other competitive examinations'),
+        find.descendant(of: staffExamDropdown, matching: find.text('No')),
         findsOneWidget,
       );
 
@@ -19458,6 +19458,11 @@ void main() {
       await tester.ensureVisible(staffClearBtn);
       await tester.tap(staffClearBtn);
       await tester.pumpAndSettle();
+
+      expect(
+        find.text('PSC, Entrance, and other competitive examinations'),
+        findsOneWidget,
+      );
 
       await tester.tap(
         find.byKey(const ValueKey('staff_member_edit_save_button')),

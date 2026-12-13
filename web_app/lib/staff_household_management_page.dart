@@ -5464,11 +5464,16 @@ class _AddLegacyApprovedMemberDialogState
                   ),
                   initialValue: _wantsCompetitiveExamTraining,
                   isExpanded: true,
-                  hint: const Text('Select Yes or No'),
+                  hint: const Text(
+                    'PSC, Entrance, and other competitive examinations',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: Color(0xFF9CA3AF),
+                      fontSize: 13,
+                    ),
+                  ),
                   decoration: InputDecoration(
-                    helperText:
-                        'PSC, Entrance, and other competitive examinations',
-                    helperMaxLines: 2,
                     border: const OutlineInputBorder(),
                     suffixIcon: _wantsCompetitiveExamTraining != null
                         ? IconButton(

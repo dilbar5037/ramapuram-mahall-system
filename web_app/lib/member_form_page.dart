@@ -3225,6 +3225,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
             hint: hint != null
                 ? Text(
                     hint,
+                    maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       color: Color(0xFFBBBBBB),
@@ -3722,7 +3723,8 @@ class _MemberFormPageState extends State<MemberFormPage> {
                           label:
                               'Do you want training for competitive examinations?',
                           icon: Icons.workspace_premium_outlined,
-                          hint: 'Select Yes or No',
+                          hint:
+                              'PSC, Entrance, and other competitive examinations',
                           items: const ['Yes', 'No'],
                           value: _wantsCompetitiveExamTraining == null
                               ? null
@@ -3755,16 +3757,6 @@ class _MemberFormPageState extends State<MemberFormPage> {
                             });
                             _onSelectionChanged();
                           },
-                        ),
-                        const Padding(
-                          padding: EdgeInsets.only(left: 4, bottom: 8),
-                          child: Text(
-                            'PSC, Entrance, and other competitive examinations',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: Color(0xFF6B7280),
-                            ),
-                          ),
                         ),
                       ],
                     ),
