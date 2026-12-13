@@ -1343,7 +1343,7 @@ void main() {
       expect(find.text('Other health condition'), findsOneWidget);
       expect(find.text('None of these'), findsOneWidget);
       expect(find.text('Remarks'), findsOneWidget);
-      expect(find.text('Education'), findsOneWidget);
+      expect(find.text('Educational Qualification'), findsOneWidget);
       expect(find.text('Education Status'), findsNothing);
       expect(find.text('Occupation'), findsOneWidget);
       expect(find.text('Madrasa Education'), findsOneWidget);
@@ -1418,7 +1418,7 @@ void main() {
       expect(find.text('Disability above 40%'), findsOneWidget);
       expect(find.text('Other health condition'), findsOneWidget);
       expect(find.text('None of these (All marked No)'), findsOneWidget);
-      expect(find.text('Education'), findsOneWidget);
+      expect(find.text('Educational Qualification'), findsOneWidget);
       expect(find.text('Education status'), findsOneWidget);
       expect(find.text('Occupation'), findsOneWidget);
       expect(find.text('Madrasa education'), findsOneWidget);
@@ -17809,7 +17809,10 @@ void main() {
         find.byKey(const ValueKey('member_education_details')),
         findsOneWidget,
       );
-      expect(find.text('Specify Education / Course'), findsOneWidget);
+      expect(
+        find.text('Specify Educational Qualification / Course'),
+        findsOneWidget,
+      );
       expect(find.text('Plus Two'), findsOneWidget);
       expect(
         find.byKey(const ValueKey('member_education_status_dropdown')),
@@ -17894,7 +17897,10 @@ void main() {
         find.byKey(const ValueKey('member_education_details')),
         findsOneWidget,
       );
-      expect(find.text('Specify Education / Course'), findsOneWidget);
+      expect(
+        find.text('Specify Educational Qualification / Course'),
+        findsOneWidget,
+      );
       expect(
         find.byKey(const ValueKey('member_education_status_dropdown')),
         findsOneWidget,
@@ -18062,7 +18068,10 @@ void main() {
         findsOneWidget,
       );
       expect(
-        find.text('Specify Education / Course *', findRichText: true),
+        find.text(
+          'Specify Educational Qualification / Course *',
+          findRichText: true,
+        ),
         findsOneWidget,
       );
       expect(find.text('B.Com'), findsOneWidget);
@@ -18292,7 +18301,7 @@ void main() {
       await tester.tap(find.text('Hameed').last);
       await tester.pumpAndSettle();
 
-      expect(find.text('Education'), findsOneWidget);
+      expect(find.text('Educational Qualification'), findsOneWidget);
       expect(find.text('PG'), findsOneWidget);
       expect(find.text('Class / Course'), findsOneWidget);
       expect(find.text('MSc Computer Science'), findsOneWidget);

@@ -2373,7 +2373,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
           stayLabel = 'Stay & Edit';
         } else if (isIncompleteOtherEducation) {
           dialogTitle = isEducationDetailsRequired(_selectedEducationOption)
-              ? 'Specify Education / Course'
+              ? 'Specify Educational Qualification / Course'
               : 'Specify Class / Course';
           final eduIssue = validateMemberEducationDetails(
             _educationDetailsController.text,
@@ -2791,12 +2791,14 @@ class _MemberFormPageState extends State<MemberFormPage> {
       padding: const EdgeInsets.only(bottom: 6),
       child: Row(
         children: [
-          Text(
-            label,
-            style: const TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-              color: Color(0xFF374151),
+          Flexible(
+            child: Text(
+              label,
+              style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: Color(0xFF374151),
+              ),
             ),
           ),
           if (required)
@@ -3232,11 +3234,11 @@ class _MemberFormPageState extends State<MemberFormPage> {
                         ),
                         _dropdown(
                           fieldKey: const ValueKey('member_education_dropdown'),
-                          label: 'Education',
+                          label: 'Educational Qualification',
                           icon: Icons.school_outlined,
                           items: memberEducationDropdownOptions,
                           value: _selectedEducationOption,
-                          hint: 'Select education',
+                          hint: 'Select educational qualification',
                           suffixIcon: _selectedEducationOption != null
                               ? IconButton(
                                   key: const ValueKey('member_education_clear'),
@@ -3245,7 +3247,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
                                     size: 18,
                                     color: Color(0xFF6B7280),
                                   ),
-                                  tooltip: 'Clear Education',
+                                  tooltip: 'Clear Educational Qualification',
                                   onPressed: () {
                                     setState(() {
                                       _selectedEducationOption = null;
@@ -3277,7 +3279,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
                                 isEducationDetailsRequired(
                                   _selectedEducationOption,
                                 )
-                                ? 'Specify Education / Course'
+                                ? 'Specify Educational Qualification / Course'
                                 : 'Specify Class / Course',
                             icon: Icons.edit_note_rounded,
                             required: isEducationDetailsRequired(

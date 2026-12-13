@@ -4114,7 +4114,7 @@ class _StaffMemberDetailPageState extends State<_StaffMemberDetailPage> {
                             value: _display(_member['marital_status']),
                           ),
                           _InfoRow(
-                            label: 'Education',
+                            label: 'Educational Qualification',
                             value: _display(_member['education']),
                           ),
                           if ((_member['education_details']
@@ -4902,7 +4902,7 @@ class _AddLegacyApprovedMemberDialogState
                   key: const ValueKey('legacy_member_education_dropdown'),
                   initialValue: _selectedEducationOption,
                   decoration: const InputDecoration(
-                    labelText: 'Education (Optional)',
+                    labelText: 'Educational Qualification (Optional)',
                     border: OutlineInputBorder(),
                   ),
                   items: [
@@ -4934,7 +4934,7 @@ class _AddLegacyApprovedMemberDialogState
                     decoration: InputDecoration(
                       labelText:
                           isEducationDetailsRequired(_selectedEducationOption)
-                          ? 'Specify Education / Course *'
+                          ? 'Specify Educational Qualification / Course *'
                           : 'Specify Class / Course',
                       hintText: educationDetailsHintText(
                         _selectedEducationOption,

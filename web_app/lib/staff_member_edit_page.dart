@@ -1289,11 +1289,11 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
                     fieldKey: const ValueKey(
                       'staff_member_edit_education_dropdown',
                     ),
-                    label: 'Education',
+                    label: 'Educational Qualification',
                     icon: Icons.school_outlined,
                     value: _selectedEducationOption,
                     items: memberEducationDropdownOptions,
-                    hint: 'Select education',
+                    hint: 'Select educational qualification',
                     suffixIcon: _selectedEducationOption != null
                         ? IconButton(
                             key: const ValueKey(
@@ -1304,7 +1304,7 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
                               size: 18,
                               color: Color(0xFF6B7280),
                             ),
-                            tooltip: 'Clear Education',
+                            tooltip: 'Clear Educational Qualification',
                             onPressed: (_saving || _reloading)
                                 ? null
                                 : () => setState(() {
@@ -1332,7 +1332,7 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
                       controller: _educationDetailsController,
                       label:
                           isEducationDetailsRequired(_selectedEducationOption)
-                          ? 'Specify Education / Course'
+                          ? 'Specify Educational Qualification / Course'
                           : 'Specify Class / Course',
                       icon: Icons.edit_note_rounded,
                       required: isEducationDetailsRequired(
