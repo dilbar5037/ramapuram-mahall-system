@@ -16,6 +16,7 @@ import {
   isBlankOrNilOccupation,
   mapDesignationRpcError,
   mapLegacyMemberInsertRpcError,
+  mapStaffMemberDeleteRpcError,
   normalizeEducationTextValue,
   normalizeOccupationTextValue,
   parseOptionalEducationStatus,
@@ -992,7 +993,7 @@ Deno.test("manage-committee-members index.ts wires update_member securely while 
       indexSource.includes('lower === "head" ? "Head" : parsed.value'),
     true,
   );
-  assert.equal(indexSource.includes("save_member | update_member | export_backup"), true);
+  assert.equal(indexSource.includes("save_member | update_member | delete_member | export_backup"), true);
 });
 
 Deno.test("migration 20261211000000 preserves service_role-only staff member edit RPC and clears head_name on demotion", () => {
@@ -1460,4 +1461,98 @@ Deno.test("occupation_details: Edge Function index.ts and 20261213120000 migrati
     true,
   );
   assert.equal(migrationSql.includes("set search_path = ''"), true);
+});
+
+Deno.test("head delete & replace: mapLegacyMemberInsertRpcError maps P0004 HEAD_ALREADY_EXISTS and mapStaffMemberDeleteRpcError maps delete errors safely", async () => {
+  const headAlreadyExists = mapLegacyMemberInsertRpcError(
+    "add_legacy_approved_head",
+    VALID_HOUSE_ID,
+    true,
+    {
+      code: "P0004",
+      message:
+        "HEAD_ALREADY_EXISTS: This household already has a designated Household Head member record.",
+    },
+    jsonErr,
+  );
+  assert.equal(headAlreadyExists.status, 409);
+  const headAlreadyBody = await headAlreadyExists.json();
+  assert.equal(headAlreadyBody.code, DESIGNATION_ERROR_CODES.headExists);
+  assert.equal(headAlreadyBody.conflict, true);
+
+  const forbidden = mapStaffMemberDeleteRpcError(
+    { code: "42501", message: "Forbidden: secret internal schema detail" },
+    jsonErr,
+  );
+  assert.equal(forbidden.status, 403);
+  assert.equal(String((await forbidden.json()).error).includes("secret"), false);
+
+  const notFound = mapStaffMemberDeleteRpcError(
+    { code: "P0002", message: "Member not found: 123" },
+    jsonErr,
+  );
+  assert.equal(notFound.status, 404);
+  assert.equal((await notFound.json()).conflict, true);
+
+  const stale = mapStaffMemberDeleteRpcError(
+    { code: "40001", message: "Member record changed elsewhere" },
+    jsonErr,
+  );
+  assert.equal(stale.status, 409);
+  const staleBody = await stale.json();
+  assert.equal(staleBody.conflict, true);
+  assert.equal(staleBody.retryable, true);
+
+  const singleNonHead = mapStaffMemberDeleteRpcError(
+    {
+      code: "P0004",
+      message: "A submitted or approved household must retain at least one family member.",
+    },
+    jsonErr,
+  );
+  assert.equal(singleNonHead.status, 409);
+  assert.equal((await singleNonHead.json()).conflict, true);
+
+  const unknownErr = mapStaffMemberDeleteRpcError(
+    { code: "XX000", message: 'DETAIL: table "public.members"' },
+    jsonErr,
+  );
+  assert.equal(unknownErr.status, 500);
+  assert.equal(String((await unknownErr.json()).error).includes("public.members"), false);
+});
+
+Deno.test("head delete & replace: Edge Function index.ts and 20261214000000 migration contracts", () => {
+  const indexSource = Deno.readTextFileSync(
+    new URL("./index.ts", import.meta.url),
+  );
+  const migrationSql = Deno.readTextFileSync(
+    new URL(
+      "../../migrations/20261214000000_unlock_head_delete_and_replace.sql",
+      import.meta.url,
+    ),
+  );
+
+  assert.equal(indexSource.includes('case "delete_member":'), true);
+  assert.equal(indexSource.includes('"staff_delete_member_safely"'), true);
+  assert.equal(indexSource.includes("p_replace_existing_head"), true);
+  assert.equal(indexSource.includes("ALLOWED_DELETE_MEMBER_TOP_KEYS"), true);
+  assert.equal(
+    migrationSql.includes("create or replace function public.delete_member_internal("),
+    true,
+  );
+  assert.equal(
+    migrationSql.includes("create or replace function public.staff_delete_member_safely("),
+    true,
+  );
+  assert.equal(
+    migrationSql.includes("drop function if exists public.autosave_member(uuid, uuid, boolean, bigint, jsonb);"),
+    true,
+  );
+  assert.equal(
+    migrationSql.includes("p_replace_existing_head boolean default false"),
+    true,
+  );
+  assert.equal(migrationSql.includes("HEAD_ALREADY_EXISTS"), true);
+  assert.equal(migrationSql.includes("set search_path = ''"), true);
+  assert.equal(/pg_catalog\s*\.\s*(greatest|least|position)\s*\(/i.test(migrationSql), false);
 });

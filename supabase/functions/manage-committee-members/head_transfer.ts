@@ -1134,6 +1134,18 @@ export function mapLegacyMemberInsertRpcError(
     );
   }
   if (errCode === "P0004") {
+    if (
+      lower.includes("head_already_exists") ||
+      lower.includes("already has a household head") ||
+      lower.includes("already has a designated household head")
+    ) {
+      return jsonErrFn(
+        "This household already has a Household Head record.",
+        409,
+        {},
+        { conflict: true, code: DESIGNATION_ERROR_CODES.headExists },
+      );
+    }
     if (lower.includes('legacy incomplete head ("hea")')) {
       return jsonErrFn(
         'Another member in this household has an incomplete legacy "hea" relationship. Resolve or designate that member using Set as Household Head instead.',
@@ -1174,6 +1186,69 @@ export function mapLegacyMemberInsertRpcError(
       : "Failed to add legacy family member",
     500,
   );
+}
+
+export function mapStaffMemberDeleteRpcError(
+  deleteErr: RpcErrorLike,
+  jsonErrFn: JsonErrFn,
+): Response {
+  const errCode = typeof deleteErr.code === "string"
+    ? deleteErr.code.trim().toUpperCase()
+    : "UNKNOWN";
+  const rawMsg = typeof deleteErr.message === "string"
+    ? deleteErr.message.trim()
+    : "";
+  const lower = rawMsg.toLowerCase();
+
+  console.error("delete_member rpc error:", { code: errCode });
+
+  if (errCode === "42501") {
+    return jsonErrFn("Forbidden", 403);
+  }
+  if (errCode === "P0002") {
+    return jsonErrFn(
+      "Member or household record was not found.",
+      404,
+      {},
+      { conflict: true },
+    );
+  }
+  if (errCode === "40001" || errCode === "40P01") {
+    return jsonErrFn(
+      "Member changed concurrently. Reload and try again.",
+      409,
+      {},
+      { conflict: errCode === "40001", retryable: true },
+    );
+  }
+  if (errCode === "22023") {
+    return jsonErrFn("Invalid member deletion request.", 400);
+  }
+  if (errCode === "P0004") {
+    if (lower.includes("retain at least one")) {
+      return jsonErrFn(
+        "A submitted or approved household must retain at least one non-head family member when deleting non-head members.",
+        409,
+        {},
+        { conflict: true },
+      );
+    }
+    if (lower.includes("current household status")) {
+      return jsonErrFn(
+        "Members cannot be deleted in the current household status.",
+        409,
+        {},
+        { conflict: true },
+      );
+    }
+    return jsonErrFn(
+      "This member cannot be deleted in the current household state.",
+      409,
+      {},
+      { conflict: true },
+    );
+  }
+  return jsonErrFn("Failed to delete household member", 500);
 }
 
 export function mapHeadTransferRpcError(

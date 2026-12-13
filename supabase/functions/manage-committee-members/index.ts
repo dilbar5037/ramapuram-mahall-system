@@ -21,6 +21,7 @@ import {
   isBlankOrNilEducation,
   mapDesignationRpcError,
   mapLegacyMemberInsertRpcError,
+  mapStaffMemberDeleteRpcError,
   normalizeEducationTextValue,
   normalizeOccupationTextValue,
   parseOptionalEducationStatus,
@@ -120,6 +121,13 @@ const ALLOWED_UPDATE_MEMBER_TOP_KEYS = new Set([
   "member_id",
   "expected_row_version",
   "updates",
+]);
+
+const ALLOWED_DELETE_MEMBER_TOP_KEYS = new Set([
+  "action",
+  "house_id",
+  "member_id",
+  "expected_row_version",
 ]);
 
 const ALLOWED_UPDATE_MEMBER_FIELDS = new Set([
@@ -3274,6 +3282,21 @@ Deno.serve(async (req: Request): Promise<Response> => {
         return jsonErr(parsedRowVersion.error, 400);
       }
 
+      if (
+        body.replace_existing_head !== undefined &&
+        body.replace_existing_head !== null &&
+        typeof body.replace_existing_head !== "boolean"
+      ) {
+        return jsonErr("'replace_existing_head' must be a boolean", 400);
+      }
+      const replaceExistingHead = body.replace_existing_head === true;
+      if (!requireHead && replaceExistingHead) {
+        return jsonErr(
+          "'replace_existing_head' is only supported when adding a Household Head",
+          400,
+        );
+      }
+
       const parsedMember = validateAndSanitizeLegacyMemberPayload(body.member, {
         requireHead,
       });
@@ -3281,14 +3304,19 @@ Deno.serve(async (req: Request): Promise<Response> => {
         return jsonErr(parsedMember.error, 400);
       }
 
+      const rpcParams: Record<string, unknown> = {
+        p_staff_user_id: callerUser.id,
+        p_house_id: houseId,
+        p_expected_details_row_version: parsedRowVersion.value,
+        p_member_payload: parsedMember.payload,
+      };
+      if (requireHead) {
+        rpcParams.p_replace_existing_head = replaceExistingHead;
+      }
+
       const { data: insertResult, error: insertErr } = await adminClient.rpc(
         rpcName,
-        {
-          p_staff_user_id: callerUser.id,
-          p_house_id: houseId,
-          p_expected_details_row_version: parsedRowVersion.value,
-          p_member_payload: parsedMember.payload,
-        },
+        rpcParams,
       );
 
       if (insertErr) {
@@ -4043,6 +4071,84 @@ Deno.serve(async (req: Request): Promise<Response> => {
         household: payload.household ?? null,
         household_status: payload.household_status ?? null,
         previous_status: payload.previous_status ?? null,
+        transitioned_to_pending: payload.transitioned_to_pending === true,
+        completeness: payload.completeness ?? null,
+      });
+    }
+
+    case "delete_member": {
+      if (
+        !caller.is_active ||
+        !callerUser?.id ||
+        (!isAdmin && caller.role !== "committee")
+      ) {
+        return jsonErr(
+          "Forbidden: active Admin or Committee account required",
+          403,
+        );
+      }
+
+      for (const key of Object.keys(body)) {
+        if (!ALLOWED_DELETE_MEMBER_TOP_KEYS.has(key)) {
+          return jsonErr(`Unsupported request field '${key}'`, 400);
+        }
+      }
+
+      const houseId =
+        typeof body.house_id === "string" ? body.house_id.trim() : "";
+      if (!UUID_RE.test(houseId)) {
+        return jsonErr("Valid 'house_id' UUID is required", 400);
+      }
+
+      const memberId =
+        typeof body.member_id === "string" ? body.member_id.trim() : "";
+      if (!UUID_RE.test(memberId)) {
+        return jsonErr("Valid 'member_id' UUID is required", 400);
+      }
+
+      let expectedRowVersion: number | null = null;
+      if (
+        body.expected_row_version !== undefined &&
+        body.expected_row_version !== null
+      ) {
+        const parsedRowVersion = parseRequiredRowVersion(
+          body.expected_row_version,
+          "expected_row_version",
+        );
+        if (!parsedRowVersion.ok) {
+          return jsonErr(parsedRowVersion.error, 400);
+        }
+        expectedRowVersion = parsedRowVersion.value;
+      }
+
+      const { data: deleteResult, error: deleteErr } = await adminClient.rpc(
+        "staff_delete_member_safely",
+        {
+          p_staff_user_id: callerUser.id,
+          p_house_id: houseId,
+          p_member_id: memberId,
+          p_expected_row_version: expectedRowVersion,
+        },
+      );
+
+      if (deleteErr) {
+        return mapStaffMemberDeleteRpcError(deleteErr, jsonErr);
+      }
+
+      if (!deleteResult || typeof deleteResult !== "object") {
+        return jsonErr("Failed to delete household member", 500);
+      }
+
+      const payload = deleteResult as Record<string, unknown>;
+      return jsonOk({
+        deleted: payload.deleted === true,
+        deleted_was_head: payload.deleted_was_head === true,
+        member_id: payload.member_id ?? memberId,
+        details_row_version: payload.details_row_version ?? null,
+        details: payload.details ?? null,
+        household_status: payload.household_status ?? null,
+        previous_status: payload.previous_status ?? null,
+        is_approved: payload.is_approved === true,
         transitioned_to_pending: payload.transitioned_to_pending === true,
         completeness: payload.completeness ?? null,
       });
@@ -5268,7 +5374,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     // Unknown action
     default:
       return jsonErr(
-        `Unknown action '${action}'. Valid: profile | dashboard_summary | remove_household | archive_house | approve_household | submit_household | designate_approved_existing_head | transfer_household_head | add_legacy_approved_head | add_legacy_approved_family_member | reconcile_expected_member_count | list_households | get_household | get_member | save_house_details | save_member | update_member | export_backup | list | create | update | remove | retry_auth_cleanup | reset_password | change_own_password`,
+        `Unknown action '${action}'. Valid: profile | dashboard_summary | remove_household | archive_house | approve_household | submit_household | designate_approved_existing_head | transfer_household_head | add_legacy_approved_head | add_legacy_approved_family_member | reconcile_expected_member_count | list_households | get_household | get_member | save_house_details | save_member | update_member | delete_member | export_backup | list | create | update | remove | retry_auth_cleanup | reset_password | change_own_password`,
         400,
       );
   }

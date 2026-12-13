@@ -323,6 +323,8 @@ class _MembersListPageState extends State<MembersListPage> {
     Map<String, dynamic>? member,
     bool isAddingHead = false,
   }) async {
+    final existingHeadName = _singleHeadMember?['full_name']?.toString().trim() ??
+        (_hasHeadMember ? _houseDetailsHeadName : null);
     await Navigator.of(context).push<bool>(
       MaterialPageRoute(
         builder: (_) => MemberFormPage(
@@ -332,6 +334,7 @@ class _MembersListPageState extends State<MembersListPage> {
           isAddingHead: isAddingHead,
           initialHeadName: _houseDetailsHeadName,
           initialHouseHasHead: _hasHeadMember,
+          existingHeadName: existingHeadName,
         ),
       ),
     );
@@ -392,14 +395,8 @@ class _MembersListPageState extends State<MembersListPage> {
 
   Future<void> _deleteMember(Map<String, dynamic> member) async {
     if (_deleting) return;
-    if (_isHeadMemberMap(member)) {
-      _showSnack(
-        'The Household Head record cannot be deleted directly. Edit the Household Head record to update their details.',
-        isError: true,
-      );
-      return;
-    }
-    if (!_isDraft && _members.length <= 1) {
+    final isHead = _isHeadMemberMap(member);
+    if (!isHead && !_isDraft && _members.length <= 1) {
       _showSnack(
         _verifiedHouseStatus == null
             ? 'Household status could not be verified. Refresh before deleting the last family member.'
@@ -410,7 +407,9 @@ class _MembersListPageState extends State<MembersListPage> {
     }
 
     final rawName = member['full_name']?.toString().trim() ?? '';
-    final name = rawName.isNotEmpty ? rawName : 'this incomplete member';
+    final name = rawName.isNotEmpty
+        ? rawName
+        : (isHead ? 'this Household Head' : 'this incomplete member');
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -433,10 +432,10 @@ class _MembersListPageState extends State<MembersListPage> {
               ),
             ),
             const SizedBox(width: 12),
-            const Expanded(
+            Expanded(
               child: Text(
-                'Delete Member',
-                style: TextStyle(
+                isHead ? 'Delete Household Head?' : 'Delete Member',
+                style: const TextStyle(
                   fontSize: 17,
                   fontWeight: FontWeight.w700,
                   color: Color(0xFF111827),
@@ -446,7 +445,9 @@ class _MembersListPageState extends State<MembersListPage> {
           ],
         ),
         content: Text(
-          'Are you sure you want to delete "$name"?',
+          isHead
+              ? 'Deleting "$name" permanently removes the Household Head record everywhere until a new Household Head is added or assigned. Do you want to continue?'
+              : 'Are you sure you want to delete "$name"?',
           style: const TextStyle(fontSize: 14, color: Color(0xFF4B5563)),
         ),
         actions: [
@@ -1741,28 +1742,19 @@ class _MembersListPageState extends State<MembersListPage> {
                   const SizedBox(width: 6),
                   Container(
                     decoration: BoxDecoration(
-                      color: isHead
-                          ? const Color(0xFFF3F4F6)
-                          : const Color(0xFFFEF2F2),
+                      color: const Color(0xFFFEF2F2),
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: IconButton(
-                      icon: Icon(
-                        isHead
-                            ? Icons.lock_outline_rounded
-                            : Icons.delete_outline_rounded,
+                      key: ValueKey('delete_member_button_${m['id']}'),
+                      icon: const Icon(
+                        Icons.delete_outline_rounded,
                         size: 19,
                       ),
-                      color: isHead
-                          ? const Color(0xFF9CA3AF)
-                          : const Color(0xFFEF4444),
-                      tooltip: isHead
-                          ? 'Household Head record cannot be deleted'
-                          : 'Delete Member',
+                      color: const Color(0xFFEF4444),
+                      tooltip: 'Delete Member',
                       splashRadius: 20,
                       onPressed: _deleting || _transferringHead
-                          ? null
-                          : isHead
                           ? null
                           : () => _deleteMember(m),
                     ),

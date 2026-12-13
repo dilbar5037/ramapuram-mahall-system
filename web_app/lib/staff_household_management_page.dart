@@ -1084,6 +1084,7 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
   bool _addingFamilyMember = false;
   bool _designatingHead = false;
   bool _transferringHead = false;
+  bool _deletingMember = false;
   bool _showPostTransferRelationReminder = false;
   int _loadRequestSequence = 0;
 
@@ -1095,7 +1096,8 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
       _addingHead ||
       _addingFamilyMember ||
       _designatingHead ||
-      _transferringHead;
+      _transferringHead ||
+      _deletingMember;
 
   static bool _isHeadMemberMap(Map<String, dynamic> m) =>
       (m['relation']?.toString().trim().toLowerCase() ?? '') == 'head';
@@ -1489,6 +1491,9 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
               ? (latestMember) =>
                     _editMemberDetails(latestMember, house: house)
               : null,
+          onDeleteMember: canEditMember
+              ? (latestMember) => _deleteMember(latestMember, house: house)
+              : null,
           onDesignateAsHead: canDesignateAsHead
               ? (latestMember, onExecutionStarted, onReloaded, onEligibilityReloaded) =>
                     _designateApprovedExistingHead(
@@ -1723,9 +1728,170 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
     }
   }
 
+  Future<bool> _confirmReplaceExistingHeadDialog({
+    String? existingHeadName,
+  }) async {
+    final trimmedHead = existingHeadName?.trim() ?? '';
+    final headDetail = trimmedHead.isNotEmpty ? ' ($trimmedHead)' : '';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text('Replace Household Head?'),
+        content: Text(
+          'A Household Head already exists$headDetail. '
+          'Adding a new Household Head will permanently delete the existing Head record. '
+          'Do you want to continue?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFFC62828),
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Replace Head'),
+          ),
+        ],
+      ),
+    );
+    return confirmed == true;
+  }
+
+  Future<bool> _deleteMember(
+    Map<String, dynamic> member, {
+    required Map<String, dynamic> house,
+    List<Map<String, dynamic>>? members,
+  }) async {
+    if (_loading || _anyMutationBusy) return false;
+    final houseStatus =
+        house['status']?.toString().trim().toLowerCase() ?? '';
+    if (!const {'draft', 'pending', 'approved'}.contains(houseStatus)) {
+      _showFeedback(
+        'Members can only be deleted for draft, pending, or approved households.',
+        isError: true,
+      );
+      return false;
+    }
+
+    final memberId = member['id']?.toString().trim() ?? '';
+    if (memberId.isEmpty) {
+      _showFeedback('Member identifier is missing.', isError: true);
+      return false;
+    }
+
+    final effectiveMembers =
+        members ??
+        ((_householdResponse?['members'] as List? ?? const [])
+            .map(_map)
+            .toList());
+    final isHead = _isHeadMemberMap(member);
+    if (!isHead && houseStatus != 'draft' && effectiveMembers.length <= 1) {
+      _showFeedback(
+        'Cannot delete the only family member in a submitted or approved household.',
+        isError: true,
+      );
+      return false;
+    }
+
+    final rawName = member['full_name']?.toString().trim() ?? '';
+    final memberLabel = rawName.isEmpty
+        ? (isHead ? 'this Household Head' : 'this member')
+        : rawName;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text(isHead ? 'Delete Household Head?' : 'Delete Member?'),
+        content: Text(
+          isHead
+              ? 'Permanently delete "$memberLabel" as Household Head? '
+                    'This removes the Household Head record everywhere until a new Head is added or assigned.'
+              : 'Permanently delete "$memberLabel" from this household? This action cannot be undone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const ValueKey('confirm_staff_delete_member_button'),
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFFC62828),
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return false;
+
+    final rawVersion = member['row_version'];
+    final expectedRowVersion = rawVersion is int
+        ? rawVersion
+        : (rawVersion is num ? rawVersion.toInt() : int.tryParse('$rawVersion'));
+
+    setState(() => _deletingMember = true);
+    try {
+      await _StaffManagementApi.call(
+        'delete_member',
+        values: {
+          'house_id': _houseId,
+          'member_id': memberId,
+          if (expectedRowVersion != null)
+            'expected_row_version': expectedRowVersion,
+        },
+      );
+      if (!mounted) return true;
+      setState(() {
+        _showPostTransferRelationReminder = false;
+      });
+      await _load(rethrowOnError: true);
+      if (!mounted) return true;
+      await widget.onStatusChanged();
+      _showFeedback(
+        isHead ? 'Household Head deleted' : 'Member deleted',
+      );
+      return true;
+    } catch (error) {
+      if (mounted) {
+        _showFeedback(
+          error
+              .toString()
+              .replaceFirst('Exception: ', '')
+              .replaceFirst('Bad state: ', ''),
+          isError: true,
+        );
+      }
+      if (_isVersionConflictError(error) ||
+          (error is _StaffApiException &&
+              (error.statusCode == 409 || error.statusCode == 404))) {
+        try {
+          await _load(rethrowOnError: true);
+        } catch (_) {}
+      }
+      return false;
+    } finally {
+      if (mounted) {
+        setState(() => _deletingMember = false);
+      }
+    }
+  }
+
   Future<void> _addLegacyApprovedMember(
     Map<String, dynamic> details, {
     required bool asHead,
+    bool hasExistingHead = false,
+    String? existingHeadName,
   }) async {
     if (_loading || _anyMutationBusy) return;
 
@@ -1733,16 +1899,31 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
     if (expectedRowVersion == null || !mounted) return;
 
     final initialHeadName = details['head_name']?.toString().trim() ?? '';
+    final effectiveExistingHeadName =
+        (existingHeadName?.trim().isNotEmpty == true)
+        ? existingHeadName!.trim()
+        : (hasExistingHead && initialHeadName.isNotEmpty
+              ? initialHeadName
+              : null);
     final memberPayload = await showDialog<Map<String, dynamic>>(
       context: context,
       barrierDismissible: false,
       builder: (_) => _AddLegacyApprovedMemberDialog(
         asHead: asHead,
-        initialHeadName: asHead ? initialHeadName : '',
+        initialHeadName: (asHead && !hasExistingHead) ? initialHeadName : '',
+        hasExistingHead: asHead && hasExistingHead,
+        existingHeadName: effectiveExistingHeadName,
       ),
     );
 
     if (memberPayload == null || !mounted) return;
+
+    if (asHead && hasExistingHead) {
+      final confirmed = await _confirmReplaceExistingHeadDialog(
+        existingHeadName: effectiveExistingHeadName,
+      );
+      if (!confirmed || !mounted) return;
+    }
 
     setState(() {
       if (asHead) {
@@ -1757,6 +1938,7 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
         values: {
           'house_id': _houseId,
           'expected_row_version': expectedRowVersion,
+          if (asHead) 'replace_existing_head': hasExistingHead,
           'member': memberPayload,
         },
       );
@@ -1765,9 +1947,58 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
       if (!mounted) return;
       await widget.onStatusChanged();
       _showFeedback(
-        asHead ? 'Household Head member added' : 'Legacy family member added',
+        asHead
+            ? (hasExistingHead
+                  ? 'Household Head replaced'
+                  : 'Household Head member added')
+            : 'Legacy family member added',
       );
     } catch (error) {
+      final isHeadExistsConflict =
+          asHead &&
+          !hasExistingHead &&
+          ((error is _StaffApiException &&
+                  error.appCode == 'HOUSEHOLD_HEAD_EXISTS') ||
+              error.toString().toLowerCase().contains(
+                'already has a household head',
+              ));
+      if (isHeadExistsConflict && mounted) {
+        final confirmed = await _confirmReplaceExistingHeadDialog(
+          existingHeadName: effectiveExistingHeadName,
+        );
+        if (confirmed && mounted) {
+          try {
+            await _StaffManagementApi.call(
+              'add_legacy_approved_head',
+              values: {
+                'house_id': _houseId,
+                'expected_row_version': expectedRowVersion,
+                'replace_existing_head': true,
+                'member': memberPayload,
+              },
+            );
+            if (!mounted) return;
+            await _load(rethrowOnError: true);
+            if (!mounted) return;
+            await widget.onStatusChanged();
+            _showFeedback('Household Head replaced');
+            return;
+          } catch (retryError) {
+            if (mounted) {
+              _showFeedback(
+                retryError.toString().replaceFirst('Exception: ', ''),
+                isError: true,
+              );
+            }
+            if (_isVersionConflictError(retryError)) {
+              try {
+                await _load(rethrowOnError: true);
+              } catch (_) {}
+            }
+            return;
+          }
+        }
+      }
       _showFeedback(
         error.toString().replaceFirst('Exception: ', ''),
         isError: true,
@@ -2925,6 +3156,63 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
                                   ),
                                 ),
                               ),
+                            if (isApproved &&
+                                legacyApprovedMissingCount &&
+                                hasHeadMember &&
+                                !hasUnresolvedLegacyHea)
+                              OutlinedButton.icon(
+                                key: const ValueKey(
+                                  'staff_replace_household_head_button',
+                                ),
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: const Color(0xFFB45309),
+                                  backgroundColor: Colors.white,
+                                  side: const BorderSide(
+                                    color: Color(0xFFB45309),
+                                    width: 1.3,
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 16,
+                                    vertical: 11,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(30),
+                                  ),
+                                ),
+                                onPressed: _anyMutationBusy
+                                    ? null
+                                    : () => _addLegacyApprovedMember(
+                                        details,
+                                        asHead: true,
+                                        hasExistingHead: true,
+                                        existingHeadName: members
+                                            .where(_isHeadMemberMap)
+                                            .firstOrNull?['full_name']
+                                            ?.toString()
+                                            .trim(),
+                                      ),
+                                icon: _addingHead
+                                    ? const SizedBox(
+                                        width: 16,
+                                        height: 16,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: Color(0xFFB45309),
+                                        ),
+                                      )
+                                    : const Icon(
+                                        Icons.swap_horiz_rounded,
+                                        size: 18,
+                                      ),
+                                label: Text(
+                                  _addingHead
+                                      ? 'Replacing Head'
+                                      : 'Replace Household Head',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
                             if (legacyApprovedMissingCount)
                               OutlinedButton.icon(
                                 style: OutlinedButton.styleFrom(
@@ -3557,6 +3845,38 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
                                         ],
                                       ),
                                     ),
+                                    if (memberId.isNotEmpty &&
+                                        const {
+                                          'draft',
+                                          'pending',
+                                          'approved',
+                                        }.contains(
+                                          house['status']
+                                              ?.toString()
+                                              .trim()
+                                              .toLowerCase(),
+                                        )) ...[
+                                      IconButton(
+                                        key: ValueKey(
+                                          'staff_member_card_delete_$memberId',
+                                        ),
+                                        tooltip: 'Delete Member',
+                                        visualDensity: VisualDensity.compact,
+                                        onPressed: _loading || _anyMutationBusy
+                                            ? null
+                                            : () => _deleteMember(
+                                                member,
+                                                house: house,
+                                                members: members,
+                                              ),
+                                        icon: const Icon(
+                                          Icons.delete_outline_rounded,
+                                          color: Color(0xFFC62828),
+                                          size: 20,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 4),
+                                    ],
                                     Container(
                                       width: 28,
                                       height: 28,
@@ -3711,6 +4031,7 @@ class _StaffMemberDetailPage extends StatefulWidget {
   final Map<String, dynamic>? designationHouseholdResponse;
   final Future<Map<String, dynamic>?> Function(Map<String, dynamic> member)?
   onEditMember;
+  final Future<bool> Function(Map<String, dynamic> member)? onDeleteMember;
   final Future<void> Function(
     Map<String, dynamic> member,
     VoidCallback onExecutionStarted,
@@ -3725,6 +4046,7 @@ class _StaffMemberDetailPage extends StatefulWidget {
     this.onMemberRefreshed,
     this.designationHouseholdResponse,
     this.onEditMember,
+    this.onDeleteMember,
     this.onDesignateAsHead,
   });
 
@@ -3742,6 +4064,7 @@ class _StaffMemberDetailPageState extends State<_StaffMemberDetailPage> {
   bool _awaitingConfirmation = false;
   bool _designating = false;
   bool _editingMember = false;
+  bool _deleting = false;
   String? _refreshError;
 
   @override
@@ -3771,7 +4094,11 @@ class _StaffMemberDetailPageState extends State<_StaffMemberDetailPage> {
   }
 
   Future<void> _refresh() async {
-    if (_refreshing || _awaitingConfirmation || _designating || _editingMember) {
+    if (_refreshing ||
+        _awaitingConfirmation ||
+        _designating ||
+        _editingMember ||
+        _deleting) {
       return;
     }
     final memberId = _member['id']?.toString().trim() ?? '';
@@ -3816,13 +4143,41 @@ class _StaffMemberDetailPageState extends State<_StaffMemberDetailPage> {
     }
   }
 
+  Future<void> _handleDeleteMember() async {
+    final callback = widget.onDeleteMember;
+    if (callback == null ||
+        _refreshing ||
+        _awaitingConfirmation ||
+        _designating ||
+        _editingMember ||
+        _deleting) {
+      return;
+    }
+    setState(() {
+      _deleting = true;
+      _refreshError = null;
+    });
+    try {
+      final deleted = await callback(Map<String, dynamic>.from(_member));
+      if (!mounted) return;
+      if (deleted) {
+        Navigator.of(context).pop();
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _deleting = false);
+      }
+    }
+  }
+
   Future<void> _handleEditMember() async {
     final callback = widget.onEditMember;
     if (callback == null ||
         _refreshing ||
         _awaitingConfirmation ||
         _designating ||
-        _editingMember) {
+        _editingMember ||
+        _deleting) {
       return;
     }
     setState(() {
@@ -3999,7 +4354,8 @@ class _StaffMemberDetailPageState extends State<_StaffMemberDetailPage> {
               onPressed: _refreshing ||
                       _awaitingConfirmation ||
                       _designating ||
-                      _editingMember
+                      _editingMember ||
+                      _deleting
                   ? null
                   : _handleEditMember,
               icon: const Icon(
@@ -4015,12 +4371,26 @@ class _StaffMemberDetailPageState extends State<_StaffMemberDetailPage> {
                 ),
               ),
             ),
+          if (widget.onDeleteMember != null)
+            IconButton(
+              key: const ValueKey('staff_delete_member_button'),
+              tooltip: 'Delete Member',
+              onPressed: _refreshing ||
+                      _awaitingConfirmation ||
+                      _designating ||
+                      _editingMember ||
+                      _deleting
+                  ? null
+                  : _handleDeleteMember,
+              icon: const Icon(Icons.delete_outline_rounded, color: Colors.white),
+            ),
           IconButton(
             tooltip: 'Refresh member',
             onPressed: _refreshing ||
                     _awaitingConfirmation ||
                     _designating ||
-                    _editingMember
+                    _editingMember ||
+                    _deleting
                 ? null
                 : _refresh,
             icon: _refreshing
@@ -4612,10 +4982,14 @@ class _ReconcileExpectedCountDialogState
 class _AddLegacyApprovedMemberDialog extends StatefulWidget {
   final bool asHead;
   final String initialHeadName;
+  final bool hasExistingHead;
+  final String? existingHeadName;
 
   const _AddLegacyApprovedMemberDialog({
     required this.asHead,
     this.initialHeadName = '',
+    this.hasExistingHead = false,
+    this.existingHeadName,
   });
 
   @override
@@ -4708,7 +5082,9 @@ class _AddLegacyApprovedMemberDialogState
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       title: Text(
         widget.asHead
-            ? 'Add Verified Household Head'
+            ? (widget.hasExistingHead
+                  ? 'Replace Household Head'
+                  : 'Add Verified Household Head')
             : 'Add Legacy Family Member',
       ),
       content: SizedBox(
@@ -4721,28 +5097,44 @@ class _AddLegacyApprovedMemberDialogState
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Container(
+                  key: widget.asHead && widget.hasExistingHead
+                      ? const ValueKey('legacy_head_replace_warning')
+                      : null,
                   margin: const EdgeInsets.only(bottom: 12),
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFE8F5E9),
+                    color: (widget.asHead && widget.hasExistingHead)
+                        ? const Color(0xFFFFFBEB)
+                        : const Color(0xFFE8F5E9),
                     borderRadius: BorderRadius.circular(10),
+                    border: (widget.asHead && widget.hasExistingHead)
+                        ? Border.all(color: const Color(0xFFFDE68A))
+                        : null,
                   ),
                   child: Row(
                     children: [
-                      const Icon(
-                        Icons.verified_user_rounded,
+                      Icon(
+                        (widget.asHead && widget.hasExistingHead)
+                            ? Icons.warning_amber_rounded
+                            : Icons.verified_user_rounded,
                         size: 18,
-                        color: Color(0xFF2E7D32),
+                        color: (widget.asHead && widget.hasExistingHead)
+                            ? const Color(0xFFB45309)
+                            : const Color(0xFF2E7D32),
                       ),
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
                           widget.asHead
-                              ? 'Adds a complete Household Head member record (relation: Head) without altering existing members or approval status.'
+                              ? (widget.hasExistingHead
+                                    ? 'Warning: Saving this new Household Head${widget.existingHeadName != null ? ' will permanently delete the existing Head (${widget.existingHeadName!})' : ' will permanently delete the existing Head record'}.'
+                                    : 'Adds a complete Household Head member record (relation: Head) without altering existing members or approval status.')
                               : 'Adds an additional verified family member (relation cannot be Head) without altering approval status or existing records.',
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 12,
-                            color: Color(0xFF1B5E20),
+                            color: (widget.asHead && widget.hasExistingHead)
+                                ? const Color(0xFF92400E)
+                                : const Color(0xFF1B5E20),
                           ),
                         ),
                       ),

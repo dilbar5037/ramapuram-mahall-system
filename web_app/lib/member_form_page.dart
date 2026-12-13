@@ -43,6 +43,15 @@ class MemberFormPage extends StatefulWidget {
   })?
   testVersionedSaveHandler;
 
+  /// Visible for testing: raw `autosave_member` RPC hook exposing exact params
+  /// including `p_replace_existing_head`.
+  @visibleForTesting
+  static Future<Map<String, dynamic>?> Function(
+    String functionName,
+    Map<String, dynamic> params,
+  )?
+  testAutosaveRpcHandler;
+
   /// Visible for testing: mock hook to fetch the latest member row by ID/house.
   @visibleForTesting
   static Future<Map<String, dynamic>?> Function(
@@ -91,6 +100,7 @@ class MemberFormPage extends StatefulWidget {
   final bool isAddingHead;
   final String? initialHeadName;
   final bool? initialHouseHasHead;
+  final String? existingHeadName;
 
   const MemberFormPage({
     super.key,
@@ -100,6 +110,7 @@ class MemberFormPage extends StatefulWidget {
     this.isAddingHead = false,
     this.initialHeadName,
     this.initialHouseHasHead,
+    this.existingHeadName,
   });
 
   @override
@@ -190,6 +201,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
   bool _suppressTextListeners = false;
   bool _hasSavedInSession = false;
   bool _reloading = false;
+  bool _savingExplicitly = false;
   bool _transferringHead = false;
   bool _navigatingBack = false;
   bool _forceAllowPop = false;
@@ -257,6 +269,20 @@ class _MemberFormPageState extends State<MemberFormPage> {
     final headCount = (_completeness?['head_member_count'] as num?)?.toInt() ?? 0;
     return headCount >= 1 && !_isExistingHeadRecord;
   }
+
+  String? get _knownExistingHeadName =>
+      _cleanText(widget.existingHeadName) ??
+      ((_houseHasHead == true || _hasOtherCanonicalHead)
+          ? (_cleanText(widget.initialHeadName) ?? _houseHeadName)
+          : null);
+
+  bool get _hasExistingHeadForNewMember =>
+      !_persistedOnServer &&
+      !_isEditingExistingNonHeadMember &&
+      !_hasInvalidHeadEntry &&
+      (_hasOtherCanonicalHead || _cleanText(widget.existingHeadName) != null) &&
+      _legacyHeaCount == 0 &&
+      _isHeadRelation(_effectiveRelationValue);
 
   bool get _hasHeadWithLegacyHeaState {
     final headCount = (_completeness?['head_member_count'] as num?)?.toInt();
@@ -409,7 +435,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
       !_hasInvalidHeadEntry &&
       !_isExistingHeadRecord &&
       !_isEditingExistingNonHeadMember &&
-      (_hasOtherCanonicalHead || _legacyHeaCount > 0) &&
+      _legacyHeaCount > 0 &&
       _isHeadRelation(_effectiveRelationValue);
 
   bool get _hasMissingRequiredHeadName =>
@@ -522,8 +548,12 @@ class _MemberFormPageState extends State<MemberFormPage> {
     );
     _householdStatus = normalizedInitialStatus ?? 'draft';
     _houseStatusLoadState = _HouseStatusLoadState.loading;
-    _houseHasHead = widget.initialHouseHasHead;
-    _houseHeadName = _cleanText(widget.initialHeadName);
+    _houseHasHead =
+        widget.initialHouseHasHead ??
+        (_cleanText(widget.existingHeadName) != null ? true : null);
+    _houseHeadName =
+        _cleanText(widget.initialHeadName) ??
+        _cleanText(widget.existingHeadName);
     final m = widget.existingMember;
     _healthController = HealthConditionsController(existingMember: m);
     if (m != null) {
@@ -562,6 +592,20 @@ class _MemberFormPageState extends State<MemberFormPage> {
         raw = await MemberFormPage.testFetchHouseCompletionHandler!(
           widget.houseId,
         );
+      } else if (MemberFormPage.testAutosaveRpcHandler != null) {
+        final hasHead =
+            widget.initialHouseHasHead ??
+            (_cleanText(widget.existingHeadName) != null);
+        raw = {
+          'household_status':
+              _normalizeHouseholdStatus(widget.initialHouseStatus) ?? 'draft',
+          'completeness': {
+            'has_head_member': hasHead,
+            'head_member_count': hasHead ? 1 : 0,
+            if (_cleanText(widget.existingHeadName) != null)
+              'head_member_name': _cleanText(widget.existingHeadName),
+          },
+        };
       } else if (MemberFormPage.testSaveHandler != null ||
           MemberFormPage.testVersionedSaveHandler != null) {
         raw = null;
@@ -878,6 +922,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
   /// edits are not silently saved without the Head change until the transfer is confirmed.
   Map<String, dynamic> _buildSaveableSnapshot({
     bool allowNonRelationFlushForTransfer = false,
+    bool allowReplaceExistingHead = false,
   }) {
     final current = Map<String, dynamic>.from(_captureRawValues());
 
@@ -904,8 +949,10 @@ class _MemberFormPageState extends State<MemberFormPage> {
         current['relation'] = _lastSyncedValues['relation'];
       } else if (!_isEditingExistingNonHeadMember &&
           (_hasInvalidHeadEntry ||
-              _hasOtherCanonicalHead ||
-              _legacyHeaCount > 0)) {
+              _legacyHeaCount > 0 ||
+              ((_hasOtherCanonicalHead ||
+                      _cleanText(widget.existingHeadName) != null) &&
+                  !allowReplaceExistingHead))) {
         return Map<String, dynamic>.from(_lastSyncedValues);
       } else {
         current['relation'] = 'Head';
@@ -1095,6 +1142,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
   Future<void> _enqueueWrite({
     required bool rethrowError,
     bool allowNonRelationFlushForTransfer = false,
+    bool allowReplaceExistingHead = false,
   }) async {
     _debounceTimer?.cancel();
     _needsAnotherWritePass = true;
@@ -1104,16 +1152,19 @@ class _MemberFormPageState extends State<MemberFormPage> {
           _needsAnotherWritePass &&
           mounted &&
           !_hasVersionConflict &&
-          (allowNonRelationFlushForTransfer
+          (allowNonRelationFlushForTransfer || allowReplaceExistingHead
               ? _computeChangedFields(
                   _buildSaveableSnapshot(
-                    allowNonRelationFlushForTransfer: true,
+                    allowNonRelationFlushForTransfer:
+                        allowNonRelationFlushForTransfer,
+                    allowReplaceExistingHead: allowReplaceExistingHead,
                   ),
                 ).isNotEmpty
               : _hasValidUnsavedChanges())) {
         return _enqueueWrite(
           rethrowError: rethrowError,
           allowNonRelationFlushForTransfer: allowNonRelationFlushForTransfer,
+          allowReplaceExistingHead: allowReplaceExistingHead,
         );
       }
       return;
@@ -1127,6 +1178,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
         _needsAnotherWritePass = false;
         final saveable = _buildSaveableSnapshot(
           allowNonRelationFlushForTransfer: allowNonRelationFlushForTransfer,
+          allowReplaceExistingHead: allowReplaceExistingHead,
         );
         final changed = _computeChangedFields(saveable);
         if (changed.isEmpty) break;
@@ -1138,10 +1190,17 @@ class _MemberFormPageState extends State<MemberFormPage> {
           });
         }
 
-        await _persistSnapshot(saveable: saveable, changed: changed);
+        await _persistSnapshot(
+          saveable: saveable,
+          changed: changed,
+          replaceExistingHead: allowReplaceExistingHead,
+        );
       }
 
-      if (mounted && !_hasVersionConflict && !_hasValidUnsavedChanges()) {
+      if (mounted &&
+          !_hasVersionConflict &&
+          !_hasValidUnsavedChanges() &&
+          !_hasExistingHeadForNewMember) {
         setState(() {
           _errorDetail = null;
           _feedbackState = _hasSavedInSession
@@ -1155,6 +1214,17 @@ class _MemberFormPageState extends State<MemberFormPage> {
         setState(() {
           _errorDetail = null;
           _feedbackState = _MemberAutosaveState.conflict;
+        });
+      }
+      if (rethrowError) rethrow;
+    } on _HeadAlreadyExistsException {
+      _needsAnotherWritePass = false;
+      if (mounted) {
+        setState(() {
+          _houseHasHead = true;
+          _errorDetail =
+              'A Household Head already exists. Tap Save to confirm replacing the existing Head.';
+          _feedbackState = _MemberAutosaveState.error;
         });
       }
       if (rethrowError) rethrow;
@@ -1175,9 +1245,25 @@ class _MemberFormPageState extends State<MemberFormPage> {
     }
   }
 
+  static bool _isHeadAlreadyExistsPostgrestError(PostgrestException error) {
+    final code = (error.code ?? '').trim().toUpperCase();
+    final msgLower = error.message.toLowerCase();
+    if (code == 'P0004' &&
+        (msgLower.contains('head_already_exists') ||
+            msgLower.contains('already has a household head') ||
+            msgLower.contains('already has a designated household head'))) {
+      return true;
+    }
+    if (code == '23505' && msgLower.contains('head')) {
+      return true;
+    }
+    return false;
+  }
+
   Future<void> _persistSnapshot({
     required Map<String, dynamic> saveable,
     required Map<String, dynamic> changed,
+    bool replaceExistingHead = false,
   }) async {
     if (!_persistedOnServer) {
       final insertPayload = <String, dynamic>{
@@ -1200,8 +1286,14 @@ class _MemberFormPageState extends State<MemberFormPage> {
 
       final Map<String, dynamic> savedRow;
       try {
-        savedRow = await _executeInsert(insertPayload);
+        savedRow = await _executeInsert(
+          insertPayload,
+          replaceExistingHead: replaceExistingHead,
+        );
       } on PostgrestException catch (error) {
+        if (_isHeadAlreadyExistsPostgrestError(error)) {
+          throw _HeadAlreadyExistsException(error.message);
+        }
         if (error.code == '23505') {
           await _recoverOrFlagInsertConflict();
           return;
@@ -1217,7 +1309,8 @@ class _MemberFormPageState extends State<MemberFormPage> {
     // Ensure row_version is known before conditional update in live Supabase mode.
     if (_rowVersion == null &&
         MemberFormPage.testVersionedSaveHandler == null &&
-        MemberFormPage.testSaveHandler == null) {
+        MemberFormPage.testSaveHandler == null &&
+        MemberFormPage.testAutosaveRpcHandler == null) {
       final existing = await _fetchLatestMemberRow();
       if (existing == null ||
           _rowHasDifferentValues(existing, _lastSyncedValues)) {
@@ -1240,8 +1333,9 @@ class _MemberFormPageState extends State<MemberFormPage> {
   }
 
   Future<Map<String, dynamic>> _executeInsert(
-    Map<String, dynamic> payload,
-  ) async {
+    Map<String, dynamic> payload, {
+    bool replaceExistingHead = false,
+  }) async {
     if (MemberFormPage.testVersionedSaveHandler != null) {
       final res = await MemberFormPage.testVersionedSaveHandler!(
         payload,
@@ -1268,19 +1362,44 @@ class _MemberFormPageState extends State<MemberFormPage> {
       ..remove('id')
       ..remove('house_id');
 
+    final rpcParams = <String, dynamic>{
+      'p_house_id': widget.houseId,
+      'p_member_id': _memberId,
+      'p_is_update': false,
+      'p_expected_row_version': null,
+      'p_payload': rpcPayload,
+      'p_replace_existing_head': replaceExistingHead,
+    };
+
+    if (MemberFormPage.testAutosaveRpcHandler != null) {
+      try {
+        final raw = await MemberFormPage.testAutosaveRpcHandler!(
+          'autosave_member',
+          rpcParams,
+        );
+        final rpcMap = raw != null
+            ? Map<String, dynamic>.from(raw)
+            : <String, dynamic>{};
+        _applyCompletionPayload(rpcMap);
+        final member = rpcMap['member'] is Map
+            ? Map<String, dynamic>.from(rpcMap['member'] as Map)
+            : rpcMap;
+        return member;
+      } on PostgrestException catch (error) {
+        if (error.code == '40001') {
+          throw const _VersionConflictException();
+        }
+        rethrow;
+      }
+    }
+
     debugPrint(
       'MemberFormPage: inserting new member id=$_memberId house_id=${widget.houseId}',
     );
     try {
       final raw = await Supabase.instance.client.rpc(
         'autosave_member',
-        params: {
-          'p_house_id': widget.houseId,
-          'p_member_id': _memberId,
-          'p_is_update': false,
-          'p_expected_row_version': null,
-          'p_payload': rpcPayload,
-        },
+        params: rpcParams,
       );
       final rpcMap = raw is Map
           ? Map<String, dynamic>.from(raw)
@@ -1565,7 +1684,13 @@ class _MemberFormPageState extends State<MemberFormPage> {
   }
 
   String _friendlySaveError(Object error) {
+    if (error is _HeadAlreadyExistsException) {
+      return 'A Household Head already exists. Tap Save to confirm replacing the existing Head.';
+    }
     if (error is PostgrestException) {
+      if (_isHeadAlreadyExistsPostgrestError(error)) {
+        return 'A Household Head already exists. Tap Save to confirm replacing the existing Head.';
+      }
       final code = (error.code ?? '').trim().toUpperCase();
       final msgLower = error.message.toLowerCase();
       if (code == '23505') {
@@ -1587,6 +1712,121 @@ class _MemberFormPageState extends State<MemberFormPage> {
         .toString()
         .replaceFirst('Exception: ', '')
         .replaceFirst('Bad state: ', '');
+  }
+
+  Future<bool> _confirmReplaceExistingHeadDialog() async {
+    final headName = _knownExistingHeadName;
+    final headDetail = headName != null ? ' ($headName)' : '';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Replace Household Head?'),
+        content: Text(
+          'A Household Head already exists$headDetail. '
+          'Saving this member as Household Head will permanently delete the existing Head record. '
+          'Do you want to continue?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFFC62828),
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Replace Head'),
+          ),
+        ],
+      ),
+    );
+    return confirmed == true;
+  }
+
+  Future<void> _handleExplicitSavePressed() async {
+    if (_savingExplicitly || _transferringHead || _reloading) return;
+    _debounceTimer?.cancel();
+
+    final isValidForm = _formKey.currentState?.validate() ?? true;
+    if (!isValidForm) {
+      _showTransferSnack(
+        'Please fix the highlighted fields before saving.',
+        isError: true,
+      );
+      return;
+    }
+
+    if (_hasUnconfirmedStatusHeadEntry || _hasInvalidHeadEntry) {
+      _showTransferSnack(
+        _headEntryHintMessage() ?? 'Cannot save Household Head right now.',
+        isError: true,
+      );
+      return;
+    }
+
+    if (_hasDuplicateHeadSelection) {
+      _showTransferSnack(
+        'Update or set the existing "hea" member record as Household Head first.',
+        isError: true,
+      );
+      return;
+    }
+
+    if (!_persistedOnServer &&
+        _isHeadRelation(_effectiveRelationValue) &&
+        _cleanText(_nameController.text) == null) {
+      _showTransferSnack('Household Head Full Name is required.', isError: true);
+      return;
+    }
+
+    setState(() => _savingExplicitly = true);
+    try {
+      if (_hasExistingHeadForNewMember) {
+        final confirmed = await _confirmReplaceExistingHeadDialog();
+        if (!confirmed || !mounted) return;
+        await _enqueueWrite(rethrowError: true, allowReplaceExistingHead: true);
+        if (mounted &&
+            _feedbackState != _MemberAutosaveState.error &&
+            _feedbackState != _MemberAutosaveState.conflict) {
+          _showTransferSnack('Household Head saved', isError: false);
+        }
+        return;
+      }
+
+      await _enqueueWrite(rethrowError: true, allowReplaceExistingHead: false);
+      if (mounted &&
+          _feedbackState != _MemberAutosaveState.error &&
+          _feedbackState != _MemberAutosaveState.conflict) {
+        _showTransferSnack('Member saved', isError: false);
+      }
+    } on _HeadAlreadyExistsException {
+      if (!mounted) return;
+      final confirmed = await _confirmReplaceExistingHeadDialog();
+      if (!confirmed || !mounted) return;
+      try {
+        await _enqueueWrite(rethrowError: true, allowReplaceExistingHead: true);
+        if (mounted &&
+            _feedbackState != _MemberAutosaveState.error &&
+            _feedbackState != _MemberAutosaveState.conflict) {
+          _showTransferSnack('Household Head replaced', isError: false);
+        }
+      } catch (retryError) {
+        if (mounted) {
+          _showTransferSnack(_friendlySaveError(retryError), isError: true);
+        }
+      }
+    } on _VersionConflictException {
+      // Banner handles conflict reload prompt.
+    } catch (error) {
+      if (mounted) {
+        _showTransferSnack(_friendlySaveError(error), isError: true);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _savingExplicitly = false);
+      }
+    }
   }
 
   Future<Map<String, dynamic>> _fetchTransferContext() async {
@@ -2228,6 +2468,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
       if (_hasVersionConflict ||
           _feedbackState == _MemberAutosaveState.error ||
           _hasValidUnsavedChanges() ||
+          _hasExistingHeadForNewMember ||
           _hasDeferredValidationPending) {
         final isConflict = _hasVersionConflict;
         final isDeferredHealth =
@@ -2294,6 +2535,18 @@ class _MemberFormPageState extends State<MemberFormPage> {
             !isIncompleteOtherOccupation &&
             !isPendingHeadTransfer &&
             _hasInvalidHeadEntry;
+        final isPendingHeadReplacement =
+            !isConflict &&
+            _feedbackState != _MemberAutosaveState.error &&
+            !isDeferredHealth &&
+            !isInvalidAge &&
+            !isNewLegacyHea &&
+            !isIncompleteOtherRelation &&
+            !isIncompleteOtherEducation &&
+            !isIncompleteOtherOccupation &&
+            !isPendingHeadTransfer &&
+            !isInvalidHeadEntry &&
+            _hasExistingHeadForNewMember;
         final isDuplicateHead =
             !isConflict &&
             _feedbackState != _MemberAutosaveState.error &&
@@ -2305,6 +2558,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
             !isIncompleteOtherOccupation &&
             !isPendingHeadTransfer &&
             !isInvalidHeadEntry &&
+            !isPendingHeadReplacement &&
             _hasDuplicateHeadSelection;
         final isMissingHeadName =
             !isConflict &&
@@ -2408,6 +2662,14 @@ class _MemberFormPageState extends State<MemberFormPage> {
           dialogBody = _hasUnconfirmedStatusHeadEntry
               ? '${_headEntryHintMessage()}\n\nStay on this form or leave without saving these changes?'
               : '${_headEntryHintMessage()}\n\nStay to update their relationship or leave without saving these changes?';
+          stayLabel = 'Stay & Edit';
+        } else if (isPendingHeadReplacement) {
+          final existingHead = _knownExistingHeadName;
+          final existingDetail = existingHead != null ? ' ($existingHead)' : '';
+          dialogTitle = 'Confirm Household Head Replacement';
+          dialogBody =
+              'Saving this new member as Household Head will permanently delete the existing Head record$existingDetail. Tap Save to confirm replacement, or stay to choose a family relationship.\n\n'
+              'Stay on this form or leave without saving these changes?';
           stayLabel = 'Stay & Edit';
         } else if (isDuplicateHead) {
           dialogTitle = 'Household Head Already Registered';
@@ -2513,6 +2775,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
         _hasInvalidHeadEntry ||
         _hasDuplicateHeadSelection;
     final pendingHeadTransfer = _isPendingHeadTransfer;
+    final pendingHeadReplacement = _hasExistingHeadForNewMember;
 
     switch (_feedbackState) {
       case _MemberAutosaveState.idle:
@@ -2531,6 +2794,12 @@ class _MemberFormPageState extends State<MemberFormPage> {
           textColor = const Color(0xFFB45309);
           icon = Icons.verified_user_outlined;
           title = 'Confirm Household Head change to save';
+        } else if (pendingHeadReplacement) {
+          bgColor = const Color(0xFFFFFBEB);
+          borderColor = const Color(0xFFFDE68A);
+          textColor = const Color(0xFFB45309);
+          icon = Icons.warning_amber_rounded;
+          title = 'Tap Save to confirm replacing Head';
         } else if (hasBlockedHeadEntry) {
           bgColor = const Color(0xFFFFFBEB);
           borderColor = const Color(0xFFFDE68A);
@@ -2589,17 +2858,19 @@ class _MemberFormPageState extends State<MemberFormPage> {
                                       : (pendingHeadTransfer
                                             ? 'Select "Head" when ready to confirm the Household Head transfer, or choose a family relationship.'
                                             : (headConversionHint ??
-                                                  (_hasDuplicateHeadSelection
-                                                        ? (_anotherMemberIsHead
-                                                              ? 'This household already has a Household Head. Choose another relation (e.g. Wife, Son, Daughter).'
-                                                              : 'A member with incomplete "hea" relationship already exists. Update or set that member as Household Head instead.')
-                                                        : (_hasMissingRequiredHeadName
-                                                              ? 'Household Head Full Name is required.'
-                                                              : (_hasMissingRequiredPostSubmitCore
-                                                                    ? (_persistedOnServer
-                                                                          ? 'Full Name and Gender are required once in Pending review or Approved.'
-                                                                          : 'Enter both Full Name and Gender to add this member to a Pending review or Approved household.')
-                                                                    : null))))))))));
+                                                  (pendingHeadReplacement
+                                                        ? 'Saving as Head will permanently delete the existing Head${_knownExistingHeadName != null ? ' (${_knownExistingHeadName!})' : ''}. Tap Save when ready.'
+                                                        : (_hasDuplicateHeadSelection
+                                                              ? (_anotherMemberIsHead
+                                                                    ? 'This household already has a Household Head. Choose another relation (e.g. Wife, Son, Daughter).'
+                                                                    : 'A member with incomplete "hea" relationship already exists. Update or set that member as Household Head instead.')
+                                                              : (_hasMissingRequiredHeadName
+                                                                    ? 'Household Head Full Name is required.'
+                                                                    : (_hasMissingRequiredPostSubmitCore
+                                                                          ? (_persistedOnServer
+                                                                                ? 'Full Name and Gender are required once in Pending review or Approved.'
+                                                                                : 'Enter both Full Name and Gender to add this member to a Pending review or Approved household.')
+                                                                          : null)))))))))));
 
     final incompleteCount =
         (_completeness?['incomplete_member_count'] as num?)?.toInt() ?? 0;
@@ -3139,6 +3410,30 @@ class _MemberFormPageState extends State<MemberFormPage> {
               fontWeight: FontWeight.w600,
             ),
           ),
+          actions: [
+            if (!_persistedOnServer || _hasExistingHeadForNewMember)
+              Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: TextButton.icon(
+                  key: const ValueKey('member_form_save_button'),
+                  onPressed: _savingExplicitly || _transferringHead || _reloading
+                      ? null
+                      : _handleExplicitSavePressed,
+                  icon: const Icon(
+                    Icons.save_rounded,
+                    color: Colors.white,
+                    size: 18,
+                  ),
+                  label: const Text(
+                    'Save',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+          ],
         ),
         body: Center(
           child: ConstrainedBox(
@@ -3505,6 +3800,41 @@ class _MemberFormPageState extends State<MemberFormPage> {
               ),
             ),
           ),
+        if (_hasExistingHeadForNewMember && !hasRelationError)
+          Container(
+            key: const ValueKey('replace_existing_head_warning_banner'),
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFFFBEB),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFFFDE68A)),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Padding(
+                  padding: EdgeInsets.only(top: 1),
+                  child: Icon(
+                    Icons.warning_amber_rounded,
+                    size: 17,
+                    color: Color(0xFFB45309),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'A Household Head already exists${_knownExistingHeadName != null ? ' (${_knownExistingHeadName!})' : ''}. Saving this member as Head will permanently delete the existing Head record. Tap Save when ready to confirm.',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: Color(0xFF92400E),
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         if (hasRelationError)
           Container(
             key: ValueKey(
@@ -3568,4 +3898,9 @@ class _MemberFormPageState extends State<MemberFormPage> {
 
 class _VersionConflictException implements Exception {
   const _VersionConflictException();
+}
+
+class _HeadAlreadyExistsException implements Exception {
+  final String message;
+  const _HeadAlreadyExistsException(this.message);
 }

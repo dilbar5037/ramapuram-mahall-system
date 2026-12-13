@@ -9093,7 +9093,7 @@ void main() {
       await selectMemberFormRelation(tester, 'Head');
 
       expect(
-        find.byKey(const ValueKey('duplicate_head_error_banner')),
+        find.byKey(const ValueKey('replace_existing_head_warning_banner')),
         findsOneWidget,
       );
       expect(calls, isEmpty);
@@ -9107,7 +9107,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(
-        find.byKey(const ValueKey('duplicate_head_error_banner')),
+        find.byKey(const ValueKey('replace_existing_head_warning_banner')),
         findsNothing,
       );
       expect(calls, hasLength(1));
@@ -9246,14 +9246,19 @@ void main() {
       final daughterY = tester.getTopLeft(find.text('Nadia')).dy;
       expect(headY < daughterY, isTrue);
 
-      final lockedDelete = tester.widget<IconButton>(
+      expect(
+        find.byTooltip('Household Head record cannot be deleted'),
+        findsNothing,
+      );
+      final deleteButtons = tester.widgetList<IconButton>(
         find.byWidgetPredicate(
-          (w) =>
-              w is IconButton &&
-              w.tooltip == 'Household Head record cannot be deleted',
+          (w) => w is IconButton && w.tooltip == 'Delete Member',
         ),
       );
-      expect(lockedDelete.onPressed, isNull);
+      expect(deleteButtons, hasLength(3));
+      for (final btn in deleteButtons) {
+        expect(btn.onPressed, isNotNull);
+      }
       expect(deleteCalls, 0);
 
       // 3. Missing Head even when actual == expected (2/2): not complete, Add Household Head shown
@@ -13481,9 +13486,12 @@ void main() {
       expect(find.text('Sulaiman'), findsOneWidget);
       expect(find.textContaining('Previous Head'), findsNothing);
 
-      // Separate existing permanent deletion now allows deleting demoted Sulaiman while protecting Imran
-      expect(find.byTooltip('Household Head record cannot be deleted'), findsOneWidget);
-      await tester.tap(find.byTooltip('Delete Member').first);
+      // Separate existing permanent deletion allows deleting any member including demoted Sulaiman
+      expect(
+        find.byTooltip('Household Head record cannot be deleted'),
+        findsNothing,
+      );
+      await tester.tap(find.byKey(const ValueKey('delete_member_button_m1')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Delete'));
       await tester.pumpAndSettle();
@@ -13955,7 +13963,7 @@ void main() {
         matching: find.byType(IconButton),
       );
       expect(editButtonsDuringTransfer, findsNWidgets(2));
-      expect(deleteButtonsDuringTransfer, findsOneWidget);
+      expect(deleteButtonsDuringTransfer, findsNWidgets(2));
       for (final iconBtn in tester.widgetList<IconButton>(editButtonsDuringTransfer)) {
         expect(iconBtn.onPressed, isNull);
       }
@@ -14910,7 +14918,7 @@ void main() {
           find.byKey(const ValueKey('member_set_head_button_member-b')),
           findsOneWidget,
         );
-        expect(find.byIcon(Icons.delete_outline_rounded), findsOneWidget);
+        expect(find.byIcon(Icons.delete_outline_rounded), findsNWidgets(2));
       }
 
       // Adding a brand-new Head via 'Add Household Head' works directly in Approved headless state
@@ -18786,6 +18794,434 @@ void main() {
       expect(find.text('Student (Currently Studying)'), findsOneWidget);
       expect(find.text('Job / Occupation Details'), findsNothing);
       expect(find.text('Stale Job Should Hide'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'MembersListPage allows permanently deleting Household Head with confirmation and refreshes to headless state',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        MembersListPage.testFetchMembersHandler = null;
+        MembersListPage.testFetchStatusHandler = null;
+        MembersListPage.testFetchHouseDetailsHandler = null;
+        MembersListPage.testFetchCompletionHandler = null;
+        MembersListPage.testDeleteMemberHandler = null;
+      });
+
+      var headDeleted = false;
+      final deletedCalls = <Map<String, dynamic>>[];
+
+      MembersListPage.testFetchMembersHandler = (houseId) async => [
+        if (!headDeleted)
+          {
+            'id': 'm-head',
+            'full_name': 'Sulaiman',
+            'relation': 'Head',
+            'gender': 'Male',
+            'age': 48,
+            'row_version': 3,
+          },
+        {
+          'id': 'm-wife',
+          'full_name': 'Amina',
+          'relation': 'Wife',
+          'gender': 'Female',
+          'age': 42,
+          'row_version': 2,
+        },
+      ];
+      MembersListPage.testFetchStatusHandler = (houseId) async => 'approved';
+      MembersListPage.testFetchHouseDetailsHandler = (houseId) async => {
+        'head_name': headDeleted ? null : 'Sulaiman',
+        'house_name': 'Baitul Noor',
+        'phone_number': '9876543210',
+        'expected_member_count': 2,
+      };
+      MembersListPage.testFetchCompletionHandler = (houseId) async => {
+        'household_status': 'approved',
+        'completeness': {
+          'expected_member_count': 2,
+          'actual_member_count': headDeleted ? 1 : 2,
+          'head_member_count': headDeleted ? 0 : 1,
+          'has_head_member': !headDeleted,
+          'head_member_id': headDeleted ? null : 'm-head',
+          'head_member_valid': !headDeleted,
+          'head_name_matches': !headDeleted,
+          'all_members_entered': !headDeleted,
+          'incomplete_member_count': 0,
+          'legacy_hea_member_count': 0,
+          'members_valid': true,
+          'household_complete': !headDeleted,
+          'is_complete': !headDeleted,
+        },
+      };
+      MembersListPage.testDeleteMemberHandler = (
+        houseId,
+        memberId,
+        expectedRowVersion,
+      ) async {
+        deletedCalls.add({
+          'memberId': memberId,
+          'houseId': houseId,
+          'expectedRowVersion': expectedRowVersion,
+        });
+        headDeleted = true;
+        return {'deleted': true};
+      };
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('head-delete-resident-list'),
+          home: MembersListPage(houseId: 'h-head-del'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Sulaiman'), findsOneWidget);
+      expect(find.text('Household Head'), findsOneWidget);
+      expect(
+        find.byTooltip('Household Head record cannot be deleted'),
+        findsNothing,
+      );
+
+      final headDeleteBtn = find.byKey(
+        const ValueKey('delete_member_button_m-head'),
+      );
+      expect(headDeleteBtn, findsOneWidget);
+      await tester.tap(headDeleteBtn);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Delete Household Head?'), findsOneWidget);
+      expect(
+        find.textContaining('permanently removes the Household Head record'),
+        findsOneWidget,
+      );
+
+      // Cancel keeps Head intact
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(deletedCalls, isEmpty);
+      expect(find.text('Sulaiman'), findsOneWidget);
+
+      // Confirm deletes Head and refreshes to headless state
+      await tester.tap(headDeleteBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete'));
+      await tester.pumpAndSettle();
+
+      expect(deletedCalls, hasLength(1));
+      expect(deletedCalls.single['memberId'], 'm-head');
+      expect(deletedCalls.single['houseId'], 'h-head-del');
+      expect(deletedCalls.single['expectedRowVersion'], 3);
+      expect(find.text('Sulaiman'), findsNothing);
+      expect(find.text('Amina'), findsOneWidget);
+      expect(find.text('Add Household Head'), findsWidgets);
+    },
+  );
+
+  testWidgets(
+    'MemberFormPage holds debounced autosave and requires confirmation before p_replace_existing_head: true, while saving headless directly with false',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        MemberFormPage.testAutosaveRpcHandler = null;
+        MemberFormPage.testFetchHouseCompletionHandler = null;
+      });
+
+      final rpcCalls = <Map<String, dynamic>>[];
+      MemberFormPage.testAutosaveRpcHandler = (fnName, params) async {
+        rpcCalls.add({
+          'fnName': fnName,
+          'params': Map<String, dynamic>.from(params),
+        });
+        return {
+          'member': {
+            'id': params['p_member_id'],
+            'row_version': 1,
+            'full_name': (params['p_payload'] as Map)['full_name'],
+            'relation': (params['p_payload'] as Map)['relation'],
+            'gender': (params['p_payload'] as Map)['gender'],
+          },
+          'household_status': 'approved',
+          'completeness': {
+            'has_head_member': true,
+            'head_member_count': 1,
+            'head_member_id': params['p_member_id'],
+          },
+        };
+      };
+
+      // 1. Existing Head present: debounced autosave must NOT fire silently
+      MemberFormPage.testFetchHouseCompletionHandler = (houseId) async => {
+        'household_status': 'approved',
+        'completeness': {
+          'has_head_member': true,
+          'head_member_count': 1,
+          'head_member_id': 'old-head-id',
+          'head_member_name': 'Abdul Rahman',
+        },
+      };
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('new-head-replace-form'),
+          home: MemberFormPage(
+            houseId: 'house-replace-1',
+            initialHouseStatus: 'approved',
+            existingHeadName: 'Abdul Rahman',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await selectMemberFormRelation(tester, 'Head');
+      expect(
+        find.byKey(const ValueKey('replace_existing_head_warning_banner')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Abdul Rahman'), findsWidgets);
+
+      await tester.enterText(
+        find.byType(TextFormField).first,
+        'Sulaiman New',
+      );
+      await tester.pumpAndSettle();
+
+      // Select Male gender before explicit Save
+      await tester.tap(find.byKey(const ValueKey('member_dropdown_Gender')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Male').last);
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+
+      // Debounced autosave MUST NOT call autosave_member silently
+      expect(rpcCalls, isEmpty);
+
+      // Tap Save -> confirmation dialog appears; Cancel keeps 0 calls
+      await tester.tap(find.byKey(const ValueKey('member_form_save_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('Replace Household Head?'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(rpcCalls, isEmpty);
+
+      // Tap Save -> Replace Head sends p_replace_existing_head: true
+      await tester.tap(find.byKey(const ValueKey('member_form_save_button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Replace Head'));
+      await tester.pumpAndSettle();
+
+      expect(rpcCalls, hasLength(1));
+      expect(rpcCalls.single['fnName'], 'autosave_member');
+      expect(rpcCalls.single['params']['p_replace_existing_head'], isTrue);
+      expect(
+        (rpcCalls.single['params']['p_payload'] as Map)['relation'],
+        'Head',
+      );
+
+      // 2. Headless house: autosaves directly with p_replace_existing_head: false
+      rpcCalls.clear();
+      MemberFormPage.testFetchHouseCompletionHandler = (houseId) async => {
+        'household_status': 'draft',
+        'completeness': {
+          'has_head_member': false,
+          'head_member_count': 0,
+        },
+      };
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('new-head-headless-form'),
+          home: MemberFormPage(
+            houseId: 'house-headless-2',
+            initialHouseStatus: 'draft',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await selectMemberFormRelation(tester, 'Head');
+      expect(
+        find.byKey(const ValueKey('replace_existing_head_warning_banner')),
+        findsNothing,
+      );
+      await tester.enterText(
+        find.byType(TextFormField).first,
+        'First Head',
+      );
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+
+      expect(rpcCalls, hasLength(1));
+      expect(rpcCalls.single['params']['p_replace_existing_head'], isFalse);
+      expect(
+        (rpcCalls.single['params']['p_payload'] as Map)['relation'],
+        'Head',
+      );
+    },
+  );
+
+  testWidgets(
+    'StaffHouseholdManagementPage deletes Household Head via delete_member and replaces existing Head explicitly with replace_existing_head: true',
+    (tester) async {
+      tester.view.physicalSize = const Size(1000, 2200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        StaffHouseholdManagementPage.testApiHandler = null;
+      });
+
+      var headPresent = true;
+      var currentHeadName = 'Old Head';
+      var currentHeadId = 'm-old-head';
+      var detailsVersion = 4;
+      final apiCalls = <Map<String, dynamic>>[];
+
+      StaffHouseholdManagementPage.testApiHandler = (action, values) async {
+        apiCalls.add({
+          'action': action,
+          'values': Map<String, dynamic>.from(values),
+        });
+        if (action == 'delete_member') {
+          headPresent = false;
+          detailsVersion = 5;
+          return {'deleted': true, 'deleted_was_head': true};
+        }
+        if (action == 'add_legacy_approved_head') {
+          final member = Map<String, dynamic>.from(values['member'] as Map);
+          headPresent = true;
+          currentHeadId = 'm-new-head';
+          currentHeadName = member['full_name'] as String;
+          detailsVersion = 6;
+          return {'ok': true};
+        }
+        return {
+          'household': {
+            'id': 'house-staff-head-ops',
+            'mahall_house_number': 'M-900',
+            'status': 'approved',
+            'is_approved': true,
+          },
+          'details': {
+            'house_id': 'house-staff-head-ops',
+            'head_name': headPresent ? currentHeadName : null,
+            'expected_member_count': null,
+            'row_version': detailsVersion,
+          },
+          'members': [
+            if (headPresent)
+              {
+                'id': currentHeadId,
+                'full_name': currentHeadName,
+                'relation': 'Head',
+                'gender': 'Male',
+                'age': 60,
+                'row_version': 2,
+              },
+            {
+              'id': 'm-wife-staff',
+              'full_name': 'Fathima',
+              'relation': 'Wife',
+              'gender': 'Female',
+              'age': 52,
+              'row_version': 3,
+            },
+          ],
+          'completeness': {
+            'expected_member_count': null,
+            'actual_member_count': headPresent ? 2 : 1,
+            'head_member_count': headPresent ? 1 : 0,
+            'has_head_member': headPresent,
+            'head_member_id': headPresent ? currentHeadId : null,
+            'legacy_hea_member_count': 0,
+            'incomplete_member_count': 0,
+            'is_complete': false,
+          },
+        };
+      };
+
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('staff-head-delete-replace-page'),
+          home: StaffHouseholdManagementPage.buildStaffHouseholdDetailPage(
+            household: const {
+              'id': 'house-staff-head-ops',
+              'mahall_house_number': 'M-900',
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Replace existing Head from staff action button with explicit confirmation
+      final replaceBtn = find.byKey(
+        const ValueKey('staff_replace_household_head_button'),
+      );
+      expect(replaceBtn, findsOneWidget);
+      await tester.ensureVisible(replaceBtn);
+      await tester.tap(replaceBtn);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('legacy_head_replace_warning')), findsOneWidget);
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Full Name *'),
+        'New Replacement Head',
+      );
+      await tester.tap(find.byType(DropdownButtonFormField<String>).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Female').last);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Save Household Head'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Replace Household Head?'), findsOneWidget);
+      await tester.tap(find.text('Replace Head'));
+      await tester.pumpAndSettle();
+
+      final replaceCalls = apiCalls
+          .where((c) => c['action'] == 'add_legacy_approved_head')
+          .toList();
+      expect(replaceCalls, hasLength(1));
+      expect(replaceCalls.single['values']['replace_existing_head'], isTrue);
+      expect(
+        (replaceCalls.single['values']['member'] as Map)['full_name'],
+        'New Replacement Head',
+      );
+      expect(find.text('New Replacement Head'), findsWidgets);
+
+      // 2. Delete the Household Head from card delete icon
+      final deleteCardBtn = find.byKey(
+        const ValueKey('staff_member_card_delete_m-new-head'),
+      );
+      expect(deleteCardBtn, findsOneWidget);
+      await tester.ensureVisible(deleteCardBtn);
+      await tester.tap(deleteCardBtn);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Delete Household Head?'), findsOneWidget);
+      await tester.tap(
+        find.byKey(const ValueKey('confirm_staff_delete_member_button')),
+      );
+      await tester.pumpAndSettle();
+
+      final deleteCalls = apiCalls
+          .where((c) => c['action'] == 'delete_member')
+          .toList();
+      expect(deleteCalls, hasLength(1));
+      expect(deleteCalls.single['values']['house_id'], 'house-staff-head-ops');
+      expect(deleteCalls.single['values']['member_id'], 'm-new-head');
+      expect(deleteCalls.single['values']['expected_row_version'], 2);
+      expect(find.text('New Replacement Head'), findsNothing);
+      expect(find.text('Fathima'), findsOneWidget);
     },
   );
 }
