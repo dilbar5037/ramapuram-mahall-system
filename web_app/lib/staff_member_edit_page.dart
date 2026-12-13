@@ -1464,36 +1464,43 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
                     icon: Icons.menu_book_rounded,
                     hint: 'e.g. 7th class, 10th class, None',
                   ),
-                  AbsorbPointer(
-                    absorbing: _saving || _reloading,
-                    child: Opacity(
-                      opacity: (_saving || _reloading) ? 0.65 : 1.0,
-                      child: TriStateBooleanField(
-                        fieldKey:
-                            'staff_member_edit_wants_competitive_exam_training',
-                        label:
-                            'Do you want training for competitive examinations?',
-                        value: _wantsCompetitiveExamTraining,
-                        onSelectChoice: (choice) {
-                          setState(() {
-                            _wantsCompetitiveExamTraining =
-                                _wantsCompetitiveExamTraining == choice
+                  _dropdownField(
+                    fieldKey: const ValueKey(
+                      'staff_member_edit_wants_competitive_exam_training_dropdown',
+                    ),
+                    label:
+                        'Do you want training for competitive examinations?',
+                    icon: Icons.workspace_premium_outlined,
+                    value: _wantsCompetitiveExamTraining == null
+                        ? null
+                        : (_wantsCompetitiveExamTraining! ? 'Yes' : 'No'),
+                    items: const ['Yes', 'No'],
+                    hint: 'Select Yes or No',
+                    helperText:
+                        'PSC, Entrance, and other competitive examinations',
+                    suffixIcon: _wantsCompetitiveExamTraining != null
+                        ? IconButton(
+                            key: const ValueKey(
+                              'staff_member_edit_wants_competitive_exam_training_clear',
+                            ),
+                            icon: const Icon(
+                              Icons.clear_rounded,
+                              size: 18,
+                              color: Color(0xFF6B7280),
+                            ),
+                            tooltip: 'Clear Competitive Examination Training',
+                            onPressed: (_saving || _reloading)
                                 ? null
-                                : choice;
-                          });
-                        },
-                      ),
-                    ),
-                  ),
-                  const Padding(
-                    padding: EdgeInsets.only(top: 6, left: 2),
-                    child: Text(
-                      'PSC, Entrance, and other competitive examinations',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: Color(0xFF6B7280),
-                      ),
-                    ),
+                                : () => setState(
+                                    () => _wantsCompetitiveExamTraining = null,
+                                  ),
+                          )
+                        : null,
+                    onChanged: (v) => setState(() {
+                      _wantsCompetitiveExamTraining = v == null
+                          ? null
+                          : (v == 'Yes');
+                    }),
                   ),
                 ],
               ),

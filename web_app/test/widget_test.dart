@@ -19285,29 +19285,34 @@ void main() {
       );
       expect(savedPayloads, isEmpty);
 
-      final yesBtn = find.byKey(
-        const ValueKey('member_wants_competitive_exam_training_yes'),
+      final examDropdown = find.byKey(
+        const ValueKey('member_wants_competitive_exam_training_dropdown'),
       );
-      final noBtn = find.byKey(
-        const ValueKey('member_wants_competitive_exam_training_no'),
-      );
-      await tester.ensureVisible(yesBtn);
-      await tester.tap(yesBtn);
+      await tester.ensureVisible(examDropdown);
+      await tester.tap(examDropdown);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Yes').last);
       await tester.pump(const Duration(milliseconds: 800));
       await tester.pumpAndSettle();
 
       expect(savedPayloads, hasLength(1));
       expect(savedPayloads.last, {'wants_competitive_exam_training': true});
 
-      await tester.tap(noBtn);
+      await tester.tap(examDropdown);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('No').last);
       await tester.pump(const Duration(milliseconds: 800));
       await tester.pumpAndSettle();
 
       expect(savedPayloads, hasLength(2));
       expect(savedPayloads.last, {'wants_competitive_exam_training': false});
 
-      // Tapping active 'No' clears back to null cleanly
-      await tester.tap(noBtn);
+      // Clear icon resets back to null cleanly
+      final clearBtn = find.byKey(
+        const ValueKey('member_wants_competitive_exam_training_clear'),
+      );
+      expect(clearBtn, findsOneWidget);
+      await tester.tap(clearBtn);
       await tester.pump(const Duration(milliseconds: 800));
       await tester.pumpAndSettle();
 
@@ -19366,12 +19371,12 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final yesBtn = find.byKey(
+      final staffExamDropdown = find.byKey(
         const ValueKey(
-          'staff_member_edit_wants_competitive_exam_training_yes',
+          'staff_member_edit_wants_competitive_exam_training_dropdown',
         ),
       );
-      await tester.ensureVisible(yesBtn);
+      await tester.ensureVisible(staffExamDropdown);
       await tester.pumpAndSettle();
 
       expect(
@@ -19383,7 +19388,10 @@ void main() {
         findsNothing,
       );
       expect(
-        find.text('Do you want training for competitive examinations?'),
+        find.text(
+          'Do you want training for competitive examinations?',
+          findRichText: true,
+        ),
         findsOneWidget,
       );
       expect(
@@ -19391,8 +19399,11 @@ void main() {
         findsOneWidget,
       );
 
-      await tester.tap(yesBtn);
-      await tester.pump();
+      // 1. Hydrated false -> select 'Yes' -> Save sends {'wants_competitive_exam_training': true}
+      await tester.tap(staffExamDropdown);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Yes').last);
+      await tester.pumpAndSettle();
 
       await tester.tap(
         find.byKey(const ValueKey('staff_member_edit_save_button')),
@@ -19403,6 +19414,60 @@ void main() {
       expect(capturedCalls.single['expected_row_version'], 4);
       expect(capturedCalls.single['updates'], {
         'wants_competitive_exam_training': true,
+      });
+
+      // 2. Hydrated true -> Clear icon resets back to null -> Save sends {'wants_competitive_exam_training': null}
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('staff-edit-exam-training-clear'),
+          home: StaffMemberEditPage(
+            houseId: 'house-staff-exam',
+            mahallHouseNumber: 'M-500',
+            householdStatus: 'approved',
+            initialMember: const {
+              'id': 'member-staff-exam',
+              'house_id': 'house-staff-exam',
+              'full_name': 'Salman Student',
+              'gender': 'Male',
+              'relation': 'Son',
+              'madrasa_education': '10th',
+              'wants_competitive_exam_training': true,
+              'row_version': 5,
+            },
+            onSave: (payload) async {
+              capturedCalls.add(Map<String, dynamic>.from(payload));
+              return {
+                'member': {
+                  'id': payload['member_id'],
+                  'house_id': payload['house_id'],
+                  'wants_competitive_exam_training': null,
+                  'row_version': (payload['expected_row_version'] as int) + 1,
+                },
+              };
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final staffClearBtn = find.byKey(
+        const ValueKey(
+          'staff_member_edit_wants_competitive_exam_training_clear',
+        ),
+      );
+      await tester.ensureVisible(staffClearBtn);
+      await tester.tap(staffClearBtn);
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.byKey(const ValueKey('staff_member_edit_save_button')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(capturedCalls, hasLength(2));
+      expect(capturedCalls.last['expected_row_version'], 5);
+      expect(capturedCalls.last['updates'], {
+        'wants_competitive_exam_training': null,
       });
     },
   );

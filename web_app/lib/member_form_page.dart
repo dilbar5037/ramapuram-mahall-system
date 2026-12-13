@@ -3715,23 +3715,49 @@ class _MemberFormPageState extends State<MemberFormPage> {
                           hint: 'e.g. 7th class, 10th class, None',
                           textCapitalization: TextCapitalization.words,
                         ),
-                        TriStateBooleanField(
-                          fieldKey: 'member_wants_competitive_exam_training',
+                        _dropdown(
+                          fieldKey: const ValueKey(
+                            'member_wants_competitive_exam_training_dropdown',
+                          ),
                           label:
                               'Do you want training for competitive examinations?',
-                          value: _wantsCompetitiveExamTraining,
-                          onSelectChoice: (choice) {
+                          icon: Icons.workspace_premium_outlined,
+                          hint: 'Select Yes or No',
+                          items: const ['Yes', 'No'],
+                          value: _wantsCompetitiveExamTraining == null
+                              ? null
+                              : (_wantsCompetitiveExamTraining! ? 'Yes' : 'No'),
+                          suffixIcon: _wantsCompetitiveExamTraining != null
+                              ? IconButton(
+                                  key: const ValueKey(
+                                    'member_wants_competitive_exam_training_clear',
+                                  ),
+                                  icon: const Icon(
+                                    Icons.clear_rounded,
+                                    size: 18,
+                                    color: Color(0xFF6B7280),
+                                  ),
+                                  tooltip:
+                                      'Clear Competitive Examination Training',
+                                  onPressed: () {
+                                    setState(
+                                      () => _wantsCompetitiveExamTraining = null,
+                                    );
+                                    _onSelectionChanged();
+                                  },
+                                )
+                              : null,
+                          onChanged: (v) {
                             setState(() {
-                              _wantsCompetitiveExamTraining =
-                                  _wantsCompetitiveExamTraining == choice
+                              _wantsCompetitiveExamTraining = v == null
                                   ? null
-                                  : choice;
+                                  : (v == 'Yes');
                             });
                             _onSelectionChanged();
                           },
                         ),
                         const Padding(
-                          padding: EdgeInsets.only(top: 6, left: 2),
+                          padding: EdgeInsets.only(left: 4, bottom: 8),
                           child: Text(
                             'PSC, Entrance, and other competitive examinations',
                             style: TextStyle(

@@ -5449,28 +5449,46 @@ class _AddLegacyApprovedMemberDialogState
                   ),
                 ),
                 const SizedBox(height: 12),
-                TriStateBooleanField(
-                  fieldKey: 'legacy_member_wants_competitive_exam_training',
-                  label: 'Do you want training for competitive examinations?',
-                  value: _wantsCompetitiveExamTraining,
-                  onSelectChoice: (choice) {
-                    setState(() {
-                      _wantsCompetitiveExamTraining =
-                          _wantsCompetitiveExamTraining == choice
-                          ? null
-                          : choice;
-                    });
-                  },
-                ),
-                const Padding(
-                  padding: EdgeInsets.only(top: 6, left: 2),
-                  child: Text(
-                    'PSC, Entrance, and other competitive examinations',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: Color(0xFF6B7280),
-                    ),
+                const Text(
+                  'Do you want training for competitive examinations?',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFF374151),
                   ),
+                ),
+                const SizedBox(height: 6),
+                DropdownButtonFormField<bool?>(
+                  key: const ValueKey(
+                    'legacy_member_wants_competitive_exam_training_dropdown',
+                  ),
+                  initialValue: _wantsCompetitiveExamTraining,
+                  isExpanded: true,
+                  hint: const Text('Select Yes or No'),
+                  decoration: InputDecoration(
+                    helperText:
+                        'PSC, Entrance, and other competitive examinations',
+                    helperMaxLines: 2,
+                    border: const OutlineInputBorder(),
+                    suffixIcon: _wantsCompetitiveExamTraining != null
+                        ? IconButton(
+                            key: const ValueKey(
+                              'legacy_member_wants_competitive_exam_training_clear',
+                            ),
+                            tooltip: 'Clear Competitive Examination Training',
+                            icon: const Icon(Icons.clear_rounded, size: 18),
+                            onPressed: () => setState(
+                              () => _wantsCompetitiveExamTraining = null,
+                            ),
+                          )
+                        : null,
+                  ),
+                  items: const [
+                    DropdownMenuItem<bool?>(value: true, child: Text('Yes')),
+                    DropdownMenuItem<bool?>(value: false, child: Text('No')),
+                  ],
+                  onChanged: (v) =>
+                      setState(() => _wantsCompetitiveExamTraining = v),
                 ),
                 const SizedBox(height: 14),
                 HealthConditionsSection(controller: _healthController),
