@@ -121,7 +121,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
   static const Duration _autosaveDebounceDuration = Duration(milliseconds: 700);
   static const String _memberSelectColumns =
       'id, house_id, full_name, gender, date_of_birth, age, relation, '
-      'marital_status, education, education_details, education_status, occupation, occupation_details, madrasa_education, disease, '
+      'marital_status, unmarried_after_30, education, education_details, education_status, occupation, occupation_details, madrasa_education, disease, '
       'is_bedridden, has_cancer, has_kidney_disease, has_serious_illness, '
       'has_disability_over_40_percent, has_other_health_condition, '
       'other_health_condition_details, is_orphan_under_18, blood_group, '
@@ -135,6 +135,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
     'age',
     'relation',
     'marital_status',
+    'unmarried_after_30',
     'education',
     'education_details',
     'education_status',
@@ -168,6 +169,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
 
   // ── Personal ──────────────────────────────────────────────
   String? _maritalStatus;
+  String? _unmarriedAfter30;
   String? _selectedEducationOption;
   final _educationDetailsController = TextEditingController();
   String? _educationStatus;
@@ -449,6 +451,23 @@ class _MemberFormPageState extends State<MemberFormPage> {
   // ── Dropdown options ──────────────────────────────────────
   static const _genders = ['Male', 'Female', 'Other'];
   static const _maritalOptions = ['Single', 'Married', 'Divorced', 'Widowed'];
+  static const _unmarriedAfter30Options = ['Yes', 'No', 'Not Applicable'];
+
+  static bool _isUnmarriedAfter30Eligible(String? maritalStatus) =>
+      const {'single', 'divorced', 'widowed'}.contains(
+        maritalStatus?.trim().toLowerCase(),
+      );
+
+  static String? _normalizeUnmarriedAfter30(dynamic raw) {
+    final s = raw?.toString().trim();
+    if (s == null || s.isEmpty) return null;
+    for (final option in _unmarriedAfter30Options) {
+      if (option.toLowerCase() == s.toLowerCase()) {
+        return option;
+      }
+    }
+    return null;
+  }
   static const _bloodGroups = [
     'A+',
     'A-',
@@ -770,6 +789,9 @@ class _MemberFormPageState extends State<MemberFormPage> {
 
       _gender = _valid(m['gender'], _genders);
       _maritalStatus = _valid(m['marital_status'], _maritalOptions);
+      _unmarriedAfter30 = _isUnmarriedAfter30Eligible(_maritalStatus)
+          ? _normalizeUnmarriedAfter30(m['unmarried_after_30'])
+          : null;
       _isOrphanUnder18 = _parseTriState(m['is_orphan_under_18']);
       _bloodGroup = _valid(m['blood_group'], _bloodGroups);
       _interestedInBloodDonation = _parseTriState(
@@ -901,6 +923,9 @@ class _MemberFormPageState extends State<MemberFormPage> {
       'age': parsedAge,
       'relation': _effectiveRelationValue,
       'marital_status': _maritalStatus,
+      'unmarried_after_30': _isUnmarriedAfter30Eligible(_maritalStatus)
+          ? _unmarriedAfter30
+          : null,
       'education': _effectiveEducationValue,
       'education_details': _effectiveEducationDetailsValue,
       'education_status':
@@ -1664,6 +1689,12 @@ class _MemberFormPageState extends State<MemberFormPage> {
         'age' => _parseAgeValue(row[key]),
         'gender' => _valid(row[key], _genders),
         'marital_status' => _valid(row[key], _maritalOptions),
+        'unmarried_after_30' =>
+          _isUnmarriedAfter30Eligible(
+                _valid(row['marital_status'], _maritalOptions),
+              )
+              ? _normalizeUnmarriedAfter30(row[key])
+              : null,
         'education' => normalizedRowEdu.selectedOption,
         'education_details' => _cleanText(normalizedRowEdu.detailsText),
         'education_status' => normalizedRowEduStatus,
@@ -3532,10 +3563,48 @@ class _MemberFormPageState extends State<MemberFormPage> {
                           items: _maritalOptions,
                           value: _maritalStatus,
                           onChanged: (v) {
-                            setState(() => _maritalStatus = v);
+                            setState(() {
+                              _maritalStatus = v;
+                              if (!_isUnmarriedAfter30Eligible(v)) {
+                                _unmarriedAfter30 = null;
+                              }
+                            });
                             _onSelectionChanged();
                           },
                         ),
+                        if (_isUnmarriedAfter30Eligible(_maritalStatus))
+                          _dropdown(
+                            fieldKey: const ValueKey(
+                              'member_unmarried_after_30_dropdown',
+                            ),
+                            label: 'Are you unmarried after 30 years of age?',
+                            icon: Icons.help_outline_rounded,
+                            hint: 'Select Yes, No, or Not Applicable',
+                            items: _unmarriedAfter30Options,
+                            value: _unmarriedAfter30,
+                            suffixIcon: _unmarriedAfter30 != null
+                                ? IconButton(
+                                    key: const ValueKey(
+                                      'member_unmarried_after_30_clear',
+                                    ),
+                                    icon: const Icon(
+                                      Icons.clear_rounded,
+                                      size: 18,
+                                      color: Color(0xFF6B7280),
+                                    ),
+                                    tooltip:
+                                        'Clear Unmarried After 30 Years of Age',
+                                    onPressed: () {
+                                      setState(() => _unmarriedAfter30 = null);
+                                      _onSelectionChanged();
+                                    },
+                                  )
+                                : null,
+                            onChanged: (v) {
+                              setState(() => _unmarriedAfter30 = v);
+                              _onSelectionChanged();
+                            },
+                          ),
                         _dropdown(
                           fieldKey: const ValueKey('member_education_dropdown'),
                           label: 'Educational Qualification',

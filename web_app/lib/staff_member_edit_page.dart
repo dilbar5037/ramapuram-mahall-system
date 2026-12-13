@@ -69,6 +69,7 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
     'age',
     'relation',
     'marital_status',
+    'unmarried_after_30',
     'education',
     'education_details',
     'education_status',
@@ -108,7 +109,29 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
 
   String? _gender;
   DateTime? _dateOfBirth;
+  static const List<String> _unmarriedAfter30Options = [
+    'Yes',
+    'No',
+    'Not Applicable',
+  ];
+
+  static bool _isUnmarriedAfter30Eligible(String? maritalStatus) =>
+      const {'single', 'divorced', 'widowed'}.contains(
+        maritalStatus?.trim().toLowerCase(),
+      );
+
+  static String? _normalizeUnmarriedAfter30(String? raw) {
+    if (raw == null) return null;
+    for (final option in _unmarriedAfter30Options) {
+      if (option.toLowerCase() == raw.toLowerCase()) {
+        return option;
+      }
+    }
+    return null;
+  }
+
   String? _maritalStatus;
+  String? _unmarriedAfter30;
   bool? _isOrphanUnder18;
   String? _bloodGroup;
   bool? _interestedInBloodDonation;
@@ -273,6 +296,9 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
 
     final ms = _clean(member['marital_status']);
     _maritalStatus = ms != null && _maritalOptions.contains(ms) ? ms : null;
+    _unmarriedAfter30 = _isUnmarriedAfter30Eligible(_maritalStatus)
+        ? _normalizeUnmarriedAfter30(_clean(member['unmarried_after_30']))
+        : null;
 
     _loadedRawEducation = _clean(member['education']);
     final mappedEdu = resolveMemberEducationState(
@@ -367,6 +393,9 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
       'age': resolvedAge,
       'relation': resolvedRelation,
       'marital_status': _maritalStatus,
+      'unmarried_after_30': _isUnmarriedAfter30Eligible(_maritalStatus)
+          ? _unmarriedAfter30
+          : null,
       'education': resolvedEducation,
       'education_details': resolvedEducationDetails,
       'education_status': resolvedEducationStatus,
@@ -1288,11 +1317,51 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
                             tooltip: 'Clear Marital Status',
                             onPressed: (_saving || _reloading)
                                 ? null
-                                : () => setState(() => _maritalStatus = null),
+                                : () => setState(() {
+                                    _maritalStatus = null;
+                                    _unmarriedAfter30 = null;
+                                  }),
                           )
                         : null,
-                    onChanged: (v) => setState(() => _maritalStatus = v),
+                    onChanged: (v) => setState(() {
+                      _maritalStatus = v;
+                      if (!_isUnmarriedAfter30Eligible(v)) {
+                        _unmarriedAfter30 = null;
+                      }
+                    }),
                   ),
+                  if (_isUnmarriedAfter30Eligible(_maritalStatus))
+                    _dropdownField(
+                      fieldKey: const ValueKey(
+                        'staff_member_edit_unmarried_after_30_dropdown',
+                      ),
+                      label: 'Are you unmarried after 30 years of age?',
+                      icon: Icons.help_outline_rounded,
+                      value: _unmarriedAfter30,
+                      items: _unmarriedAfter30Options,
+                      hint: 'Select Yes, No, or Not Applicable',
+                      suffixIcon: _unmarriedAfter30 != null
+                          ? IconButton(
+                              key: const ValueKey(
+                                'staff_member_edit_unmarried_after_30_clear',
+                              ),
+                              icon: const Icon(
+                                Icons.clear_rounded,
+                                size: 18,
+                                color: Color(0xFF6B7280),
+                              ),
+                              tooltip:
+                                  'Clear Unmarried After 30 Years of Age',
+                              onPressed: (_saving || _reloading)
+                                  ? null
+                                  : () => setState(
+                                      () => _unmarriedAfter30 = null,
+                                    ),
+                            )
+                          : null,
+                      onChanged: (v) =>
+                          setState(() => _unmarriedAfter30 = v),
+                    ),
                   _dropdownField(
                     fieldKey: const ValueKey(
                       'staff_member_edit_education_dropdown',

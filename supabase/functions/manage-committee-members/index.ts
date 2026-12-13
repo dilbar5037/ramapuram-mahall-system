@@ -13,7 +13,9 @@ import {
   ALLOWED_EDUCATION_STATUSES,
   ALLOWED_GENDERS,
   ALLOWED_MARITAL_STATUSES,
+  ALLOWED_UNMARRIED_AFTER_30_OPTIONS,
   applyStaffOccupationUpdateRules,
+  applyUnmarriedAfter30MaritalRule,
   DESIGNATION_ERROR_CODES,
   designationError,
   handleTransferHouseholdHeadAction,
@@ -28,6 +30,7 @@ import {
   parseOptionalOccupationDetails,
   parseOptionalTrimmedText,
   parseOptionalTriStateBoolean,
+  parseOptionalUnmarriedAfter30,
   resolveAuthorizedStaffCaller,
   validateAndSanitizeLegacyMemberPayload,
 } from "./head_transfer.ts";
@@ -137,6 +140,7 @@ const ALLOWED_UPDATE_MEMBER_FIELDS = new Set([
   "age",
   "relation",
   "marital_status",
+  "unmarried_after_30",
   "education",
   "education_details",
   "education_status",
@@ -258,6 +262,13 @@ function sanitizeStaffMemberUpdates(
         };
       }
       sanitized.marital_status = parsed.value;
+      continue;
+    }
+
+    if (key === "unmarried_after_30") {
+      const parsed = parseOptionalUnmarriedAfter30(val);
+      if (!parsed.ok) return parsed;
+      sanitized.unmarried_after_30 = parsed.value;
       continue;
     }
 
@@ -459,6 +470,10 @@ function sanitizeStaffMemberUpdates(
     };
   }
 
+  if (Object.prototype.hasOwnProperty.call(sanitized, "marital_status")) {
+    applyUnmarriedAfter30MaritalRule(sanitized);
+  }
+
   return applyStaffOccupationUpdateRules(sanitized);
 }
 
@@ -627,6 +642,12 @@ function mapStaffMemberUpdateRpcError(
     if (msgLower.includes("wants_competitive_exam_training")) {
       return jsonErr(
         "'wants_competitive_exam_training' must be a boolean or null.",
+        400,
+      );
+    }
+    if (msgLower.includes("unmarried_after_30")) {
+      return jsonErr(
+        `'unmarried_after_30' must be ${ALLOWED_UNMARRIED_AFTER_30_OPTIONS.join(", ")}, or null.`,
         400,
       );
     }
@@ -851,7 +872,7 @@ function isPhoneUpdateRetryMatch(
 }
 
 const MEMBER_SELECT_COLUMNS =
-  "id, house_id, full_name, gender, age, relation, marital_status, education, education_details, education_status, occupation, occupation_details, madrasa_education, disease, is_bedridden, has_cancer, has_kidney_disease, has_serious_illness, has_disability_over_40_percent, has_other_health_condition, other_health_condition_details, is_orphan_under_18, blood_group, interested_in_blood_donation, wants_competitive_exam_training, remarks, date_of_birth, row_version";
+  "id, house_id, full_name, gender, age, relation, marital_status, education, education_details, education_status, occupation, occupation_details, madrasa_education, disease, is_bedridden, has_cancer, has_kidney_disease, has_serious_illness, has_disability_over_40_percent, has_other_health_condition, other_health_condition_details, is_orphan_under_18, blood_group, interested_in_blood_donation, wants_competitive_exam_training, remarks, unmarried_after_30, date_of_birth, row_version";
 
 const MAX_EXPECTED_MEMBER_COUNT = 2147483647;
 

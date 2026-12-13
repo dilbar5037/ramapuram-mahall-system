@@ -1629,3 +1629,93 @@ Deno.test("wants_competitive_exam_training: Edge Function index.ts and 202612141
   assert.equal(migrationSql.includes("set search_path = ''"), true);
   assert.equal(/pg_catalog\s*\.\s*(greatest|least|position)\s*\(/i.test(migrationSql), false);
 });
+
+Deno.test("unmarried_after_30: legacy payload accepts Yes/No/Not Applicable/null, rejects invalid values, and clears on Married", () => {
+  for (const val of ["Yes", "No", "Not Applicable", null, "   "] as const) {
+    const okResult = validateAndSanitizeLegacyMemberPayload(
+      {
+        full_name: "Nadia K",
+        gender: "Female",
+        relation: "Daughter",
+        marital_status: "Single",
+        unmarried_after_30: val,
+      },
+      { requireHead: false },
+    );
+    assert.equal(okResult.ok, true);
+    if (okResult.ok) {
+      const expected = typeof val === "string" && val.trim().length === 0 ? null : val;
+      assert.equal(okResult.payload.unmarried_after_30, expected);
+    }
+  }
+
+  for (const invalidVal of ["Maybe", "yes", 1] as const) {
+    const badResult = validateAndSanitizeLegacyMemberPayload(
+      {
+        full_name: "Nadia K",
+        gender: "Female",
+        relation: "Daughter",
+        marital_status: "Single",
+        unmarried_after_30: invalidVal,
+      },
+      { requireHead: false },
+    );
+    assert.equal(badResult.ok, false);
+  }
+
+  const marriedClearsResult = validateAndSanitizeLegacyMemberPayload(
+    {
+      full_name: "Nadia K",
+      gender: "Female",
+      relation: "Wife",
+      marital_status: "Married",
+      unmarried_after_30: "Yes",
+    },
+    { requireHead: false },
+  );
+  assert.equal(marriedClearsResult.ok, true);
+  if (marriedClearsResult.ok) {
+    assert.equal(marriedClearsResult.payload.unmarried_after_30, null);
+  }
+});
+
+Deno.test("unmarried_after_30: Edge Function index.ts and 20261215000000 migration contracts", () => {
+  const indexSource = Deno.readTextFileSync(
+    new URL("./index.ts", import.meta.url),
+  );
+  const headTransferSource = Deno.readTextFileSync(
+    new URL("./head_transfer.ts", import.meta.url),
+  );
+  const migrationSql = Deno.readTextFileSync(
+    new URL(
+      "../../migrations/20261215000000_add_unmarried_after_30.sql",
+      import.meta.url,
+    ),
+  );
+
+  assert.equal(headTransferSource.includes('"unmarried_after_30",'), true);
+  assert.equal(indexSource.includes('"unmarried_after_30",'), true);
+  assert.equal(indexSource.includes("unmarried_after_30, date_of_birth"), true);
+  assert.equal(
+    indexSource.includes('msgLower.includes("unmarried_after_30")'),
+    true,
+  );
+  assert.equal(
+    migrationSql.includes("add column if not exists unmarried_after_30 text;"),
+    true,
+  );
+  assert.equal(
+    migrationSql.includes("members_unmarried_after_30_check"),
+    true,
+  );
+  assert.equal(
+    migrationSql.includes("not in ('single', 'divorced', 'widowed')"),
+    true,
+  );
+  assert.equal(
+    migrationSql.includes("p_replace_existing_head boolean default false"),
+    true,
+  );
+  assert.equal(migrationSql.includes("set search_path = ''"), true);
+  assert.equal(/pg_catalog\s*\.\s*(greatest|least|position)\s*\(/i.test(migrationSql), false);
+});

@@ -4483,6 +4483,16 @@ class _StaffMemberDetailPageState extends State<_StaffMemberDetailPage> {
                             label: 'Marital status',
                             value: _display(_member['marital_status']),
                           ),
+                          if (const {'single', 'divorced', 'widowed'}.contains(
+                            _member['marital_status']
+                                ?.toString()
+                                .trim()
+                                .toLowerCase(),
+                          ))
+                            _InfoRow(
+                              label: 'Unmarried After 30 Years of Age',
+                              value: _display(_member['unmarried_after_30']),
+                            ),
                           _InfoRow(
                             label: 'Educational Qualification',
                             value: _display(_member['education']),
@@ -5037,9 +5047,21 @@ class _AddLegacyApprovedMemberDialogState
   final _remarksController = TextEditingController();
   final _healthController = HealthConditionsController();
 
+  static const List<String> _unmarriedAfter30Options = [
+    'Yes',
+    'No',
+    'Not Applicable',
+  ];
+
+  static bool _isUnmarriedAfter30Eligible(String? maritalStatus) =>
+      const {'single', 'divorced', 'widowed'}.contains(
+        maritalStatus?.trim().toLowerCase(),
+      );
+
   String? _gender;
   DateTime? _selectedDob;
   String? _maritalStatus;
+  String? _unmarriedAfter30;
   String? _bloodGroup;
   bool? _isOrphanUnder18;
   bool? _interestedInBloodDonation;
@@ -5294,8 +5316,75 @@ class _AddLegacyApprovedMemberDialogState
                           DropdownMenuItem<String?>(value: m, child: Text(m)),
                     ),
                   ],
-                  onChanged: (v) => setState(() => _maritalStatus = v),
+                  onChanged: (v) => setState(() {
+                    _maritalStatus = v;
+                    if (!_isUnmarriedAfter30Eligible(v)) {
+                      _unmarriedAfter30 = null;
+                    }
+                  }),
                 ),
+                if (_isUnmarriedAfter30Eligible(_maritalStatus)) ...[
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Are you unmarried after 30 years of age?',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: Color(0xFF374151),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  InputDecorator(
+                    decoration: InputDecoration(
+                      border: const OutlineInputBorder(),
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 4,
+                      ),
+                      suffixIcon: _unmarriedAfter30 != null
+                          ? IconButton(
+                              key: const ValueKey(
+                                'legacy_member_unmarried_after_30_clear',
+                              ),
+                              icon: const Icon(
+                                Icons.clear_rounded,
+                                size: 18,
+                                color: Color(0xFF6B7280),
+                              ),
+                              tooltip:
+                                  'Clear Unmarried After 30 Years of Age',
+                              onPressed: () =>
+                                  setState(() => _unmarriedAfter30 = null),
+                            )
+                          : null,
+                    ),
+                    child: DropdownButtonHideUnderline(
+                      child: DropdownButton<String?>(
+                        key: const ValueKey(
+                          'legacy_member_unmarried_after_30_dropdown',
+                        ),
+                        value: _unmarriedAfter30,
+                        isExpanded: true,
+                        hint: const Text(
+                          'Select Yes, No, or Not Applicable',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: Color(0xFF9CA3AF)),
+                        ),
+                        items: _unmarriedAfter30Options
+                            .map(
+                              (o) => DropdownMenuItem<String?>(
+                                value: o,
+                                child: Text(o),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: (v) =>
+                            setState(() => _unmarriedAfter30 = v),
+                      ),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 12),
                 DropdownButtonFormField<String?>(
                   key: const ValueKey('legacy_member_education_dropdown'),
@@ -5639,6 +5728,9 @@ class _AddLegacyApprovedMemberDialogState
                   : null,
               'age': parsedAge,
               'marital_status': _maritalStatus,
+              if (_unmarriedAfter30 != null &&
+                  _isUnmarriedAfter30Eligible(_maritalStatus))
+                'unmarried_after_30': _unmarriedAfter30,
               'education': _selectedEducationOption,
               'education_details':
                   doesEducationSupportDetails(_selectedEducationOption)

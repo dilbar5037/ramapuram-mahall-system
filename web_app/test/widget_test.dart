@@ -19581,4 +19581,373 @@ void main() {
       expect(find.text('Not answered'), findsWidgets);
     },
   );
+
+  testWidgets(
+    'MemberFormPage conditionally shows Are you unmarried after 30 years of age? for Single/Divorced/Widowed and clears it on Married',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        MemberFormPage.testVersionedSaveHandler = null;
+      });
+
+      final savedPayloads = <Map<String, dynamic>>[];
+      var rowVersion = 1;
+      MemberFormPage.testVersionedSaveHandler = (
+        payload, {
+        required isEdit,
+        recordId,
+        expectedRowVersion,
+      }) async {
+        savedPayloads.add(Map<String, dynamic>.from(payload));
+        rowVersion += 1;
+        return {'id': recordId, 'row_version': rowVersion};
+      };
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('member-unmarried-after-30-form'),
+          home: MemberFormPage(
+            houseId: 'house-u30-1',
+            initialHouseStatus: 'draft',
+            existingMember: {
+              'id': 'member-u30-1',
+              'full_name': 'Fathima Single',
+              'gender': 'Female',
+              'relation': 'Daughter',
+              'marital_status': 'Single',
+              'row_version': 1,
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final u30Dropdown = find.byKey(
+        const ValueKey('member_unmarried_after_30_dropdown'),
+      );
+      await tester.ensureVisible(u30Dropdown);
+      expect(
+        find.text('Are you unmarried after 30 years of age?'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Select Yes, No, or Not Applicable'),
+        findsOneWidget,
+      );
+      expect(savedPayloads, isEmpty);
+
+      // Select 'Yes'
+      await tester.tap(u30Dropdown);
+      await tester.pumpAndSettle();
+      expect(find.text('No').last, findsOneWidget);
+      expect(find.text('Not Applicable').last, findsOneWidget);
+      await tester.tap(find.text('Yes').last);
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pumpAndSettle();
+
+      expect(savedPayloads.last, {'unmarried_after_30': 'Yes'});
+
+      // Clear back to null
+      final clearBtn = find.byKey(
+        const ValueKey('member_unmarried_after_30_clear'),
+      );
+      expect(clearBtn, findsOneWidget);
+      await tester.ensureVisible(clearBtn);
+      await tester.tap(clearBtn);
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pumpAndSettle();
+
+      expect(savedPayloads.last, {'unmarried_after_30': null});
+
+      // Select 'Not Applicable' then switch Marital Status -> 'Married'
+      await tester.tap(u30Dropdown);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Not Applicable').last);
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pumpAndSettle();
+      expect(savedPayloads.last, {'unmarried_after_30': 'Not Applicable'});
+
+      final singleMaritalDropdown = find.text('Single');
+      await tester.ensureVisible(singleMaritalDropdown);
+      await tester.tap(singleMaritalDropdown);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Married').last);
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Are you unmarried after 30 years of age?'),
+        findsNothing,
+      );
+      expect(u30Dropdown, findsNothing);
+      expect(savedPayloads.last, {
+        'marital_status': 'Married',
+        'unmarried_after_30': null,
+      });
+
+      // Switch Married -> Divorced -> Widowed
+      await tester.tap(find.text('Married'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Divorced').last);
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Are you unmarried after 30 years of age?'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Select Yes, No, or Not Applicable'),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.text('Divorced'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Widowed').last);
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Are you unmarried after 30 years of age?'),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'StaffMemberEditPage hydrates unmarried_after_30, updates it, and clears it to null when Marital Status changes to Married',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final capturedCalls = <Map<String, dynamic>>[];
+
+      // 1. Hydrated Divorced + Not Applicable -> clear -> select Yes -> save
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('staff-edit-u30-update'),
+          home: StaffMemberEditPage(
+            houseId: 'house-staff-u30',
+            mahallHouseNumber: 'M-501',
+            householdStatus: 'approved',
+            initialMember: const {
+              'id': 'member-staff-u30',
+              'house_id': 'house-staff-u30',
+              'full_name': 'Khadija Banu',
+              'gender': 'Female',
+              'relation': 'Sister',
+              'marital_status': 'Divorced',
+              'unmarried_after_30': 'Not Applicable',
+              'row_version': 3,
+            },
+            onSave: (payload) async {
+              capturedCalls.add(Map<String, dynamic>.from(payload));
+              return {
+                'member': {
+                  'id': payload['member_id'],
+                  'house_id': payload['house_id'],
+                  'marital_status': 'Divorced',
+                  'unmarried_after_30': 'Yes',
+                  'row_version': (payload['expected_row_version'] as int) + 1,
+                },
+              };
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final staffU30Dropdown = find.byKey(
+        const ValueKey('staff_member_edit_unmarried_after_30_dropdown'),
+      );
+      await tester.ensureVisible(staffU30Dropdown);
+      expect(
+        find.text('Are you unmarried after 30 years of age?', findRichText: true),
+        findsOneWidget,
+      );
+      expect(find.text('Not Applicable'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const ValueKey('staff_member_edit_unmarried_after_30_clear')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Select Yes, No, or Not Applicable'), findsOneWidget);
+
+      await tester.tap(staffU30Dropdown);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Yes').last);
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.byKey(const ValueKey('staff_member_edit_save_button')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(capturedCalls, hasLength(1));
+      expect(capturedCalls.single['expected_row_version'], 3);
+      expect(capturedCalls.single['updates'], {'unmarried_after_30': 'Yes'});
+
+      // 2. Hydrated Single + Yes -> change Marital Status to Married -> sends null
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('staff-edit-u30-married-clear'),
+          home: StaffMemberEditPage(
+            houseId: 'house-staff-u30',
+            mahallHouseNumber: 'M-501',
+            householdStatus: 'approved',
+            initialMember: const {
+              'id': 'member-staff-u30',
+              'house_id': 'house-staff-u30',
+              'full_name': 'Khadija Banu',
+              'gender': 'Female',
+              'relation': 'Sister',
+              'marital_status': 'Single',
+              'unmarried_after_30': 'Yes',
+              'row_version': 4,
+            },
+            onSave: (payload) async {
+              capturedCalls.add(Map<String, dynamic>.from(payload));
+              return {
+                'member': {
+                  'id': payload['member_id'],
+                  'house_id': payload['house_id'],
+                  'marital_status': 'Married',
+                  'unmarried_after_30': null,
+                  'row_version': (payload['expected_row_version'] as int) + 1,
+                },
+              };
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final staffMaritalDropdown = find.byKey(
+        const ValueKey('staff_member_edit_marital_status'),
+      );
+      await tester.ensureVisible(staffMaritalDropdown);
+      expect(
+        find.byKey(
+          const ValueKey('staff_member_edit_unmarried_after_30_dropdown'),
+        ),
+        findsOneWidget,
+      );
+
+      await tester.tap(staffMaritalDropdown);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Married').last);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(
+          const ValueKey('staff_member_edit_unmarried_after_30_dropdown'),
+        ),
+        findsNothing,
+      );
+
+      await tester.tap(
+        find.byKey(const ValueKey('staff_member_edit_save_button')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(capturedCalls, hasLength(2));
+      expect(capturedCalls.last['expected_row_version'], 4);
+      expect(capturedCalls.last['updates'], {
+        'marital_status': 'Married',
+        'unmarried_after_30': null,
+      });
+    },
+  );
+
+  testWidgets(
+    'StaffMemberDetailPage displays Unmarried After 30 Years of Age only for Single, Divorced, or Widowed members',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() => StaffHouseholdManagementPage.testApiHandler = null);
+
+      StaffHouseholdManagementPage.testApiHandler = (action, values) async {
+        if (action == 'get_household') {
+          return {
+            'household': {
+              'id': 'house-detail-u30',
+              'mahall_house_number': 'M-502',
+              'status': 'approved',
+              'is_approved': true,
+            },
+            'details': {
+              'house_id': 'house-detail-u30',
+              'head_name': 'Detail Head',
+              'house_name': 'Green Villa',
+              'phone_number': '9876543210',
+              'expected_member_count': 2,
+              'row_version': 2,
+            },
+            'members': [
+              {
+                'id': 'm-u30-single',
+                'full_name': 'Nadia Single',
+                'gender': 'Female',
+                'relation': 'Sister',
+                'marital_status': 'Single',
+                'unmarried_after_30': 'Not Applicable',
+                'age': 24,
+                'row_version': 1,
+              },
+              {
+                'id': 'm-u30-married',
+                'full_name': 'Detail Head',
+                'gender': 'Male',
+                'relation': 'Head',
+                'marital_status': 'Married',
+                'unmarried_after_30': null,
+                'age': 42,
+                'row_version': 1,
+              },
+            ],
+            'completeness': {
+              'expected_member_count': 2,
+              'actual_member_count': 2,
+              'is_complete': true,
+              'complete_member_count': 2,
+              'incomplete_member_count': 0,
+            },
+          };
+        }
+        return {};
+      };
+
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('detail-unmarried-after-30'),
+          home: StaffHouseholdManagementPage.buildStaffHouseholdDetailPage(
+            household: const {
+              'id': 'house-detail-u30',
+              'mahall_house_number': 'M-502',
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Nadia Single').last);
+      await tester.pumpAndSettle();
+      expect(find.text('Unmarried After 30 Years of Age'), findsOneWidget);
+      expect(find.text('Not Applicable'), findsOneWidget);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Detail Head').last);
+      await tester.pumpAndSettle();
+      expect(find.text('Unmarried After 30 Years of Age'), findsNothing);
+    },
+  );
 }

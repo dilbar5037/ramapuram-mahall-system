@@ -441,6 +441,18 @@ export const ALLOWED_MARITAL_STATUSES = [
   "Widowed",
 ] as const;
 
+export const ALLOWED_UNMARRIED_AFTER_30_OPTIONS = [
+  "Yes",
+  "No",
+  "Not Applicable",
+] as const;
+
+const UNMARRIED_ELIGIBLE_MARITAL_STATUSES = new Set([
+  "single",
+  "divorced",
+  "widowed",
+]);
+
 export const ALLOWED_EDUCATION_STATUSES = [
   "Currently Studying",
   "Completed / Passed Out",
@@ -464,6 +476,7 @@ const LEGACY_HEAD_ALLOWED_KEYS = new Set<string>([
   "age",
   "relation",
   "marital_status",
+  "unmarried_after_30",
   "education",
   "education_details",
   "education_status",
@@ -690,6 +703,42 @@ export function parseOptionalTriStateBoolean(
   };
 }
 
+export function parseOptionalUnmarriedAfter30(
+  value: unknown,
+): { ok: true; value: string | null } | { ok: false; error: string } {
+  if (value === undefined || value === null) {
+    return { ok: true, value: null };
+  }
+  if (typeof value !== "string") {
+    return {
+      ok: false,
+      error: "'unmarried_after_30' must be Yes, No, Not Applicable, or null",
+    };
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    return { ok: true, value: null };
+  }
+  if ((ALLOWED_UNMARRIED_AFTER_30_OPTIONS as readonly string[]).includes(trimmed)) {
+    return { ok: true, value: trimmed };
+  }
+  return {
+    ok: false,
+    error: "'unmarried_after_30' must be Yes, No, Not Applicable, or null",
+  };
+}
+
+export function applyUnmarriedAfter30MaritalRule(
+  record: Record<string, unknown>,
+): void {
+  const rawMarital = record.marital_status;
+  const normalized =
+    typeof rawMarital === "string" ? rawMarital.trim().toLowerCase() : "";
+  if (!UNMARRIED_ELIGIBLE_MARITAL_STATUSES.has(normalized)) {
+    record.unmarried_after_30 = null;
+  }
+}
+
 export function parseOptionalBloodGroup(
   value: unknown,
 ): { ok: true; value: string | null } | { ok: false; error: string } {
@@ -892,6 +941,21 @@ export function validateAndSanitizeLegacyMemberPayload(
     } else {
       return { ok: false, error: "'marital_status' must be a string or null" };
     }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(input, "unmarried_after_30")) {
+    const parsedUnmarried = parseOptionalUnmarriedAfter30(
+      input.unmarried_after_30,
+    );
+    if (!parsedUnmarried.ok) return parsedUnmarried;
+    sanitized.unmarried_after_30 = parsedUnmarried.value;
+  }
+
+  if (
+    Object.prototype.hasOwnProperty.call(sanitized, "marital_status") ||
+    Object.prototype.hasOwnProperty.call(sanitized, "unmarried_after_30")
+  ) {
+    applyUnmarriedAfter30MaritalRule(sanitized);
   }
 
   if (Object.prototype.hasOwnProperty.call(input, "education")) {
