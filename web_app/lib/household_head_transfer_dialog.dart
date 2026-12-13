@@ -285,6 +285,98 @@ String? validateMemberEducationDetails(
 String? validateCustomMemberEducation(String? rawEducation) =>
     validateMemberEducationDetails(rawEducation, selectedEducation: 'Others');
 
+const List<String> memberOccupationDropdownOptions = [
+  'Coolie',
+  'Abroad',
+  'Government',
+  'Semi-Government',
+  'Business',
+  'Private',
+  'Others',
+  'NIL',
+];
+
+bool isOccupationHiddenForEducationStatus(String? status) =>
+    (status?.trim().toLowerCase() ?? '') == 'currently studying';
+
+bool doesOccupationSupportDetails(String? option) {
+  final trimmed = option?.trim() ?? '';
+  return trimmed.isNotEmpty && trimmed.toLowerCase() != 'nil';
+}
+
+bool isOccupationDetailsRequired(String? option) =>
+    (option?.trim().toLowerCase() ?? '') == 'others';
+
+String occupationDetailsHintText(String? option) {
+  switch (option?.trim().toLowerCase()) {
+    case 'coolie':
+      return 'e.g. Construction, Masonry, Daily Wage';
+    case 'abroad':
+      return 'e.g. Driver in UAE, Technician in Saudi';
+    case 'government':
+      return 'e.g. Clerk, Teacher, Police';
+    case 'semi-government':
+      return 'e.g. KSEB, KSRTC, Aided School, Co-op Bank';
+    case 'business':
+      return 'e.g. Grocery Shop, Textiles, Contracting';
+    case 'private':
+      return 'e.g. Accountant, Software Engineer, Sales';
+    case 'others':
+      return 'e.g. Farmer, Homemaker, Retired';
+    default:
+      return 'Specify job or occupation';
+  }
+}
+
+/// Maps any stored `(occupation, occupation_details)` pair into the preset
+/// dropdown option and specification text box. Legacy free-text `occupation`
+/// values (e.g. `'Teacher'`, `'Farmer'`, `'Retired'`) with blank
+/// `occupation_details` map cleanly into `('Others', legacyOccupation)`.
+({String? selectedOption, String detailsText}) resolveMemberOccupationState({
+  dynamic occupation,
+  dynamic occupationDetails,
+}) {
+  final occTrimmed = occupation?.toString().trim() ?? '';
+  final detailsTrimmed = occupationDetails?.toString().trim() ?? '';
+  if (occTrimmed.isEmpty) {
+    return (selectedOption: null, detailsText: '');
+  }
+  final lower = occTrimmed.toLowerCase();
+  for (final option in memberOccupationDropdownOptions) {
+    if (option.toLowerCase() == lower) {
+      if (option == 'NIL') {
+        return (selectedOption: 'NIL', detailsText: '');
+      }
+      return (selectedOption: option, detailsText: detailsTrimmed);
+    }
+  }
+  return (
+    selectedOption: 'Others',
+    detailsText: detailsTrimmed.isNotEmpty ? detailsTrimmed : occTrimmed,
+  );
+}
+
+/// Validates `'Specify Occupation *'` or `'Specify Job / Occupation'` when
+/// `'Occupation'` is visible and non-NIL.
+String? validateMemberOccupationDetails(
+  String? rawDetails, {
+  required String? selectedOccupation,
+}) {
+  final trimmed = rawDetails?.trim() ?? '';
+  if (isOccupationDetailsRequired(selectedOccupation)) {
+    if (trimmed.isEmpty) {
+      return 'Please specify occupation.';
+    }
+    if (trimmed.toLowerCase() == 'nil') {
+      return 'Select "NIL" from the Occupation dropdown above instead.';
+    }
+  }
+  if (trimmed.length > 100) {
+    return 'Job or occupation details must not exceed 100 characters.';
+  }
+  return null;
+}
+
 const Set<String> _validHeadTransferGenders = {'Male', 'Female', 'Other'};
 
 int? parseHeadTransferPositiveRowVersion(dynamic value) {

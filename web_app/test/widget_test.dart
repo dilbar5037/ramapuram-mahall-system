@@ -11462,28 +11462,39 @@ void main() {
       );
 
       // Edit occupation -> transient failure shows Retry -> selecting Son + Retry saves both cleanly
-      final occField = find.widgetWithText(
-        TextFormField,
-        'e.g. Farmer, Teacher, Student',
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('member_occupation_dropdown')),
       );
-      await tester.ensureVisible(occField);
-      await tester.enterText(occField, 'Driver');
+      await tester.tap(
+        find.byKey(const ValueKey('member_occupation_dropdown')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Private').last);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('member_occupation_details')),
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('member_occupation_details')),
+        'Driver',
+      );
       await tester.pump(const Duration(seconds: 1));
       await tester.pumpAndSettle();
-      expect(calls, hasLength(1));
+      expect(calls, hasLength(2));
       expect(find.text('Retry'), findsOneWidget);
 
       await selectMemberFormRelation(tester, 'Son');
-      expect(calls, hasLength(2));
+      expect(calls, hasLength(3));
       expect(calls.last['payload']['relation'], 'Son');
 
       failNext = false;
       await tester.ensureVisible(find.text('Retry'));
       await tester.tap(find.text('Retry'));
       await tester.pumpAndSettle();
-      expect(calls, hasLength(3));
+      expect(calls, hasLength(4));
       expect(calls.last['payload']['relation'], 'Son');
-      expect(calls.last['payload']['occupation'], 'Driver');
+      expect(calls.last['payload']['occupation'], 'Private');
+      expect(calls.last['payload']['occupation_details'], 'Driver');
 
       // 3. Pending review existing non-Head member when household is truly headless -> saves 'Head' directly
       for (final rel in <String?>['Daughter', null]) {
@@ -11682,8 +11693,10 @@ void main() {
 
       final calls = <Map<String, dynamic>>[];
 
-      Finder occupationField() =>
-          find.widgetWithText(TextFormField, 'e.g. Farmer, Teacher, Student');
+      Finder occupationDropdown() =>
+          find.byKey(const ValueKey('member_occupation_dropdown'));
+      Finder occupationDetailsField() =>
+          find.byKey(const ValueKey('member_occupation_details'));
 
       MemberFormPage.testVersionedSaveHandler =
           (
@@ -11782,8 +11795,13 @@ void main() {
       );
 
       // Edit another valid field while unresolved 'Head' remains -> holds ALL edits
-      await tester.ensureVisible(occupationField());
-      await tester.enterText(occupationField(), 'Driver');
+      await tester.ensureVisible(occupationDropdown());
+      await tester.tap(occupationDropdown());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Private').last);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(occupationDetailsField());
+      await tester.enterText(occupationDetailsField(), 'Driver');
       await tester.pump(const Duration(seconds: 1));
       await tester.pumpAndSettle();
 
@@ -11803,7 +11821,8 @@ void main() {
       expect(calls, hasLength(1));
       expect(calls.last['payload'], {
         'relation': "Brother's Son",
-        'occupation': 'Driver',
+        'occupation': 'Private',
+        'occupation_details': 'Driver',
       });
       expect(find.text('Saved'), findsOneWidget);
 
@@ -11924,8 +11943,13 @@ void main() {
         findsWidgets,
       );
 
-      await tester.ensureVisible(occupationField());
-      await tester.enterText(occupationField(), 'Teacher');
+      await tester.ensureVisible(occupationDropdown());
+      await tester.tap(occupationDropdown());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Government').last);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(occupationDetailsField());
+      await tester.enterText(occupationDetailsField(), 'Teacher');
       await tester.pump(const Duration(seconds: 1));
       await tester.pumpAndSettle();
 
@@ -14222,8 +14246,8 @@ void main() {
         MemberFormPage.testTransferHeadHandler = null;
       });
 
-      Finder occupationField() =>
-          find.widgetWithText(TextFormField, 'e.g. Farmer, Teacher, Student');
+      Finder occupationDetailsField() =>
+          find.byKey(const ValueKey('member_occupation_details'));
 
       for (final status in ['draft', 'pending', 'approved']) {
         final autosaveCalls = <Map<String, dynamic>>[];
@@ -14362,8 +14386,8 @@ void main() {
         if (status == 'draft') {
           // Edit Occupation BEFORE selecting 'Head' -> pre-transfer flush saves Engineer first,
           // then opens the Head transfer dialog without leaving a separate card in the form.
-          await tester.ensureVisible(occupationField());
-          await tester.enterText(occupationField(), 'Engineer');
+          await tester.ensureVisible(occupationDetailsField());
+          await tester.enterText(occupationDetailsField(), 'Engineer');
           await tester.pump();
           expect(autosaveCalls, isEmpty);
           expect(transferCalls, isEmpty);
@@ -14409,7 +14433,10 @@ void main() {
           // Pre-transfer non-relation save flushed Engineer with row_version 3 -> 4,
           // and transfer used updated new_head row_version 4 + null details version.
           expect(autosaveCalls, hasLength(1));
-          expect(autosaveCalls.single['payload'], {'occupation': 'Engineer'});
+          expect(autosaveCalls.single['payload'], {
+            'occupation': 'Others',
+            'occupation_details': 'Engineer',
+          });
           expect(autosaveCalls.single['payload'].containsKey('relation'), isFalse);
           expect(transferCalls.single['expected_new_head_row_version'], 4);
           expect(transferCalls.single['expected_details_row_version'], isNull);
@@ -16108,10 +16135,6 @@ void main() {
       await tester.pumpAndSettle();
 
       final nameField = find.byType(TextFormField).first;
-      final occupationField = find.widgetWithText(
-        TextFormField,
-        'e.g. Farmer, Teacher, Student',
-      );
 
       await tester.enterText(nameField, 'Tariq');
       await tester.pump(const Duration(milliseconds: 900));
@@ -16198,13 +16221,20 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.ensureVisible(occupationField);
-      await tester.enterText(occupationField, 'Teacher');
+      final occupationDetailsField = find.byKey(
+        const ValueKey('member_occupation_details'),
+      );
+      await tester.ensureVisible(occupationDetailsField);
+      await tester.enterText(occupationDetailsField, 'Teacher');
       await tester.pump(const Duration(milliseconds: 900));
       await tester.pumpAndSettle();
 
       expect(savedSnapshots, hasLength(1));
-      expect(savedSnapshots.single['fields']['occupation'], 'Teacher');
+      expect(savedSnapshots.single['fields']['occupation'], 'Others');
+      expect(
+        savedSnapshots.single['fields']['occupation_details'],
+        'Teacher',
+      );
       expect(savedSnapshots.single['fields'].containsKey('relation'), isFalse);
     },
   );
@@ -16946,8 +16976,20 @@ void main() {
         find.byKey(const ValueKey('staff_member_edit_education_details')),
         'B.Tech',
       );
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('staff_member_edit_occupation_dropdown')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('staff_member_edit_occupation_dropdown')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Private').last);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('staff_member_edit_occupation_details')),
+      );
       await tester.enterText(
-        find.byKey(const ValueKey('staff_member_edit_occupation')),
+        find.byKey(const ValueKey('staff_member_edit_occupation_details')),
         'Designer',
       );
       await tester.enterText(
@@ -17015,7 +17057,8 @@ void main() {
         'marital_status': 'Married',
         'education': 'Others',
         'education_details': 'B.Tech',
-        'occupation': 'Designer',
+        'occupation': 'Private',
+        'occupation_details': 'Designer',
         'madrasa_education': '7th Class',
         'blood_group': 'AB+',
         'interested_in_blood_donation': true,
@@ -18255,6 +18298,485 @@ void main() {
       expect(find.text('MSc Computer Science'), findsOneWidget);
       expect(find.text('Education status'), findsOneWidget);
       expect(find.text('Completed / Passed Out'), findsOneWidget);
+    },
+  );
+
+  test('Shared occupation helpers validate presets, student rule, hints, and legacy free-text values', () {
+    expect(memberOccupationDropdownOptions, [
+      'Coolie',
+      'Abroad',
+      'Government',
+      'Semi-Government',
+      'Business',
+      'Private',
+      'Others',
+      'NIL',
+    ]);
+    expect(isOccupationHiddenForEducationStatus('Currently Studying'), isTrue);
+    expect(isOccupationHiddenForEducationStatus('currently studying'), isTrue);
+    expect(
+      isOccupationHiddenForEducationStatus('Completed / Passed Out'),
+      isFalse,
+    );
+    expect(isOccupationHiddenForEducationStatus(null), isFalse);
+
+    expect(doesOccupationSupportDetails('Semi-Government'), isTrue);
+    expect(doesOccupationSupportDetails('NIL'), isFalse);
+    expect(doesOccupationSupportDetails(null), isFalse);
+    expect(isOccupationDetailsRequired('Others'), isTrue);
+    expect(isOccupationDetailsRequired('Semi-Government'), isFalse);
+
+    expect(
+      occupationDetailsHintText('Coolie'),
+      'e.g. Construction, Masonry, Daily Wage',
+    );
+    expect(
+      occupationDetailsHintText('Abroad'),
+      'e.g. Driver in UAE, Technician in Saudi',
+    );
+    expect(
+      occupationDetailsHintText('Government'),
+      'e.g. Clerk, Teacher, Police',
+    );
+    expect(
+      occupationDetailsHintText('Semi-Government'),
+      'e.g. KSEB, KSRTC, Aided School, Co-op Bank',
+    );
+    expect(
+      occupationDetailsHintText('Business'),
+      'e.g. Grocery Shop, Textiles, Contracting',
+    );
+    expect(
+      occupationDetailsHintText('Private'),
+      'e.g. Accountant, Software Engineer, Sales',
+    );
+    expect(
+      occupationDetailsHintText('Others'),
+      'e.g. Farmer, Homemaker, Retired',
+    );
+
+    final mappedPreset = resolveMemberOccupationState(
+      occupation: 'semi-government',
+      occupationDetails: 'KSEB Office',
+    );
+    expect(mappedPreset.selectedOption, 'Semi-Government');
+    expect(mappedPreset.detailsText, 'KSEB Office');
+
+    final mappedLegacy = resolveMemberOccupationState(occupation: 'Farmer');
+    expect(mappedLegacy.selectedOption, 'Others');
+    expect(mappedLegacy.detailsText, 'Farmer');
+
+    final mappedNil = resolveMemberOccupationState(
+      occupation: 'nil',
+      occupationDetails: 'Ignored',
+    );
+    expect(mappedNil.selectedOption, 'NIL');
+    expect(mappedNil.detailsText, '');
+
+    expect(
+      validateMemberOccupationDetails('', selectedOccupation: 'Semi-Government'),
+      isNull,
+    );
+    expect(
+      validateMemberOccupationDetails(
+        'X' * 101,
+        selectedOccupation: 'Semi-Government',
+      ),
+      'Job or occupation details must not exceed 100 characters.',
+    );
+    expect(
+      validateMemberOccupationDetails('', selectedOccupation: 'Others'),
+      'Please specify occupation.',
+    );
+    expect(
+      validateMemberOccupationDetails('Nil', selectedOccupation: 'Others'),
+      'Select "NIL" from the Occupation dropdown above instead.',
+    );
+    expect(
+      validateMemberOccupationDetails('Farmer', selectedOccupation: 'Others'),
+      isNull,
+    );
+  });
+
+  testWidgets(
+    'MemberFormPage enforces student rule, Semi-Government hints, Others requirement, NIL clear, and legacy occupation mapping',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final savedPayloads = <Map<String, dynamic>>[];
+      addTearDown(() {
+        MemberFormPage.testVersionedSaveHandler = null;
+        MemberFormPage.testFetchHouseCompletionHandler = null;
+      });
+
+      MemberFormPage.testFetchHouseCompletionHandler = (_) async => {
+        'household_status': 'approved',
+        'completeness': {
+          'has_head_member': true,
+          'head_member_id': 'head-occ',
+          'head_member_count': 1,
+        },
+      };
+      MemberFormPage.testVersionedSaveHandler =
+          (
+            payload, {
+            required bool isEdit,
+            String? recordId,
+            int? expectedRowVersion,
+          }) async {
+            savedPayloads.add(Map<String, dynamic>.from(payload));
+            return {
+              'id': recordId ?? 'm-occ',
+              'row_version': (expectedRowVersion ?? 1) + 1,
+            };
+          };
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('member-occ-workflow'),
+          home: MemberFormPage(
+            houseId: 'house-occ-1',
+            initialHouseStatus: 'approved',
+            initialHouseHasHead: true,
+            existingMember: {
+              'id': 'm-occ-1',
+              'full_name': 'Fathima',
+              'gender': 'Female',
+              'relation': 'Daughter',
+              'education': 'Degree',
+              'education_details': 'BSc',
+              'education_status': 'Completed / Passed Out',
+              'occupation': 'Teacher',
+              'row_version': 2,
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Legacy free-text occupation ('Teacher') maps to 'Others' + 'Teacher'
+      final occDetailsFinder = find.byKey(
+        const ValueKey('member_occupation_details'),
+      );
+      expect(occDetailsFinder, findsOneWidget);
+      expect(find.text('Teacher'), findsOneWidget);
+
+      // Selecting Currently Studying hides & clears occupation & occupation_details
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('member_education_status_dropdown')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('member_education_status_dropdown')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Currently Studying').last);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('member_occupation_dropdown')),
+        findsNothing,
+      );
+      expect(occDetailsFinder, findsNothing);
+
+      await tester.pump(const Duration(milliseconds: 900));
+      await tester.pumpAndSettle();
+      expect(savedPayloads.last['education_status'], 'Currently Studying');
+      expect(savedPayloads.last['occupation'], isNull);
+      expect(savedPayloads.last['occupation_details'], isNull);
+
+      // Switching back to Completed / Passed Out shows Occupation again cleanly
+      await tester.tap(
+        find.byKey(const ValueKey('member_education_status_dropdown')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Completed / Passed Out').last);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('member_occupation_dropdown')),
+        findsOneWidget,
+      );
+
+      // Selecting Semi-Government shows contextual hint and saves occupation_details
+      await tester.tap(
+        find.byKey(const ValueKey('member_occupation_dropdown')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Semi-Government').last);
+      await tester.pumpAndSettle();
+      expect(
+        find.text('e.g. KSEB, KSRTC, Aided School, Co-op Bank'),
+        findsOneWidget,
+      );
+
+      await tester.enterText(occDetailsFinder, 'KSEB Office');
+      await tester.pump(const Duration(milliseconds: 900));
+      await tester.pumpAndSettle();
+      expect(
+        savedPayloads.any((p) => p['occupation'] == 'Semi-Government'),
+        isTrue,
+      );
+      expect(savedPayloads.last['occupation_details'], 'KSEB Office');
+
+      // Selecting NIL hides and clears occupation_details
+      await tester.tap(
+        find.byKey(const ValueKey('member_occupation_dropdown')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('NIL').last);
+      await tester.pumpAndSettle();
+      expect(occDetailsFinder, findsNothing);
+
+      await tester.pump(const Duration(milliseconds: 900));
+      await tester.pumpAndSettle();
+      expect(savedPayloads.last['occupation'], 'NIL');
+      expect(savedPayloads.last['occupation_details'], isNull);
+
+      // Switching Education to NIL also keeps Occupation visible
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('member_education_dropdown')),
+      );
+      await tester.tap(find.byKey(const ValueKey('member_education_dropdown')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('NIL').last);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('member_education_status_dropdown')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('member_occupation_dropdown')),
+        findsOneWidget,
+      );
+
+      // Selecting Others without details shows validation error and withholds save
+      final countBeforeOthers = savedPayloads.length;
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('member_occupation_dropdown')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('member_occupation_dropdown')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Others').last);
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 900));
+      await tester.pumpAndSettle();
+      expect(savedPayloads.length, countBeforeOthers);
+    },
+  );
+
+  testWidgets(
+    'StaffMemberEditPage and StaffMemberDetailPage handle Currently Studying and occupation_details correctly',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final capturedUpdates = <Map<String, dynamic>>[];
+      addTearDown(() {
+        StaffHouseholdManagementPage.testApiHandler = null;
+      });
+
+      // 1. StaffMemberEditPage: Semi-Government -> Currently Studying clears occupation & details
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StaffMemberEditPage(
+            houseId: 'house-staff-occ',
+            mahallHouseNumber: 'M-400',
+            householdStatus: 'approved',
+            initialMember: const {
+              'id': 'm-staff-occ',
+              'house_id': 'house-staff-occ',
+              'full_name': 'Salman',
+              'gender': 'Male',
+              'relation': 'Son',
+              'education': 'Degree',
+              'education_details': 'BCom',
+              'education_status': 'Completed / Passed Out',
+              'occupation': 'Semi-Government',
+              'occupation_details': 'KSRTC',
+              'row_version': 4,
+            },
+            onSave: (payload) async {
+              final updates = Map<String, dynamic>.from(
+                payload['updates'] as Map<String, dynamic>,
+              );
+              capturedUpdates.add(updates);
+              return {
+                'success': true,
+                'member': {
+                  'id': 'm-staff-occ',
+                  'house_id': 'house-staff-occ',
+                  'full_name': 'Salman',
+                  'gender': 'Male',
+                  'relation': 'Son',
+                  'education': 'Degree',
+                  'education_details': 'BCom',
+                  'education_status': updates.containsKey('education_status')
+                      ? updates['education_status']
+                      : 'Completed / Passed Out',
+                  'occupation': updates.containsKey('occupation')
+                      ? updates['occupation']
+                      : 'Semi-Government',
+                  'occupation_details': updates.containsKey('occupation_details')
+                      ? updates['occupation_details']
+                      : 'KSRTC',
+                  'row_version': (payload['expected_row_version'] as int) + 1,
+                },
+              };
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('staff_member_edit_occupation_dropdown')),
+        findsOneWidget,
+      );
+      expect(find.text('KSRTC'), findsOneWidget);
+
+      await tester.ensureVisible(
+        find.byKey(
+          const ValueKey('staff_member_edit_education_status_dropdown'),
+        ),
+      );
+      await tester.tap(
+        find.byKey(
+          const ValueKey('staff_member_edit_education_status_dropdown'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Currently Studying').last);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('staff_member_edit_occupation_dropdown')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('staff_member_edit_occupation_details')),
+        findsNothing,
+      );
+
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('staff_member_edit_save_button')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('staff_member_edit_save_button')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(capturedUpdates, hasLength(1));
+      expect(capturedUpdates.single['education_status'], 'Currently Studying');
+      expect(capturedUpdates.single['occupation'], isNull);
+      expect(capturedUpdates.single['occupation_details'], isNull);
+
+      // 2. StaffMemberDetailPage shows 'Student (Currently Studying)' vs 'Job / Occupation Details'
+      StaffHouseholdManagementPage.testApiHandler = (
+        action,
+        payload,
+      ) async {
+        if (action == 'list_households') {
+          return {
+            'households': [
+              {
+                'id': 'house-detail-occ',
+                'mahall_house_number': 'M-400',
+                'status': 'approved',
+                'is_approved': true,
+              },
+            ],
+          };
+        }
+        if (action == 'get_household') {
+          return {
+            'household': {
+              'id': 'house-detail-occ',
+              'mahall_house_number': 'M-400',
+              'status': 'approved',
+              'is_approved': true,
+            },
+            'details': {
+              'id': 'hd-detail-occ',
+              'house_id': 'house-detail-occ',
+              'head_name': 'Salman',
+              'house_name': 'Hill View',
+              'expected_member_count': 2,
+              'row_version': 1,
+            },
+            'members': [
+              {
+                'id': 'm-worker',
+                'house_id': 'house-detail-occ',
+                'full_name': 'Salman Worker',
+                'gender': 'Male',
+                'age': 32,
+                'relation': 'Head',
+                'education': 'Diploma',
+                'education_details': 'Polytechnic',
+                'education_status': 'Completed / Passed Out',
+                'occupation': 'Semi-Government',
+                'occupation_details': 'KSEB Office',
+                'row_version': 1,
+              },
+              {
+                'id': 'm-student',
+                'house_id': 'house-detail-occ',
+                'full_name': 'Aisha Student',
+                'gender': 'Female',
+                'age': 19,
+                'relation': 'Daughter',
+                'education': 'Degree',
+                'education_details': 'BSc',
+                'education_status': 'Currently Studying',
+                'occupation': 'Private',
+                'occupation_details': 'Stale Job Should Hide',
+                'row_version': 1,
+              },
+            ],
+            'completeness': {
+              'all_members_entered': true,
+              'expected_member_count': 2,
+              'actual_member_count': 2,
+              'has_head_member': true,
+            },
+          };
+        }
+        return <String, dynamic>{};
+      };
+
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('detail-page-occ'),
+          home: StaffHouseholdManagementPage.buildStaffHouseholdDetailPage(
+            household: {
+              'id': 'house-detail-occ',
+              'mahall_house_number': 'M-400',
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Salman Worker').last);
+      await tester.pumpAndSettle();
+      expect(find.text('Semi-Government'), findsOneWidget);
+      expect(find.text('Job / Occupation Details'), findsOneWidget);
+      expect(find.text('KSEB Office'), findsOneWidget);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Aisha Student').last);
+      await tester.pumpAndSettle();
+      expect(find.text('Student (Currently Studying)'), findsOneWidget);
+      expect(find.text('Job / Occupation Details'), findsNothing);
+      expect(find.text('Stale Job Should Hide'), findsNothing);
     },
   );
 }

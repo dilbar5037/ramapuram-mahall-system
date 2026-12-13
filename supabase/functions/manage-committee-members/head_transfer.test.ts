@@ -4,17 +4,22 @@
 import assert from "node:assert/strict";
 import {
   ALLOWED_EDUCATION_STATUSES,
+  ALLOWED_OCCUPATION_PRESETS,
   DESIGNATION_ERROR_CODES,
   HEAD_TRANSFER_ERROR_CODES,
   type AdminClientForHeadTransfer,
   type RpcErrorLike,
   type StaffCallerRow,
+  applyStaffOccupationUpdateRules,
   handleTransferHouseholdHeadAction,
   isBlankOrNilEducation,
+  isBlankOrNilOccupation,
   mapDesignationRpcError,
   mapLegacyMemberInsertRpcError,
   normalizeEducationTextValue,
+  normalizeOccupationTextValue,
   parseOptionalEducationStatus,
+  parseOptionalOccupationDetails,
   resolveAuthorizedStaffCaller,
   validateAndSanitizeLegacyMemberPayload,
 } from "./head_transfer.ts";
@@ -1303,6 +1308,155 @@ Deno.test("education_details and migration 20261213000000 validation, NIL cleari
   );
   assert.equal(
     migrationSql.includes("members_education_details_check"),
+    true,
+  );
+  assert.equal(migrationSql.includes("set search_path = ''"), true);
+});
+
+Deno.test("occupation_details: student rule clears occupation & occupation_details", () => {
+  const staffResult = applyStaffOccupationUpdateRules({
+    education: "Degree",
+    education_status: "Currently Studying",
+    occupation: "Private",
+    occupation_details: "Software Engineer",
+  });
+  assert.equal(staffResult.ok, true);
+  if (staffResult.ok) {
+    assert.equal(staffResult.updates.occupation, null);
+    assert.equal(staffResult.updates.occupation_details, null);
+  }
+
+  const legacyResult = validateAndSanitizeLegacyMemberPayload(
+    {
+      full_name: "Amina K",
+      gender: "Female",
+      relation: "Daughter",
+      education: "Degree",
+      education_status: "Currently Studying",
+      occupation: "Private",
+      occupation_details: "Software Engineer",
+    },
+    { requireHead: false },
+  );
+  assert.equal(legacyResult.ok, true);
+  if (legacyResult.ok) {
+    assert.equal(legacyResult.payload.occupation, null);
+    assert.equal(legacyResult.payload.occupation_details, null);
+  }
+});
+
+Deno.test("occupation_details: Semi-Government + details saves cleanly and legacy values survive", () => {
+  assert.equal(ALLOWED_OCCUPATION_PRESETS.includes("Semi-Government"), true);
+
+  const normalized = normalizeOccupationTextValue("  semi-government ");
+  assert.equal(normalized.ok, true);
+  if (normalized.ok) {
+    assert.equal(normalized.value, "Semi-Government");
+  }
+
+  const legacyCustom = normalizeOccupationTextValue("  Teacher ");
+  assert.equal(legacyCustom.ok, true);
+  if (legacyCustom.ok) {
+    assert.equal(legacyCustom.value, "Teacher");
+  }
+
+  const legacyResult = validateAndSanitizeLegacyMemberPayload(
+    {
+      full_name: "Rashid P",
+      gender: "Male",
+      relation: "Son",
+      education: "Diploma",
+      education_status: "Completed / Passed Out",
+      occupation: "semi-government",
+      occupation_details: "  KSEB Lineman  ",
+    },
+    { requireHead: false },
+  );
+  assert.equal(legacyResult.ok, true);
+  if (legacyResult.ok) {
+    assert.equal(legacyResult.payload.occupation, "Semi-Government");
+    assert.equal(legacyResult.payload.occupation_details, "KSEB Lineman");
+  }
+});
+
+Deno.test("occupation_details: Others requires details and NIL clears details", () => {
+  const missingOthersStaff = applyStaffOccupationUpdateRules({
+    occupation: "Others",
+    occupation_details: null,
+  });
+  assert.equal(missingOthersStaff.ok, false);
+
+  const missingOthersLegacy = validateAndSanitizeLegacyMemberPayload(
+    {
+      full_name: "Rashid P",
+      gender: "Male",
+      relation: "Son",
+      occupation: "others",
+    },
+    { requireHead: false },
+  );
+  assert.equal(missingOthersLegacy.ok, false);
+
+  assert.equal(isBlankOrNilOccupation(" nil "), true);
+  const nilClearedStaff = applyStaffOccupationUpdateRules({
+    occupation: "NIL",
+    occupation_details: "Old job",
+  });
+  assert.equal(nilClearedStaff.ok, true);
+  if (nilClearedStaff.ok) {
+    assert.equal(nilClearedStaff.updates.occupation_details, null);
+  }
+
+  const nilClearedLegacy = validateAndSanitizeLegacyMemberPayload(
+    {
+      full_name: "Rashid P",
+      gender: "Male",
+      relation: "Son",
+      occupation: "nil",
+      occupation_details: "Old job",
+    },
+    { requireHead: false },
+  );
+  assert.equal(nilClearedLegacy.ok, true);
+  if (nilClearedLegacy.ok) {
+    assert.equal(nilClearedLegacy.payload.occupation, "NIL");
+    assert.equal(nilClearedLegacy.payload.occupation_details, null);
+  }
+
+  const overlong = parseOptionalOccupationDetails("x".repeat(101));
+  assert.equal(overlong.ok, false);
+});
+
+Deno.test("occupation_details: Edge Function index.ts and 20261213120000 migration contracts", () => {
+  const indexSource = Deno.readTextFileSync(
+    new URL("./index.ts", import.meta.url),
+  );
+  const migrationSql = Deno.readTextFileSync(
+    new URL(
+      "../../migrations/20261213120000_add_member_occupation_details.sql",
+      import.meta.url,
+    ),
+  );
+
+  assert.equal(indexSource.includes('"occupation_details",'), true);
+  assert.equal(
+    indexSource.includes("occupation, occupation_details, madrasa_education"),
+    true,
+  );
+  assert.equal(
+    indexSource.includes("applyStaffOccupationUpdateRules(sanitized)"),
+    true,
+  );
+  assert.equal(
+    indexSource.includes("specify the occupation or job details"),
+    true,
+  );
+  assert.equal(
+    migrationSql.includes("add column if not exists occupation_details text;"),
+    true,
+  );
+  assert.equal(
+    migrationSql.includes("members_occupation_details_check"),
     true,
   );
   assert.equal(migrationSql.includes("set search_path = ''"), true);

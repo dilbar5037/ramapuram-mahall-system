@@ -73,6 +73,7 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
     'education_details',
     'education_status',
     'occupation',
+    'occupation_details',
     'madrasa_education',
     'is_bedridden',
     'has_cancer',
@@ -98,7 +99,9 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
   final _educationDetailsController = TextEditingController();
   String? _educationStatus;
   String? _loadedRawEducation;
-  final _occupationController = TextEditingController();
+  String? _selectedOccupationOption;
+  final _occupationDetailsController = TextEditingController();
+  String? _loadedRawOccupation;
   final _madrasaController = TextEditingController();
   final _remarksController = TextEditingController();
 
@@ -136,7 +139,7 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
       _ageController,
       _otherRelationController,
       _educationDetailsController,
-      _occupationController,
+      _occupationDetailsController,
       _madrasaController,
       _remarksController,
     ]) {
@@ -154,7 +157,7 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
     _ageController.dispose();
     _otherRelationController.dispose();
     _educationDetailsController.dispose();
-    _occupationController.dispose();
+    _occupationDetailsController.dispose();
     _madrasaController.dispose();
     _remarksController.dispose();
     super.dispose();
@@ -279,7 +282,19 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
     _educationStatus = doesEducationSupportDetails(_selectedEducationOption)
         ? resolveMemberEducationStatusValue(member['education_status'])
         : null;
-    _occupationController.text = _clean(member['occupation']) ?? '';
+    _loadedRawOccupation = _clean(member['occupation']);
+    final mappedOcc = resolveMemberOccupationState(
+      occupation: member['occupation'],
+      occupationDetails: member['occupation_details'],
+    );
+    if (doesEducationSupportDetails(_selectedEducationOption) &&
+        isOccupationHiddenForEducationStatus(_educationStatus)) {
+      _selectedOccupationOption = null;
+      _occupationDetailsController.clear();
+    } else {
+      _selectedOccupationOption = mappedOcc.selectedOption;
+      _occupationDetailsController.text = mappedOcc.detailsText;
+    }
     _madrasaController.text = _clean(member['madrasa_education']) ?? '';
 
     if (replaceHealthController) {
@@ -315,6 +330,17 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
         doesEducationSupportDetails(_selectedEducationOption)
         ? _educationStatus
         : null;
+    final bool hideOccupation =
+        doesEducationSupportDetails(_selectedEducationOption) &&
+        isOccupationHiddenForEducationStatus(resolvedEducationStatus);
+    final String? resolvedOccupation = hideOccupation
+        ? null
+        : _clean(_selectedOccupationOption);
+    final String? resolvedOccupationDetails =
+        (!hideOccupation &&
+                doesOccupationSupportDetails(_selectedOccupationOption))
+        ? _clean(_occupationDetailsController.text)
+        : null;
 
     int? resolvedAge;
     if (_dateOfBirth != null) {
@@ -339,7 +365,8 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
       'education': resolvedEducation,
       'education_details': resolvedEducationDetails,
       'education_status': resolvedEducationStatus,
-      'occupation': _clean(_occupationController.text),
+      'occupation': resolvedOccupation,
+      'occupation_details': resolvedOccupationDetails,
       'madrasa_education': _clean(_madrasaController.text),
       for (final spec in healthConditionSpecs)
         spec.key: _parseTriState(healthPayload[spec.key]),
@@ -367,6 +394,11 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
         (_loadedRawEducation?.toLowerCase() ?? '') != 'others') {
       changes['education'] = 'Others';
     }
+    if (changes.containsKey('occupation_details') &&
+        _selectedOccupationOption == 'Others' &&
+        (_loadedRawOccupation?.toLowerCase() ?? '') != 'others') {
+      changes['occupation'] = 'Others';
+    }
     return changes;
   }
 
@@ -387,10 +419,23 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
     return _selectedEducationOption != baselineOption;
   }
 
+  bool get _hasOccupationUiSelectionDifference {
+    if (doesEducationSupportDetails(_selectedEducationOption) &&
+        isOccupationHiddenForEducationStatus(_educationStatus)) {
+      return false;
+    }
+    final baselineOption = resolveMemberOccupationState(
+      occupation: _baselineValues['occupation'],
+      occupationDetails: _baselineValues['occupation_details'],
+    ).selectedOption;
+    return _selectedOccupationOption != baselineOption;
+  }
+
   bool get _hasUnsavedChanges =>
       _computeChangedFields().isNotEmpty ||
       _hasRelationUiSelectionDifference ||
-      _hasEducationUiSelectionDifference;
+      _hasEducationUiSelectionDifference ||
+      _hasOccupationUiSelectionDifference;
 
   Future<void> _pickDateOfBirth() async {
     if (_saving || _reloading) return;
@@ -1330,15 +1375,80 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
                                     ),
                             )
                           : null,
-                      onChanged: (v) => setState(() => _educationStatus = v),
+                      onChanged: (v) => setState(() {
+                        _educationStatus = v;
+                        if (isOccupationHiddenForEducationStatus(v)) {
+                          _selectedOccupationOption = null;
+                          _occupationDetailsController.clear();
+                        }
+                      }),
                     ),
-                  _textField(
-                    fieldKey: const ValueKey('staff_member_edit_occupation'),
-                    controller: _occupationController,
-                    label: 'Occupation',
-                    icon: Icons.work_outline_rounded,
-                    hint: 'e.g. Farmer, Teacher, Student',
-                  ),
+                  if (!doesEducationSupportDetails(_selectedEducationOption) ||
+                      !isOccupationHiddenForEducationStatus(_educationStatus)) ...[
+                    _dropdownField(
+                      fieldKey: const ValueKey(
+                        'staff_member_edit_occupation_dropdown',
+                      ),
+                      label: 'Occupation',
+                      icon: Icons.work_outline_rounded,
+                      value: _selectedOccupationOption,
+                      items: memberOccupationDropdownOptions,
+                      hint: 'Select occupation',
+                      suffixIcon: _selectedOccupationOption != null
+                          ? IconButton(
+                              key: const ValueKey(
+                                'staff_member_edit_occupation_clear',
+                              ),
+                              icon: const Icon(
+                                Icons.clear_rounded,
+                                size: 18,
+                                color: Color(0xFF6B7280),
+                              ),
+                              tooltip: 'Clear Occupation',
+                              onPressed: (_saving || _reloading)
+                                  ? null
+                                  : () => setState(() {
+                                      _selectedOccupationOption = null;
+                                      _occupationDetailsController.clear();
+                                    }),
+                            )
+                          : null,
+                      onChanged: (v) {
+                        setState(() {
+                          _selectedOccupationOption = v;
+                          if (v == null || v == 'NIL') {
+                            _occupationDetailsController.clear();
+                          }
+                        });
+                      },
+                    ),
+                    if (doesOccupationSupportDetails(_selectedOccupationOption))
+                      _textField(
+                        fieldKey: const ValueKey(
+                          'staff_member_edit_occupation_details',
+                        ),
+                        controller: _occupationDetailsController,
+                        label: isOccupationDetailsRequired(
+                          _selectedOccupationOption,
+                        )
+                            ? 'Specify Occupation'
+                            : 'Specify Job / Occupation',
+                        icon: Icons.edit_note_rounded,
+                        required: isOccupationDetailsRequired(
+                          _selectedOccupationOption,
+                        ),
+                        hint: occupationDetailsHintText(
+                          _selectedOccupationOption,
+                        ),
+                        inputFormatters: [
+                          LengthLimitingTextInputFormatter(100),
+                        ],
+                        validator: (v) => validateMemberOccupationDetails(
+                          v,
+                          selectedOccupation: _selectedOccupationOption,
+                        ),
+                      ),
+                  ],
                   _textField(
                     fieldKey: const ValueKey(
                       'staff_member_edit_madrasa_education',

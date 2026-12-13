@@ -4130,10 +4130,28 @@ class _StaffMemberDetailPageState extends State<_StaffMemberDetailPage> {
                             label: 'Education status',
                             value: _display(_member['education_status']),
                           ),
-                          _InfoRow(
-                            label: 'Occupation',
-                            value: _display(_member['occupation']),
-                          ),
+                          if (isOccupationHiddenForEducationStatus(
+                            _member['education_status']?.toString(),
+                          ))
+                            const _InfoRow(
+                              label: 'Occupation',
+                              value: 'Student (Currently Studying)',
+                            )
+                          else ...[
+                            _InfoRow(
+                              label: 'Occupation',
+                              value: _display(_member['occupation']),
+                            ),
+                            if ((_member['occupation_details']
+                                        ?.toString()
+                                        .trim() ??
+                                    '')
+                                .isNotEmpty)
+                              _InfoRow(
+                                label: 'Job / Occupation Details',
+                                value: _display(_member['occupation_details']),
+                              ),
+                          ],
                           _InfoRow(
                             label: 'Madrasa education',
                             value: _display(_member['madrasa_education']),
@@ -4633,7 +4651,8 @@ class _AddLegacyApprovedMemberDialogState
   String? _selectedEducationOption;
   final _educationDetailsController = TextEditingController();
   String? _educationStatus;
-  final _occupationController = TextEditingController();
+  String? _selectedOccupationOption;
+  final _occupationDetailsController = TextEditingController();
   final _madrasaController = TextEditingController();
   final _remarksController = TextEditingController();
   final _healthController = HealthConditionsController();
@@ -4661,7 +4680,7 @@ class _AddLegacyApprovedMemberDialogState
     _dobController.dispose();
     _ageController.dispose();
     _educationDetailsController.dispose();
-    _occupationController.dispose();
+    _occupationDetailsController.dispose();
     _madrasaController.dispose();
     _remarksController.dispose();
     _healthController.dispose();
@@ -4953,17 +4972,75 @@ class _AddLegacyApprovedMemberDialogState
                         ),
                       ),
                     ],
-                    onChanged: (v) => setState(() => _educationStatus = v),
+                    onChanged: (v) {
+                      setState(() {
+                        _educationStatus = v;
+                        if (isOccupationHiddenForEducationStatus(v)) {
+                          _selectedOccupationOption = null;
+                          _occupationDetailsController.clear();
+                        }
+                      });
+                    },
                   ),
                 ],
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: _occupationController,
-                  decoration: const InputDecoration(
-                    labelText: 'Occupation (Optional)',
-                    border: OutlineInputBorder(),
+                if (!doesEducationSupportDetails(_selectedEducationOption) ||
+                    !isOccupationHiddenForEducationStatus(_educationStatus)) ...[
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String?>(
+                    key: const ValueKey(
+                      'legacy_member_occupation_dropdown',
+                    ),
+                    initialValue: _selectedOccupationOption,
+                    decoration: const InputDecoration(
+                      labelText: 'Occupation (Optional)',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: [
+                      const DropdownMenuItem<String?>(
+                        value: null,
+                        child: Text('Not specified'),
+                      ),
+                      ...memberOccupationDropdownOptions.map(
+                        (o) => DropdownMenuItem<String?>(
+                          value: o,
+                          child: Text(o),
+                        ),
+                      ),
+                    ],
+                    onChanged: (v) {
+                      setState(() {
+                        _selectedOccupationOption = v;
+                        if (v == null || v == 'NIL') {
+                          _occupationDetailsController.clear();
+                        }
+                      });
+                    },
                   ),
-                ),
+                  if (doesOccupationSupportDetails(_selectedOccupationOption)) ...[
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      key: const ValueKey('legacy_member_occupation_details'),
+                      controller: _occupationDetailsController,
+                      maxLength: 100,
+                      decoration: InputDecoration(
+                        labelText: isOccupationDetailsRequired(
+                          _selectedOccupationOption,
+                        )
+                            ? 'Specify Occupation *'
+                            : 'Specify Job / Occupation',
+                        hintText: occupationDetailsHintText(
+                          _selectedOccupationOption,
+                        ),
+                        counterText: '',
+                        border: const OutlineInputBorder(),
+                      ),
+                      validator: (v) => validateMemberOccupationDetails(
+                        v,
+                        selectedOccupation: _selectedOccupationOption,
+                      ),
+                    ),
+                  ],
+                ],
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: _madrasaController,
@@ -5125,7 +5202,19 @@ class _AddLegacyApprovedMemberDialogState
                   doesEducationSupportDetails(_selectedEducationOption)
                   ? _educationStatus
                   : null,
-              'occupation': optText(_occupationController),
+              'occupation':
+                  (doesEducationSupportDetails(_selectedEducationOption) &&
+                      isOccupationHiddenForEducationStatus(_educationStatus))
+                  ? null
+                  : _selectedOccupationOption,
+              'occupation_details':
+                  (!(doesEducationSupportDetails(_selectedEducationOption) &&
+                          isOccupationHiddenForEducationStatus(
+                            _educationStatus,
+                          )) &&
+                      doesOccupationSupportDetails(_selectedOccupationOption))
+                  ? optText(_occupationDetailsController)
+                  : null,
               'madrasa_education': optText(_madrasaController),
               ..._healthController.toPayload(),
               'blood_group': _bloodGroup,

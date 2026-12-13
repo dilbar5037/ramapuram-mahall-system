@@ -467,6 +467,7 @@ const LEGACY_HEAD_ALLOWED_KEYS = new Set<string>([
   "education_details",
   "education_status",
   "occupation",
+  "occupation_details",
   "madrasa_education",
   "is_bedridden",
   "has_cancer",
@@ -530,6 +531,112 @@ export function parseOptionalEducationStatus(
     error:
       "'education_status' must be Currently Studying, Completed / Passed Out, or null",
   };
+}
+
+export const ALLOWED_OCCUPATION_PRESETS = [
+  "Coolie",
+  "Abroad",
+  "Government",
+  "Semi-Government",
+  "Business",
+  "Private",
+  "Others",
+  "NIL",
+] as const;
+
+const OCCUPATION_PRESET_BY_LOWER = new Map<string, string>(
+  ALLOWED_OCCUPATION_PRESETS.map((preset) => [preset.toLowerCase(), preset]),
+);
+
+export function isBlankOrNilOccupation(value: unknown): boolean {
+  if (value === null || value === undefined) return true;
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  return trimmed.length === 0 || trimmed.toLowerCase() === "nil";
+}
+
+export function normalizeOccupationTextValue(
+  rawValue: unknown,
+  maxLength = 300,
+): { ok: true; value: string | null } | { ok: false; error: string } {
+  if (rawValue === null || rawValue === undefined) {
+    return { ok: true, value: null };
+  }
+  if (typeof rawValue !== "string") {
+    return { ok: false, error: "occupation must be a string" };
+  }
+  const trimmed = rawValue.trim();
+  if (trimmed.length === 0) {
+    return { ok: true, value: null };
+  }
+  if (trimmed.length > maxLength) {
+    return {
+      ok: false,
+      error: `occupation must not exceed ${maxLength} characters`,
+    };
+  }
+  const canonicalPreset = OCCUPATION_PRESET_BY_LOWER.get(trimmed.toLowerCase());
+  return { ok: true, value: canonicalPreset ?? trimmed };
+}
+
+export function parseOptionalOccupationDetails(
+  rawValue: unknown,
+  maxLength = 100,
+): { ok: true; value: string | null } | { ok: false; error: string } {
+  if (rawValue === null || rawValue === undefined) {
+    return { ok: true, value: null };
+  }
+  if (typeof rawValue !== "string") {
+    return { ok: false, error: "occupation_details must be a string" };
+  }
+  const trimmed = rawValue.trim();
+  if (trimmed.length === 0) {
+    return { ok: true, value: null };
+  }
+  if (trimmed.length > maxLength) {
+    return {
+      ok: false,
+      error: `occupation_details must not exceed ${maxLength} characters`,
+    };
+  }
+  return { ok: true, value: trimmed };
+}
+
+export function applyStaffOccupationUpdateRules(
+  sanitized: Record<string, unknown>,
+): { ok: true; updates: Record<string, unknown> } | { ok: false; error: string } {
+  const effectiveEducationStatus =
+    typeof sanitized.education_status === "string"
+      ? sanitized.education_status.trim().toLowerCase()
+      : "";
+
+  if (effectiveEducationStatus === "currently studying") {
+    sanitized.occupation = null;
+    sanitized.occupation_details = null;
+    return { ok: true, updates: sanitized };
+  }
+
+  if (
+    Object.prototype.hasOwnProperty.call(sanitized, "occupation") &&
+    isBlankOrNilOccupation(sanitized.occupation)
+  ) {
+    sanitized.occupation_details = null;
+    return { ok: true, updates: sanitized };
+  }
+
+  if (
+    typeof sanitized.occupation === "string" &&
+    sanitized.occupation.trim().toLowerCase() === "others" &&
+    (typeof sanitized.occupation_details !== "string" ||
+      sanitized.occupation_details.trim().length === 0)
+  ) {
+    return {
+      ok: false,
+      error: "Please specify occupation details when Occupation is Others",
+    };
+  }
+
+  return { ok: true, updates: sanitized };
 }
 
 export function getTodayIsoInIndia(): string {
@@ -828,9 +935,55 @@ export function validateAndSanitizeLegacyMemberPayload(
     };
   }
 
+  if (Object.prototype.hasOwnProperty.call(input, "occupation")) {
+    const parsedOccupation = normalizeOccupationTextValue(input.occupation);
+    if (!parsedOccupation.ok) return parsedOccupation;
+    sanitized.occupation = parsedOccupation.value;
+  }
+
+  if (Object.prototype.hasOwnProperty.call(input, "occupation_details")) {
+    const parsedOccupationDetails = parseOptionalOccupationDetails(
+      input.occupation_details,
+    );
+    if (!parsedOccupationDetails.ok) return parsedOccupationDetails;
+    sanitized.occupation_details = parsedOccupationDetails.value;
+  }
+
+  const hasOccupationPayload =
+    Object.prototype.hasOwnProperty.call(sanitized, "occupation") ||
+    Object.prototype.hasOwnProperty.call(sanitized, "occupation_details");
+
+  if (
+    typeof sanitized.education_status === "string" &&
+    sanitized.education_status.trim().toLowerCase() === "currently studying"
+  ) {
+    if (Object.prototype.hasOwnProperty.call(sanitized, "occupation")) {
+      sanitized.occupation = null;
+    }
+    if (Object.prototype.hasOwnProperty.call(sanitized, "occupation_details")) {
+      sanitized.occupation_details = null;
+    }
+  } else if (
+    hasOccupationPayload &&
+    isBlankOrNilOccupation(sanitized.occupation)
+  ) {
+    if (Object.prototype.hasOwnProperty.call(sanitized, "occupation_details")) {
+      sanitized.occupation_details = null;
+    }
+  } else if (
+    typeof sanitized.occupation === "string" &&
+    sanitized.occupation.trim().toLowerCase() === "others" &&
+    (typeof sanitized.occupation_details !== "string" ||
+      sanitized.occupation_details.trim().length === 0)
+  ) {
+    return {
+      ok: false,
+      error: "Please specify occupation details when Occupation is Others",
+    };
+  }
+
   for (
     const textField of [
-      "occupation",
       "madrasa_education",
       "remarks",
     ] as const

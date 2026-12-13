@@ -13,6 +13,7 @@ import {
   ALLOWED_EDUCATION_STATUSES,
   ALLOWED_GENDERS,
   ALLOWED_MARITAL_STATUSES,
+  applyStaffOccupationUpdateRules,
   DESIGNATION_ERROR_CODES,
   designationError,
   handleTransferHouseholdHeadAction,
@@ -21,7 +22,9 @@ import {
   mapDesignationRpcError,
   mapLegacyMemberInsertRpcError,
   normalizeEducationTextValue,
+  normalizeOccupationTextValue,
   parseOptionalEducationStatus,
+  parseOptionalOccupationDetails,
   parseOptionalTrimmedText,
   parseOptionalTriStateBoolean,
   resolveAuthorizedStaffCaller,
@@ -130,6 +133,7 @@ const ALLOWED_UPDATE_MEMBER_FIELDS = new Set([
   "education_details",
   "education_status",
   "occupation",
+  "occupation_details",
   "madrasa_education",
   ...HEALTH_BOOLEAN_FIELDS,
   "other_health_condition_details",
@@ -145,6 +149,7 @@ const UPDATE_MEMBER_TEXT_MAX_LENGTHS: Record<string, number> = {
   education_details: 100,
   education_status: 40,
   occupation: 300,
+  occupation_details: 100,
   madrasa_education: 300,
   other_health_condition_details: 500,
   remarks: 1000,
@@ -376,6 +381,26 @@ function sanitizeStaffMemberUpdates(
       continue;
     }
 
+    if (key === "occupation") {
+      const parsed = normalizeOccupationTextValue(
+        val,
+        UPDATE_MEMBER_TEXT_MAX_LENGTHS.occupation,
+      );
+      if (!parsed.ok) return parsed;
+      sanitized.occupation = parsed.value;
+      continue;
+    }
+
+    if (key === "occupation_details") {
+      const parsed = parseOptionalOccupationDetails(
+        val,
+        UPDATE_MEMBER_TEXT_MAX_LENGTHS.occupation_details,
+      );
+      if (!parsed.ok) return parsed;
+      sanitized.occupation_details = parsed.value;
+      continue;
+    }
+
     if (allowedBooleanSet.has(key)) {
       if (val !== null && typeof val !== "boolean") {
         return { ok: false, error: `'${key}' must be a boolean or null` };
@@ -426,7 +451,7 @@ function sanitizeStaffMemberUpdates(
     };
   }
 
-  return { ok: true, updates: sanitized };
+  return applyStaffOccupationUpdateRules(sanitized);
 }
 
 function mapStaffMemberUpdateRpcError(
@@ -552,7 +577,7 @@ function mapStaffMemberUpdateRpcError(
     if (msgLower.includes("150 characters")) {
       return jsonErr("Full name must not exceed 150 characters.", 400);
     }
-    if (msgLower.includes("100 characters")) {
+    if (msgLower.includes("relation must not exceed 100 characters")) {
       return jsonErr("Relation must not exceed 100 characters.", 400);
     }
     if (msgLower.includes("invalid education_status")) {
@@ -573,6 +598,21 @@ function mapStaffMemberUpdateRpcError(
     if (msgLower.includes("education details must not exceed 100 characters")) {
       return jsonErr(
         "Class or course details must not exceed 100 characters.",
+        400,
+      );
+    }
+    if (msgLower.includes("occupation must not exceed 300 characters")) {
+      return jsonErr("Occupation must not exceed 300 characters.", 400);
+    }
+    if (msgLower.includes("specify the occupation or job details")) {
+      return jsonErr(
+        "Please specify occupation details when Occupation is Others.",
+        400,
+      );
+    }
+    if (msgLower.includes("occupation details must not exceed 100 characters")) {
+      return jsonErr(
+        "Occupation details must not exceed 100 characters.",
         400,
       );
     }
@@ -797,7 +837,7 @@ function isPhoneUpdateRetryMatch(
 }
 
 const MEMBER_SELECT_COLUMNS =
-  "id, house_id, full_name, gender, age, relation, marital_status, education, education_details, education_status, occupation, madrasa_education, disease, is_bedridden, has_cancer, has_kidney_disease, has_serious_illness, has_disability_over_40_percent, has_other_health_condition, other_health_condition_details, is_orphan_under_18, blood_group, interested_in_blood_donation, remarks, date_of_birth, row_version";
+  "id, house_id, full_name, gender, age, relation, marital_status, education, education_details, education_status, occupation, occupation_details, madrasa_education, disease, is_bedridden, has_cancer, has_kidney_disease, has_serious_illness, has_disability_over_40_percent, has_other_health_condition, other_health_condition_details, is_orphan_under_18, blood_group, interested_in_blood_donation, remarks, date_of_birth, row_version";
 
 const MAX_EXPECTED_MEMBER_COUNT = 2147483647;
 

@@ -110,7 +110,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
   static const Duration _autosaveDebounceDuration = Duration(milliseconds: 700);
   static const String _memberSelectColumns =
       'id, house_id, full_name, gender, date_of_birth, age, relation, '
-      'marital_status, education, education_details, education_status, occupation, madrasa_education, disease, '
+      'marital_status, education, education_details, education_status, occupation, occupation_details, madrasa_education, disease, '
       'is_bedridden, has_cancer, has_kidney_disease, has_serious_illness, '
       'has_disability_over_40_percent, has_other_health_condition, '
       'other_health_condition_details, is_orphan_under_18, blood_group, '
@@ -127,6 +127,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
     'education_details',
     'education_status',
     'occupation',
+    'occupation_details',
     'madrasa_education',
     'is_bedridden',
     'has_cancer',
@@ -158,7 +159,9 @@ class _MemberFormPageState extends State<MemberFormPage> {
   final _educationDetailsController = TextEditingController();
   String? _educationStatus;
   String? _loadedRawEducation;
-  final _occupationController = TextEditingController();
+  String? _selectedOccupationOption;
+  final _occupationDetailsController = TextEditingController();
+  String? _loadedRawOccupation;
 
   // ── Religious ─────────────────────────────────────────────
   final _madrasaController = TextEditingController();
@@ -309,6 +312,33 @@ class _MemberFormPageState extends State<MemberFormPage> {
       validateMemberEducationDetails(
             _educationDetailsController.text,
             selectedEducation: _selectedEducationOption,
+          ) !=
+          null;
+
+  bool get _isOccupationHidden =>
+      doesEducationSupportDetails(_selectedEducationOption) &&
+      isOccupationHiddenForEducationStatus(_educationStatus);
+
+  String? get _effectiveOccupationValue =>
+      _isOccupationHidden ? null : _cleanText(_selectedOccupationOption);
+
+  String? get _effectiveOccupationDetailsValue =>
+      (!_isOccupationHidden &&
+              doesOccupationSupportDetails(_selectedOccupationOption))
+          ? _cleanText(_occupationDetailsController.text)
+          : null;
+
+  bool get _hasIncompleteOtherOccupationSelection =>
+      !_isOccupationHidden &&
+      isOccupationDetailsRequired(_selectedOccupationOption) &&
+      _cleanText(_occupationDetailsController.text) == null;
+
+  bool get _hasInvalidOtherOccupationText =>
+      !_isOccupationHidden &&
+      doesOccupationSupportDetails(_selectedOccupationOption) &&
+      validateMemberOccupationDetails(
+            _occupationDetailsController.text,
+            selectedOccupation: _selectedOccupationOption,
           ) !=
           null;
 
@@ -653,7 +683,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
     _ageController.addListener(_onAgeTextChanged);
     _otherRelationController.addListener(_onDebouncedTextFieldChanged);
     _educationDetailsController.addListener(_onDebouncedTextFieldChanged);
-    _occupationController.addListener(_onDebouncedTextFieldChanged);
+    _occupationDetailsController.addListener(_onDebouncedTextFieldChanged);
     _madrasaController.addListener(_onDebouncedTextFieldChanged);
     _remarksController.addListener(_onDebouncedTextFieldChanged);
     _healthController.addListener(_onHealthControllerChanged);
@@ -710,7 +740,19 @@ class _MemberFormPageState extends State<MemberFormPage> {
       _educationStatus = doesEducationSupportDetails(_selectedEducationOption)
           ? resolveMemberEducationStatusValue(m['education_status'])
           : null;
-      _occupationController.text = m['occupation']?.toString() ?? '';
+      _loadedRawOccupation = _cleanText(m['occupation']);
+      final mappedOcc = resolveMemberOccupationState(
+        occupation: m['occupation'],
+        occupationDetails: m['occupation_details'],
+      );
+      if (doesEducationSupportDetails(_selectedEducationOption) &&
+          isOccupationHiddenForEducationStatus(_educationStatus)) {
+        _selectedOccupationOption = null;
+        _occupationDetailsController.clear();
+      } else {
+        _selectedOccupationOption = mappedOcc.selectedOption;
+        _occupationDetailsController.text = mappedOcc.detailsText;
+      }
       _remarksController.text = m['remarks']?.toString() ?? '';
 
       _lastSyncedValues = _captureRawValues();
@@ -788,6 +830,8 @@ class _MemberFormPageState extends State<MemberFormPage> {
       _hasInvalidOtherRelationText ||
       _hasIncompleteOtherEducationSelection ||
       _hasInvalidOtherEducationText ||
+      _hasIncompleteOtherOccupationSelection ||
+      _hasInvalidOtherOccupationText ||
       _hasNewLegacyHeaEntry ||
       _isPendingHeadTransfer ||
       _hasInvalidHeadEntry ||
@@ -813,7 +857,8 @@ class _MemberFormPageState extends State<MemberFormPage> {
           doesEducationSupportDetails(_selectedEducationOption)
           ? _educationStatus
           : null,
-      'occupation': _cleanText(_occupationController.text),
+      'occupation': _effectiveOccupationValue,
+      'occupation_details': _effectiveOccupationDetailsValue,
       'madrasa_education': _cleanText(_madrasaController.text),
       for (final spec in healthConditionSpecs)
         spec.key: _parseTriState(healthPayload[spec.key]),
@@ -914,6 +959,17 @@ class _MemberFormPageState extends State<MemberFormPage> {
       current['education_status'] = null;
     }
 
+    if (_hasIncompleteOtherOccupationSelection ||
+        _hasInvalidOtherOccupationText) {
+      current['occupation'] = _lastSyncedValues['occupation'];
+      current['occupation_details'] = _lastSyncedValues['occupation_details'];
+    } else if (_isOccupationHidden) {
+      current['occupation'] = null;
+      current['occupation_details'] = null;
+    } else if (!doesOccupationSupportDetails(_effectiveOccupationValue)) {
+      current['occupation_details'] = null;
+    }
+
     return current;
   }
 
@@ -930,6 +986,11 @@ class _MemberFormPageState extends State<MemberFormPage> {
         _selectedEducationOption == 'Others' &&
         (_loadedRawEducation?.toLowerCase() ?? '') != 'others') {
       changes['education'] = 'Others';
+    }
+    if (changes.containsKey('occupation_details') &&
+        _selectedOccupationOption == 'Others' &&
+        (_loadedRawOccupation?.toLowerCase() ?? '') != 'others') {
+      changes['occupation'] = 'Others';
     }
     return changes;
   }
@@ -958,7 +1019,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
     _ageController.dispose();
     _otherRelationController.dispose();
     _educationDetailsController.dispose();
-    _occupationController.dispose();
+    _occupationDetailsController.dispose();
     _madrasaController.dispose();
     _healthController.dispose();
     _remarksController.dispose();
@@ -1458,6 +1519,17 @@ class _MemberFormPageState extends State<MemberFormPage> {
       row['education'],
       row['education_details'],
     );
+    final normalizedRowEduStatus =
+        doesEducationSupportDetails(normalizedRowEdu.selectedOption)
+        ? resolveMemberEducationStatusValue(row['education_status'])
+        : null;
+    final hideRowOccupation =
+        doesEducationSupportDetails(normalizedRowEdu.selectedOption) &&
+        isOccupationHiddenForEducationStatus(normalizedRowEduStatus);
+    final normalizedRowOcc = resolveMemberOccupationState(
+      occupation: row['occupation'],
+      occupationDetails: row['occupation_details'],
+    );
     for (final key in _mutableFieldKeys) {
       if (allowTriggerAgeWhenDobSet && key == 'age') {
         continue;
@@ -1468,10 +1540,14 @@ class _MemberFormPageState extends State<MemberFormPage> {
         'marital_status' => _valid(row[key], _maritalOptions),
         'education' => normalizedRowEdu.selectedOption,
         'education_details' => _cleanText(normalizedRowEdu.detailsText),
-        'education_status' =>
-          doesEducationSupportDetails(normalizedRowEdu.selectedOption)
-          ? resolveMemberEducationStatusValue(row[key])
-          : null,
+        'education_status' => normalizedRowEduStatus,
+        'occupation' =>
+          hideRowOccupation ? null : normalizedRowOcc.selectedOption,
+        'occupation_details' =>
+          (!hideRowOccupation &&
+                  doesOccupationSupportDetails(normalizedRowOcc.selectedOption))
+              ? _cleanText(normalizedRowOcc.detailsText)
+              : null,
         'blood_group' => _valid(row[key], _bloodGroups),
         'is_bedridden' ||
         'has_cancer' ||
@@ -2187,6 +2263,16 @@ class _MemberFormPageState extends State<MemberFormPage> {
             !isIncompleteOtherRelation &&
             (_hasIncompleteOtherEducationSelection ||
                 _hasInvalidOtherEducationText);
+        final isIncompleteOtherOccupation =
+            !isConflict &&
+            _feedbackState != _MemberAutosaveState.error &&
+            !isDeferredHealth &&
+            !isInvalidAge &&
+            !isNewLegacyHea &&
+            !isIncompleteOtherRelation &&
+            !isIncompleteOtherEducation &&
+            (_hasIncompleteOtherOccupationSelection ||
+                _hasInvalidOtherOccupationText);
         final isPendingHeadTransfer =
             !isConflict &&
             _feedbackState != _MemberAutosaveState.error &&
@@ -2195,6 +2281,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
             !isNewLegacyHea &&
             !isIncompleteOtherRelation &&
             !isIncompleteOtherEducation &&
+            !isIncompleteOtherOccupation &&
             _isPendingHeadTransfer;
         final isInvalidHeadEntry =
             !isConflict &&
@@ -2204,6 +2291,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
             !isNewLegacyHea &&
             !isIncompleteOtherRelation &&
             !isIncompleteOtherEducation &&
+            !isIncompleteOtherOccupation &&
             !isPendingHeadTransfer &&
             _hasInvalidHeadEntry;
         final isDuplicateHead =
@@ -2214,6 +2302,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
             !isNewLegacyHea &&
             !isIncompleteOtherRelation &&
             !isIncompleteOtherEducation &&
+            !isIncompleteOtherOccupation &&
             !isPendingHeadTransfer &&
             !isInvalidHeadEntry &&
             _hasDuplicateHeadSelection;
@@ -2225,6 +2314,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
             !isNewLegacyHea &&
             !isIncompleteOtherRelation &&
             !isIncompleteOtherEducation &&
+            !isIncompleteOtherOccupation &&
             !isPendingHeadTransfer &&
             !isInvalidHeadEntry &&
             !isDuplicateHead &&
@@ -2237,6 +2327,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
             !isNewLegacyHea &&
             !isIncompleteOtherRelation &&
             !isIncompleteOtherEducation &&
+            !isIncompleteOtherOccupation &&
             !isPendingHeadTransfer &&
             !isInvalidHeadEntry &&
             !isDuplicateHead &&
@@ -2291,6 +2382,18 @@ class _MemberFormPageState extends State<MemberFormPage> {
           dialogBody =
               '${eduIssue ?? 'Enter valid education or course details so it can be saved.'}\n\n'
               'Stay to update education or leave without saving that entry?';
+          stayLabel = 'Stay & Edit';
+        } else if (isIncompleteOtherOccupation) {
+          dialogTitle = isOccupationDetailsRequired(_selectedOccupationOption)
+              ? 'Specify Occupation'
+              : 'Specify Job / Occupation';
+          final occIssue = validateMemberOccupationDetails(
+            _occupationDetailsController.text,
+            selectedOccupation: _selectedOccupationOption,
+          );
+          dialogBody =
+              '${occIssue ?? 'Enter valid job or occupation details so it can be saved.'}\n\n'
+              'Stay to update occupation or leave without saving that entry?';
           stayLabel = 'Stay & Edit';
         } else if (isPendingHeadTransfer) {
           dialogTitle = 'Confirm Household Head Change';
@@ -3221,16 +3324,85 @@ class _MemberFormPageState extends State<MemberFormPage> {
                                   )
                                 : null,
                             onChanged: (v) {
-                              setState(() => _educationStatus = v);
+                              setState(() {
+                                _educationStatus = v;
+                                if (isOccupationHiddenForEducationStatus(v)) {
+                                  _selectedOccupationOption = null;
+                                  _occupationDetailsController.clear();
+                                }
+                              });
                               _onSelectionChanged();
                             },
                           ),
-                        _field(
-                          controller: _occupationController,
-                          label: 'Occupation',
-                          icon: Icons.work_outline_rounded,
-                          hint: 'e.g. Farmer, Teacher, Student',
-                        ),
+                        if (!_isOccupationHidden) ...[
+                          _dropdown(
+                            fieldKey: const ValueKey(
+                              'member_occupation_dropdown',
+                            ),
+                            label: 'Occupation',
+                            icon: Icons.work_outline_rounded,
+                            items: memberOccupationDropdownOptions,
+                            value: _selectedOccupationOption,
+                            hint: 'Select occupation',
+                            suffixIcon: _selectedOccupationOption != null
+                                ? IconButton(
+                                    key: const ValueKey(
+                                      'member_occupation_clear',
+                                    ),
+                                    icon: const Icon(
+                                      Icons.clear_rounded,
+                                      size: 18,
+                                      color: Color(0xFF6B7280),
+                                    ),
+                                    tooltip: 'Clear Occupation',
+                                    onPressed: () {
+                                      setState(() {
+                                        _selectedOccupationOption = null;
+                                        _occupationDetailsController.clear();
+                                      });
+                                      _onSelectionChanged();
+                                    },
+                                  )
+                                : null,
+                            onChanged: (v) {
+                              setState(() {
+                                _selectedOccupationOption = v;
+                                if (v == null || v == 'NIL') {
+                                  _occupationDetailsController.clear();
+                                }
+                              });
+                              _onSelectionChanged();
+                            },
+                          ),
+                          if (doesOccupationSupportDetails(
+                            _selectedOccupationOption,
+                          ))
+                            _field(
+                              fieldKey: const ValueKey(
+                                'member_occupation_details',
+                              ),
+                              controller: _occupationDetailsController,
+                              label: isOccupationDetailsRequired(
+                                _selectedOccupationOption,
+                              )
+                                  ? 'Specify Occupation'
+                                  : 'Specify Job / Occupation',
+                              icon: Icons.edit_note_rounded,
+                              required: isOccupationDetailsRequired(
+                                _selectedOccupationOption,
+                              ),
+                              hint: occupationDetailsHintText(
+                                _selectedOccupationOption,
+                              ),
+                              formatters: [
+                                LengthLimitingTextInputFormatter(100),
+                              ],
+                              validator: (v) => validateMemberOccupationDetails(
+                                v,
+                                selectedOccupation: _selectedOccupationOption,
+                              ),
+                            ),
+                        ],
                         _field(
                           controller: _madrasaController,
                           label: 'Madrasa Education',
