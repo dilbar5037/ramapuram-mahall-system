@@ -85,6 +85,7 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
     'is_orphan_under_18',
     'blood_group',
     'interested_in_blood_donation',
+    'wants_competitive_exam_training',
     'remarks',
   ];
 
@@ -111,6 +112,7 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
   bool? _isOrphanUnder18;
   String? _bloodGroup;
   bool? _interestedInBloodDonation;
+  bool? _wantsCompetitiveExamTraining;
   late HealthConditionsController _healthController;
 
   late Map<String, dynamic> _baselineValues;
@@ -311,6 +313,9 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
     _interestedInBloodDonation = _parseTriState(
       member['interested_in_blood_donation'],
     );
+    _wantsCompetitiveExamTraining = _parseTriState(
+      member['wants_competitive_exam_training'],
+    );
     _remarksController.text = _clean(member['remarks']) ?? '';
 
     _baselineValues = _captureCurrentValues();
@@ -376,6 +381,7 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
       'is_orphan_under_18': _isOrphanUnder18,
       'blood_group': _bloodGroup,
       'interested_in_blood_donation': _interestedInBloodDonation,
+      'wants_competitive_exam_training': _wantsCompetitiveExamTraining,
       'remarks': _clean(_remarksController.text),
     };
   }
@@ -1454,9 +1460,40 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
                       'staff_member_edit_madrasa_education',
                     ),
                     controller: _madrasaController,
-                    label: 'Madrasa Education',
+                    label: 'Madrasa Educational Qualification',
                     icon: Icons.menu_book_rounded,
                     hint: 'e.g. 7th class, 10th class, None',
+                  ),
+                  AbsorbPointer(
+                    absorbing: _saving || _reloading,
+                    child: Opacity(
+                      opacity: (_saving || _reloading) ? 0.65 : 1.0,
+                      child: TriStateBooleanField(
+                        fieldKey:
+                            'staff_member_edit_wants_competitive_exam_training',
+                        label:
+                            'Do you want training for competitive examinations?',
+                        value: _wantsCompetitiveExamTraining,
+                        onSelectChoice: (choice) {
+                          setState(() {
+                            _wantsCompetitiveExamTraining =
+                                _wantsCompetitiveExamTraining == choice
+                                ? null
+                                : choice;
+                          });
+                        },
+                      ),
+                    ),
+                  ),
+                  const Padding(
+                    padding: EdgeInsets.only(top: 6, left: 2),
+                    child: Text(
+                      'PSC, Entrance, and other competitive examinations',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Color(0xFF6B7280),
+                      ),
+                    ),
                   ),
                 ],
               ),

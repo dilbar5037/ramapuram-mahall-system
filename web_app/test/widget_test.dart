@@ -1346,7 +1346,7 @@ void main() {
       expect(find.text('Educational Qualification'), findsOneWidget);
       expect(find.text('Education Status'), findsNothing);
       expect(find.text('Occupation'), findsOneWidget);
-      expect(find.text('Madrasa Education'), findsOneWidget);
+      expect(find.text('Madrasa Educational Qualification'), findsOneWidget);
     },
   );
 
@@ -1421,7 +1421,7 @@ void main() {
       expect(find.text('Educational Qualification'), findsOneWidget);
       expect(find.text('Education status'), findsOneWidget);
       expect(find.text('Occupation'), findsOneWidget);
-      expect(find.text('Madrasa education'), findsOneWidget);
+      expect(find.text('Madrasa Educational Qualification'), findsOneWidget);
       expect(find.text('Save Member'), findsNothing);
       expect(find.text('Update Member'), findsNothing);
       expect(find.byType(TextFormField), findsNothing);
@@ -19222,6 +19222,293 @@ void main() {
       expect(deleteCalls.single['values']['expected_row_version'], 2);
       expect(find.text('New Replacement Head'), findsNothing);
       expect(find.text('Fathima'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'MemberFormPage renames Madrasa Educational Qualification, saves competitive exam training Yes/No/null cleanly, and preserves untouched null',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        MemberFormPage.testVersionedSaveHandler = null;
+      });
+
+      final savedPayloads = <Map<String, dynamic>>[];
+      var rowVersion = 1;
+      MemberFormPage.testVersionedSaveHandler = (
+        payload, {
+        required isEdit,
+        recordId,
+        expectedRowVersion,
+      }) async {
+        savedPayloads.add(Map<String, dynamic>.from(payload));
+        rowVersion += 1;
+        return {'id': recordId, 'row_version': rowVersion};
+      };
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('member-exam-training-form'),
+          home: MemberFormPage(
+            houseId: 'house-exam-1',
+            initialHouseStatus: 'draft',
+            existingMember: {
+              'id': 'member-exam-1',
+              'full_name': 'Amina Student',
+              'gender': 'Female',
+              'relation': 'Daughter',
+              'row_version': 1,
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Madrasa Educational Qualification', findRichText: true),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Madrasa Education', findRichText: true),
+        findsNothing,
+      );
+      expect(
+        find.text('Do you want training for competitive examinations?'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('PSC, Entrance, and other competitive examinations'),
+        findsOneWidget,
+      );
+      expect(savedPayloads, isEmpty);
+
+      final yesBtn = find.byKey(
+        const ValueKey('member_wants_competitive_exam_training_yes'),
+      );
+      final noBtn = find.byKey(
+        const ValueKey('member_wants_competitive_exam_training_no'),
+      );
+      await tester.ensureVisible(yesBtn);
+      await tester.tap(yesBtn);
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pumpAndSettle();
+
+      expect(savedPayloads, hasLength(1));
+      expect(savedPayloads.last, {'wants_competitive_exam_training': true});
+
+      await tester.tap(noBtn);
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pumpAndSettle();
+
+      expect(savedPayloads, hasLength(2));
+      expect(savedPayloads.last, {'wants_competitive_exam_training': false});
+
+      // Tapping active 'No' clears back to null cleanly
+      await tester.tap(noBtn);
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pumpAndSettle();
+
+      expect(savedPayloads, hasLength(3));
+      expect(savedPayloads.last, {'wants_competitive_exam_training': null});
+    },
+  );
+
+  testWidgets(
+    'StaffMemberEditPage hydrates and updates wants_competitive_exam_training cleanly alongside Madrasa Educational Qualification',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final capturedCalls = <Map<String, dynamic>>[];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('staff-edit-exam-training'),
+          home: StaffMemberEditPage(
+            houseId: 'house-staff-exam',
+            mahallHouseNumber: 'M-500',
+            householdStatus: 'approved',
+            initialMember: const {
+              'id': 'member-staff-exam',
+              'house_id': 'house-staff-exam',
+              'full_name': 'Salman Student',
+              'gender': 'Male',
+              'relation': 'Son',
+              'madrasa_education': '10th',
+              'wants_competitive_exam_training': false,
+              'row_version': 4,
+            },
+            onSave: (payload) async {
+              capturedCalls.add(Map<String, dynamic>.from(payload));
+              final updates = Map<String, dynamic>.from(
+                payload['updates'] as Map,
+              );
+              return {
+                'member': {
+                  'id': payload['member_id'],
+                  'house_id': payload['house_id'],
+                  'full_name': 'Salman Student',
+                  'gender': 'Male',
+                  'relation': 'Son',
+                  'madrasa_education': '10th',
+                  'wants_competitive_exam_training':
+                      updates['wants_competitive_exam_training'],
+                  'row_version': (payload['expected_row_version'] as int) + 1,
+                },
+              };
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final yesBtn = find.byKey(
+        const ValueKey(
+          'staff_member_edit_wants_competitive_exam_training_yes',
+        ),
+      );
+      await tester.ensureVisible(yesBtn);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Madrasa Educational Qualification', findRichText: true),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Madrasa Education', findRichText: true),
+        findsNothing,
+      );
+      expect(
+        find.text('Do you want training for competitive examinations?'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('PSC, Entrance, and other competitive examinations'),
+        findsOneWidget,
+      );
+
+      await tester.tap(yesBtn);
+      await tester.pump();
+
+      await tester.tap(
+        find.byKey(const ValueKey('staff_member_edit_save_button')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(capturedCalls, hasLength(1));
+      expect(capturedCalls.single['expected_row_version'], 4);
+      expect(capturedCalls.single['updates'], {
+        'wants_competitive_exam_training': true,
+      });
+    },
+  );
+
+  testWidgets(
+    'StaffMemberDetailPage renders Madrasa Educational Qualification and Competitive Examination Training Yes/No/Not specified',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() => StaffHouseholdManagementPage.testApiHandler = null);
+
+      StaffHouseholdManagementPage.testApiHandler = (action, values) async {
+        if (action == 'get_household') {
+          return {
+            'household': {
+              'id': 'house-detail-exam',
+              'mahall_house_number': 'M-500',
+              'status': 'approved',
+              'is_approved': true,
+            },
+            'details': {
+              'house_id': 'house-detail-exam',
+              'head_name': 'Exam Head',
+              'house_name': 'Scholar House',
+              'phone_number': '9876543210',
+              'expected_member_count': 2,
+              'row_version': 2,
+            },
+            'members': [
+              {
+                'id': 'm-exam-yes',
+                'full_name': 'Exam Head',
+                'gender': 'Male',
+                'relation': 'Head',
+                'madrasa_education': '7th Standard',
+                'wants_competitive_exam_training': true,
+                'row_version': 1,
+              },
+              {
+                'id': 'm-exam-no',
+                'full_name': 'Exam Daughter',
+                'gender': 'Female',
+                'relation': 'Daughter',
+                'madrasa_education': '10th',
+                'wants_competitive_exam_training': false,
+                'row_version': 1,
+              },
+              {
+                'id': 'm-exam-null',
+                'full_name': 'Exam Son',
+                'gender': 'Male',
+                'relation': 'Son',
+                'madrasa_education': '5th',
+                'wants_competitive_exam_training': null,
+                'row_version': 1,
+              },
+            ],
+            'completeness': {
+              'expected_member_count': 3,
+              'actual_member_count': 3,
+              'head_member_count': 1,
+              'has_head_member': true,
+            },
+          };
+        }
+        return {};
+      };
+
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('detail-exam-training'),
+          home: StaffHouseholdManagementPage.buildStaffHouseholdDetailPage(
+            household: const {
+              'id': 'house-detail-exam',
+              'mahall_house_number': 'M-500',
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Exam Head').last);
+      await tester.pumpAndSettle();
+      expect(find.text('Madrasa Educational Qualification'), findsOneWidget);
+      expect(find.text('Competitive Examination Training'), findsOneWidget);
+      expect(find.text('Yes'), findsWidgets);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Exam Daughter').last);
+      await tester.pumpAndSettle();
+      expect(find.text('Madrasa Educational Qualification'), findsOneWidget);
+      expect(find.text('Competitive Examination Training'), findsOneWidget);
+      expect(find.text('No'), findsWidgets);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Exam Son').last);
+      await tester.pumpAndSettle();
+      expect(find.text('Madrasa Educational Qualification'), findsOneWidget);
+      expect(find.text('Competitive Examination Training'), findsOneWidget);
+      expect(find.text('Not answered'), findsWidgets);
     },
   );
 }

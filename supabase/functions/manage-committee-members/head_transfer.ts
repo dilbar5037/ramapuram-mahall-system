@@ -430,6 +430,7 @@ export const HEALTH_BOOLEAN_FIELDS = [
 export const ADDITIONAL_BOOLEAN_FIELDS = [
   "is_orphan_under_18",
   "interested_in_blood_donation",
+  "wants_competitive_exam_training",
 ] as const;
 
 export const ALLOWED_GENDERS = ["Male", "Female", "Other"] as const;
@@ -479,6 +480,7 @@ const LEGACY_HEAD_ALLOWED_KEYS = new Set<string>([
   "is_orphan_under_18",
   "blood_group",
   "interested_in_blood_donation",
+  "wants_competitive_exam_training",
   "remarks",
 ]);
 

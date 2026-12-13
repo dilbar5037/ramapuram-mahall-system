@@ -4523,8 +4523,14 @@ class _StaffMemberDetailPageState extends State<_StaffMemberDetailPage> {
                               ),
                           ],
                           _InfoRow(
-                            label: 'Madrasa education',
+                            label: 'Madrasa Educational Qualification',
                             value: _display(_member['madrasa_education']),
+                          ),
+                          _InfoRow(
+                            label: 'Competitive Examination Training',
+                            value: _triStateLabel(
+                              _member['wants_competitive_exam_training'],
+                            ),
                           ),
                         ],
                       ),
@@ -5037,6 +5043,7 @@ class _AddLegacyApprovedMemberDialogState
   String? _bloodGroup;
   bool? _isOrphanUnder18;
   bool? _interestedInBloodDonation;
+  bool? _wantsCompetitiveExamTraining;
   String? _inlineHealthError;
 
   @override
@@ -5437,8 +5444,32 @@ class _AddLegacyApprovedMemberDialogState
                 TextFormField(
                   controller: _madrasaController,
                   decoration: const InputDecoration(
-                    labelText: 'Madrasa Education (Optional)',
+                    labelText: 'Madrasa Educational Qualification (Optional)',
                     border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TriStateBooleanField(
+                  fieldKey: 'legacy_member_wants_competitive_exam_training',
+                  label: 'Do you want training for competitive examinations?',
+                  value: _wantsCompetitiveExamTraining,
+                  onSelectChoice: (choice) {
+                    setState(() {
+                      _wantsCompetitiveExamTraining =
+                          _wantsCompetitiveExamTraining == choice
+                          ? null
+                          : choice;
+                    });
+                  },
+                ),
+                const Padding(
+                  padding: EdgeInsets.only(top: 6, left: 2),
+                  child: Text(
+                    'PSC, Entrance, and other competitive examinations',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: Color(0xFF6B7280),
+                    ),
                   ),
                 ),
                 const SizedBox(height: 14),
@@ -5608,6 +5639,9 @@ class _AddLegacyApprovedMemberDialogState
                   ? optText(_occupationDetailsController)
                   : null,
               'madrasa_education': optText(_madrasaController),
+              if (_wantsCompetitiveExamTraining != null)
+                'wants_competitive_exam_training':
+                    _wantsCompetitiveExamTraining,
               ..._healthController.toPayload(),
               'blood_group': _bloodGroup,
               'interested_in_blood_donation': _interestedInBloodDonation,

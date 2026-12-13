@@ -624,6 +624,12 @@ function mapStaffMemberUpdateRpcError(
         400,
       );
     }
+    if (msgLower.includes("wants_competitive_exam_training")) {
+      return jsonErr(
+        "'wants_competitive_exam_training' must be a boolean or null.",
+        400,
+      );
+    }
     return jsonErr("Invalid member update values provided.", 400);
   }
   if (code === "23514") {
@@ -845,7 +851,7 @@ function isPhoneUpdateRetryMatch(
 }
 
 const MEMBER_SELECT_COLUMNS =
-  "id, house_id, full_name, gender, age, relation, marital_status, education, education_details, education_status, occupation, occupation_details, madrasa_education, disease, is_bedridden, has_cancer, has_kidney_disease, has_serious_illness, has_disability_over_40_percent, has_other_health_condition, other_health_condition_details, is_orphan_under_18, blood_group, interested_in_blood_donation, remarks, date_of_birth, row_version";
+  "id, house_id, full_name, gender, age, relation, marital_status, education, education_details, education_status, occupation, occupation_details, madrasa_education, disease, is_bedridden, has_cancer, has_kidney_disease, has_serious_illness, has_disability_over_40_percent, has_other_health_condition, other_health_condition_details, is_orphan_under_18, blood_group, interested_in_blood_donation, wants_competitive_exam_training, remarks, date_of_birth, row_version";
 
 const MAX_EXPECTED_MEMBER_COUNT = 2147483647;
 

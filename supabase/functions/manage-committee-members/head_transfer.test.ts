@@ -1556,3 +1556,76 @@ Deno.test("head delete & replace: Edge Function index.ts and 20261214000000 migr
   assert.equal(migrationSql.includes("set search_path = ''"), true);
   assert.equal(/pg_catalog\s*\.\s*(greatest|least|position)\s*\(/i.test(migrationSql), false);
 });
+
+Deno.test("wants_competitive_exam_training: legacy member payload accepts true/false/null and rejects non-booleans", () => {
+  for (const val of [true, false, null] as const) {
+    const okResult = validateAndSanitizeLegacyMemberPayload(
+      {
+        full_name: "Salman Student",
+        gender: "Male",
+        relation: "Son",
+        wants_competitive_exam_training: val,
+      },
+      { requireHead: false },
+    );
+    assert.equal(okResult.ok, true);
+    if (okResult.ok) {
+      assert.equal(okResult.payload.wants_competitive_exam_training, val);
+    }
+  }
+
+  for (const invalidVal of ["yes", 1, "true"] as const) {
+    const badResult = validateAndSanitizeLegacyMemberPayload(
+      {
+        full_name: "Salman Student",
+        gender: "Male",
+        relation: "Son",
+        wants_competitive_exam_training: invalidVal,
+      },
+      { requireHead: false },
+    );
+    assert.equal(badResult.ok, false);
+  }
+});
+
+Deno.test("wants_competitive_exam_training: Edge Function index.ts and 20261214120000 migration contracts", () => {
+  const indexSource = Deno.readTextFileSync(
+    new URL("./index.ts", import.meta.url),
+  );
+  const headTransferSource = Deno.readTextFileSync(
+    new URL("./head_transfer.ts", import.meta.url),
+  );
+  const migrationSql = Deno.readTextFileSync(
+    new URL(
+      "../../migrations/20261214120000_add_competitive_exam_training.sql",
+      import.meta.url,
+    ),
+  );
+
+  assert.equal(
+    headTransferSource.includes('"wants_competitive_exam_training",'),
+    true,
+  );
+  assert.equal(
+    indexSource.includes("interested_in_blood_donation, wants_competitive_exam_training, remarks"),
+    true,
+  );
+  assert.equal(
+    indexSource.includes('msgLower.includes("wants_competitive_exam_training")'),
+    true,
+  );
+  assert.equal(
+    migrationSql.includes("add column if not exists wants_competitive_exam_training boolean;"),
+    true,
+  );
+  assert.equal(
+    migrationSql.includes("wants_competitive_exam_training must be boolean or null"),
+    true,
+  );
+  assert.equal(
+    migrationSql.includes("p_replace_existing_head boolean default false"),
+    true,
+  );
+  assert.equal(migrationSql.includes("set search_path = ''"), true);
+  assert.equal(/pg_catalog\s*\.\s*(greatest|least|position)\s*\(/i.test(migrationSql), false);
+});

@@ -125,7 +125,8 @@ class _MemberFormPageState extends State<MemberFormPage> {
       'is_bedridden, has_cancer, has_kidney_disease, has_serious_illness, '
       'has_disability_over_40_percent, has_other_health_condition, '
       'other_health_condition_details, is_orphan_under_18, blood_group, '
-      'interested_in_blood_donation, remarks, row_version, updated_at';
+      'interested_in_blood_donation, wants_competitive_exam_training, '
+      'remarks, row_version, updated_at';
 
   static const List<String> _mutableFieldKeys = [
     'full_name',
@@ -150,6 +151,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
     'is_orphan_under_18',
     'blood_group',
     'interested_in_blood_donation',
+    'wants_competitive_exam_training',
     'remarks',
   ];
 
@@ -174,8 +176,9 @@ class _MemberFormPageState extends State<MemberFormPage> {
   final _occupationDetailsController = TextEditingController();
   String? _loadedRawOccupation;
 
-  // ── Religious ─────────────────────────────────────────────
+  // ── Religious & Training ───────────────────────────────────
   final _madrasaController = TextEditingController();
+  bool? _wantsCompetitiveExamTraining;
 
   // ── Health ───────────────────────────────────────────────
   late HealthConditionsController _healthController;
@@ -772,6 +775,9 @@ class _MemberFormPageState extends State<MemberFormPage> {
       _interestedInBloodDonation = _parseTriState(
         m['interested_in_blood_donation'],
       );
+      _wantsCompetitiveExamTraining = _parseTriState(
+        m['wants_competitive_exam_training'],
+      );
 
       _madrasaController.text = m['madrasa_education']?.toString() ?? '';
       _loadedRawEducation = _cleanText(m['education']);
@@ -912,6 +918,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
       'is_orphan_under_18': _isOrphanUnder18,
       'blood_group': _bloodGroup,
       'interested_in_blood_donation': _interestedInBloodDonation,
+      'wants_competitive_exam_training': _wantsCompetitiveExamTraining,
       'remarks': _cleanText(_remarksController.text),
     };
   }
@@ -1675,7 +1682,8 @@ class _MemberFormPageState extends State<MemberFormPage> {
         'has_disability_over_40_percent' ||
         'has_other_health_condition' ||
         'is_orphan_under_18' ||
-        'interested_in_blood_donation' => _parseTriState(row[key]),
+        'interested_in_blood_donation' ||
+        'wants_competitive_exam_training' => _parseTriState(row[key]),
         _ => _cleanText(row[key]),
       };
       if (rowValue != baseline[key]) return true;
@@ -3702,10 +3710,35 @@ class _MemberFormPageState extends State<MemberFormPage> {
                         ],
                         _field(
                           controller: _madrasaController,
-                          label: 'Madrasa Education',
+                          label: 'Madrasa Educational Qualification',
                           icon: Icons.menu_book_rounded,
                           hint: 'e.g. 7th class, 10th class, None',
                           textCapitalization: TextCapitalization.words,
+                        ),
+                        TriStateBooleanField(
+                          fieldKey: 'member_wants_competitive_exam_training',
+                          label:
+                              'Do you want training for competitive examinations?',
+                          value: _wantsCompetitiveExamTraining,
+                          onSelectChoice: (choice) {
+                            setState(() {
+                              _wantsCompetitiveExamTraining =
+                                  _wantsCompetitiveExamTraining == choice
+                                  ? null
+                                  : choice;
+                            });
+                            _onSelectionChanged();
+                          },
+                        ),
+                        const Padding(
+                          padding: EdgeInsets.only(top: 6, left: 2),
+                          child: Text(
+                            'PSC, Entrance, and other competitive examinations',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: Color(0xFF6B7280),
+                            ),
+                          ),
                         ),
                       ],
                     ),
