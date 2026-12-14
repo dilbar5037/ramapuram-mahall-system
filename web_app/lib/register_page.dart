@@ -3,6 +3,11 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'main.dart';
 
 class RegisterPage extends StatefulWidget {
+  /// Visible for testing: mock handler for `register-household` invocation.
+  @visibleForTesting
+  static Future<Map<String, dynamic>> Function(Map<String, dynamic> body)?
+  testRegisterHandler;
+
   const RegisterPage({super.key});
 
   @override
@@ -15,6 +20,8 @@ class _RegisterPageState extends State<RegisterPage> {
   final _rePhoneController = TextEditingController();
   final _passwordController = TextEditingController();
   final _confirmPasswordController = TextEditingController();
+  final _securityAnswer1Controller = TextEditingController();
+  final _securityAnswer2Controller = TextEditingController();
   bool _loading = false;
   bool _obscurePassword = true;
   bool _obscureConfirmPassword = true;
@@ -26,6 +33,8 @@ class _RegisterPageState extends State<RegisterPage> {
     _rePhoneController.dispose();
     _passwordController.dispose();
     _confirmPasswordController.dispose();
+    _securityAnswer1Controller.dispose();
+    _securityAnswer2Controller.dispose();
     super.dispose();
   }
 
@@ -90,19 +99,57 @@ class _RegisterPageState extends State<RegisterPage> {
       return;
     }
 
+    final ans1 = _securityAnswer1Controller.text.trim();
+    final ans2 = _securityAnswer2Controller.text.trim();
+    if (ans1.isNotEmpty || ans2.isNotEmpty) {
+      if (ans1.isEmpty || ans2.isEmpty) {
+        _showSnack(
+          'Please answer both password recovery questions or leave both blank',
+          isError: true,
+        );
+        return;
+      }
+      if (ans1.length < 2 ||
+          ans1.length > 100 ||
+          ans2.length < 2 ||
+          ans2.length > 100) {
+        _showSnack(
+          'Security answers must be between 2 and 100 characters long',
+          isError: true,
+        );
+        return;
+      }
+    }
+
     setState(() => _loading = true);
 
     try {
+      final payload = <String, dynamic>{
+        'mahall_house_number': mahallNumber,
+        'phone_number': phone,
+        'password': password,
+        'confirm_password': confirmPassword,
+        if (ans1.isNotEmpty && ans2.isNotEmpty) ...{
+          'security_answer_1': ans1,
+          'security_answer_2': ans2,
+        },
+      };
+
+      if (RegisterPage.testRegisterHandler != null) {
+        await RegisterPage.testRegisterHandler!(payload);
+        if (!mounted) return;
+        _showSnack(
+          'Registration successful! Your details save automatically, and your household moves to Pending review automatically once all required details and family members are entered.',
+          isError: false,
+        );
+        return;
+      }
+
       final client = Supabase.instance.client;
 
       final response = await client.functions.invoke(
         'register-household',
-        body: {
-          'mahall_house_number': mahallNumber,
-          'phone_number': phone,
-          'password': password,
-          'confirm_password': confirmPassword,
-        },
+        body: payload,
       );
 
       final data = response.data;
@@ -335,7 +382,72 @@ class _RegisterPageState extends State<RegisterPage> {
                         ),
                       ),
                     ),
-                    const SizedBox(height: 24),
+                    const SizedBox(height: 20),
+
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF9FAFB),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0xFFE5E7EB)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          const Text(
+                            'Password Recovery Questions (Optional)',
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFF1B5E20),
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          const Text(
+                            'Used to reset your password anytime without waiting for committee approval.',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: Color(0xFF6B7280),
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          TextFormField(
+                            key: const ValueKey('register_security_answer_1'),
+                            controller: _securityAnswer1Controller,
+                            maxLength: 100,
+                            decoration: InputDecoration(
+                              labelText: 'What is your favourite car?',
+                              counterText: '',
+                              prefixIcon: const Icon(
+                                Icons.directions_car_outlined,
+                                color: Color(0xFF2E7D32),
+                              ),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          TextFormField(
+                            key: const ValueKey('register_security_answer_2'),
+                            controller: _securityAnswer2Controller,
+                            maxLength: 100,
+                            decoration: InputDecoration(
+                              labelText: 'What is your favourite food?',
+                              counterText: '',
+                              prefixIcon: const Icon(
+                                Icons.restaurant_outlined,
+                                color: Color(0xFF2E7D32),
+                              ),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 20),
 
                     const Text(
                       'After claiming your house, your household details save automatically and move to Pending review automatically once all required details and family members are entered.',

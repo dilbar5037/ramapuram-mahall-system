@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'package:web_app/backup_export_service.dart';
+import 'package:web_app/forgot_password_page.dart';
 import 'package:web_app/home_page.dart';
 import 'package:web_app/household_head_transfer_dialog.dart';
 import 'package:web_app/household_population_progress_card.dart';
@@ -25,6 +26,7 @@ import 'package:web_app/staff_household_details_edit_page.dart';
 import 'package:web_app/staff_household_management_page.dart';
 import 'package:web_app/staff_login_page.dart';
 import 'package:web_app/staff_member_edit_page.dart';
+import 'package:web_app/staff_password_reset_requests_page.dart';
 
 void main() {
   Future<void> selectDropdownByKey(
@@ -19948,6 +19950,715 @@ void main() {
       await tester.tap(find.text('Detail Head').last);
       await tester.pumpAndSettle();
       expect(find.text('Unmarried After 30 Years of Age'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'LoginPage shows Forgot Password? and navigates to ForgotPasswordPage with typed phone',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(const MaterialApp(home: LoginPage()));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byType(TextFormField).first,
+        '9876543210',
+      );
+      final forgotBtn = find.byKey(
+        const ValueKey('resident_forgot_password_button'),
+      );
+      expect(forgotBtn, findsOneWidget);
+      expect(find.text('Forgot Password?'), findsOneWidget);
+
+      await tester.tap(forgotBtn);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Reset Resident Password'), findsOneWidget);
+      expect(find.text('9876543210'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'ForgotPasswordPage checks account recovery and completes instant security questions reset',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() => ForgotPasswordPage.testApiHandler = null);
+
+      final calls = <Map<String, dynamic>>[];
+      ForgotPasswordPage.testApiHandler = (action, body) async {
+        calls.add({'action': action, 'body': Map<String, dynamic>.from(body)});
+        if (action == 'check_account_recovery') {
+          return {
+            'can_use_security_questions': true,
+            'has_active_request': false,
+            'active_request_status': null,
+            'code_expires_at': null,
+          };
+        }
+        return {'success': true};
+      };
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => const ForgotPasswordPage(),
+                    ),
+                  );
+                },
+                child: const Text('Open'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const ValueKey('forgot_pw_phone_field')),
+        '9876543210',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('forgot_pw_house_number_field')),
+        'mh-104',
+      );
+      await tester.tap(find.byKey(const ValueKey('forgot_pw_continue_button')));
+      await tester.pumpAndSettle();
+
+      expect(calls.single['action'], 'check_account_recovery');
+      expect(calls.single['body']['phone_number'], '9876543210');
+      expect(calls.single['body']['house_number'], 'MH-104');
+
+      expect(find.text('What is your favourite car?'), findsOneWidget);
+      expect(find.text('What is your favourite food?'), findsOneWidget);
+
+      // Validation check: short password shows inline error without calling API
+      await tester.enterText(
+        find.byKey(const ValueKey('forgot_pw_answer_1_field')),
+        'Innova',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('forgot_pw_answer_2_field')),
+        'Biriyani',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('forgot_pw_sq_new_password_field')),
+        '123',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('forgot_pw_sq_confirm_password_field')),
+        '123',
+      );
+      await tester.tap(find.byKey(const ValueKey('forgot_pw_sq_submit_button')));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('New password must be between 6 and 72 characters long.'),
+        findsOneWidget,
+      );
+      expect(calls, hasLength(1));
+
+      // Valid submission
+      await tester.enterText(
+        find.byKey(const ValueKey('forgot_pw_sq_new_password_field')),
+        'newPass123',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('forgot_pw_sq_confirm_password_field')),
+        'newPass123',
+      );
+      await tester.tap(find.byKey(const ValueKey('forgot_pw_sq_submit_button')));
+      await tester.pumpAndSettle();
+
+      expect(calls, hasLength(2));
+      expect(calls.last['action'], 'reset_with_security_questions');
+      expect(calls.last['body']['answer_1'], 'Innova');
+      expect(calls.last['body']['answer_2'], 'Biriyani');
+      expect(calls.last['body']['new_password'], 'newPass123');
+      // Returned to previous route on success
+      expect(find.text('Open'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'ForgotPasswordPage handles missing security questions -> request_committee_reset -> reset_with_committee_code',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() => ForgotPasswordPage.testApiHandler = null);
+
+      var checkCount = 0;
+      final calls = <Map<String, dynamic>>[];
+      ForgotPasswordPage.testApiHandler = (action, body) async {
+        calls.add({'action': action, 'body': Map<String, dynamic>.from(body)});
+        if (action == 'check_account_recovery') {
+          checkCount += 1;
+          if (checkCount == 1) {
+            return {
+              'can_use_security_questions': false,
+              'has_active_request': false,
+              'active_request_status': null,
+              'code_expires_at': null,
+            };
+          }
+          return {
+            'can_use_security_questions': false,
+            'has_active_request': true,
+            'active_request_status': 'code_issued',
+            'code_expires_at': '2026-12-14T16:30:00.000Z',
+          };
+        }
+        if (action == 'request_committee_reset') {
+          return {
+            'success': true,
+            'request_id': 'req-123',
+            'status': 'pending',
+          };
+        }
+        return {'success': true};
+      };
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => const ForgotPasswordPage(),
+                    ),
+                  );
+                },
+                child: const Text('Go'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Go'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const ValueKey('forgot_pw_phone_field')),
+        '9876500001',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('forgot_pw_house_number_field')),
+        'M-202',
+      );
+      await tester.tap(find.byKey(const ValueKey('forgot_pw_continue_button')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.textContaining('Security questions are not set up'),
+        findsOneWidget,
+      );
+
+      final requestBtn = find.byKey(
+        const ValueKey('forgot_pw_request_committee_button'),
+      );
+      await tester.ensureVisible(requestBtn);
+      await tester.tap(requestBtn);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Request Sent to Mahall Committee'), findsOneWidget);
+      expect(calls.last['action'], 'request_committee_reset');
+
+      // Refresh moves to code_issued and reveals 6-digit code form
+      await tester.tap(
+        find.byKey(const ValueKey('forgot_pw_refresh_status_button')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('forgot_pw_code_field')), findsOneWidget);
+      await tester.enterText(
+        find.byKey(const ValueKey('forgot_pw_code_field')),
+        '654321',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('forgot_pw_code_new_password_field')),
+        'committeeNewPass9',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('forgot_pw_code_confirm_password_field')),
+        'committeeNewPass9',
+      );
+      await tester.tap(find.byKey(const ValueKey('forgot_pw_code_submit_button')));
+      await tester.pumpAndSettle();
+
+      expect(calls.last['action'], 'reset_with_committee_code');
+      expect(calls.last['body']['code'], '654321');
+      expect(calls.last['body']['new_password'], 'committeeNewPass9');
+      expect(find.text('Go'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'RegisterPage validates partial security questions and submits security_answer_1 and security_answer_2 when both are provided',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() => RegisterPage.testRegisterHandler = null);
+
+      final submittedPayloads = <Map<String, dynamic>>[];
+      RegisterPage.testRegisterHandler = (body) async {
+        submittedPayloads.add(Map<String, dynamic>.from(body));
+        return {'success': true, 'house_id': 'house-reg-1'};
+      };
+
+      await tester.pumpWidget(const MaterialApp(home: RegisterPage()));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Password Recovery Questions (Optional)'),
+        findsOneWidget,
+      );
+      expect(find.text('What is your favourite car?'), findsOneWidget);
+      expect(find.text('What is your favourite food?'), findsOneWidget);
+
+      await tester.enterText(find.byType(TextFormField).at(0), 'M-401');
+      await tester.enterText(find.byType(TextFormField).at(1), '9876543210');
+      await tester.enterText(find.byType(TextFormField).at(2), '9876543210');
+      await tester.enterText(find.byType(TextFormField).at(3), 'secret123');
+      await tester.enterText(find.byType(TextFormField).at(4), 'secret123');
+
+      // Only answering Q1 rejects submission cleanly
+      await tester.enterText(
+        find.byKey(const ValueKey('register_security_answer_1')),
+        'Swift',
+      );
+      final submitBtn = find.text('Register & Claim House');
+      await tester.ensureVisible(submitBtn);
+      await tester.tap(submitBtn);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text(
+          'Please answer both password recovery questions or leave both blank',
+        ),
+        findsOneWidget,
+      );
+      expect(submittedPayloads, isEmpty);
+
+      // Answering both sends security_answer_1 and security_answer_2
+      await tester.enterText(
+        find.byKey(const ValueKey('register_security_answer_2')),
+        'Mandi',
+      );
+      await tester.tap(submitBtn);
+      await tester.pumpAndSettle();
+
+      expect(submittedPayloads, hasLength(1));
+      expect(submittedPayloads.single['mahall_house_number'], 'M-401');
+      expect(submittedPayloads.single['phone_number'], '9876543210');
+      expect(submittedPayloads.single['security_answer_1'], 'Swift');
+      expect(submittedPayloads.single['security_answer_2'], 'Mandi');
+    },
+  );
+
+  testWidgets(
+    'HomePage displays recovery status badge and saves security questions via save_security_questions',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        HomePage.testFetchStatusHandler = null;
+        HomePage.testFetchHouseDetailsHandler = null;
+        HomePage.testFetchMemberCountHandler = null;
+        HomePage.testFetchCompletionStatusHandler = null;
+        HomePage.testPasswordRecoveryHandler = null;
+      });
+
+      final recoveryCalls = <Map<String, dynamic>>[];
+      HomePage.testFetchStatusHandler = (_) async => 'draft';
+      HomePage.testFetchHouseDetailsHandler = (_) async => {
+        'id': 'details-sq-1',
+        'house_id': 'house-sq-1',
+        'head_name': 'Kareem',
+        'house_name': 'Rose Villa',
+        'phone_number': '9876543210',
+        'mahall_ward_number': '1',
+        'locality': 'Konganpara',
+        'expected_member_count': 2,
+      };
+      HomePage.testFetchMemberCountHandler = (_) async => 1;
+      HomePage.testFetchCompletionStatusHandler = (_) async => {
+        'household_status': 'draft',
+        'expected_member_count': 2,
+        'actual_member_count': 1,
+        'all_members_entered': false,
+        'incomplete_member_count': 0,
+        'members_valid': true,
+        'head_member_count': 1,
+        'has_head_member': true,
+        'head_member_valid': true,
+        'head_name_matches': true,
+        'household_complete': false,
+        'is_complete': false,
+      };
+      HomePage.testPasswordRecoveryHandler = (action, body) async {
+        recoveryCalls.add({
+          'action': action,
+          'body': Map<String, dynamic>.from(body),
+        });
+        if (action == 'get_recovery_status') {
+          return {'has_security_questions': false, 'updated_at': null};
+        }
+        return {
+          'success': true,
+          'has_security_questions': true,
+          'updated_at': '2026-12-14T14:30:00.000Z',
+        };
+      };
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: HomePage(houseId: 'house-sq-1', houseNumber: 'M-101'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final card = find.byKey(const ValueKey('home_password_recovery_card'));
+      await tester.ensureVisible(card);
+      expect(card, findsOneWidget);
+      expect(find.text('Not Set'), findsOneWidget);
+
+      await tester.tap(card);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('home_security_questions_dialog')),
+        findsOneWidget,
+      );
+      expect(find.text('What is your favourite car?'), findsOneWidget);
+      expect(find.text('What is your favourite food?'), findsOneWidget);
+
+      await tester.enterText(
+        find.byKey(const ValueKey('home_sq_answer_1_field')),
+        'Alto',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('home_sq_answer_2_field')),
+        'Pathiri',
+      );
+      await tester.tap(find.byKey(const ValueKey('home_sq_save_button')));
+      await tester.pumpAndSettle();
+
+      final saveCalls = recoveryCalls
+          .where((c) => c['action'] == 'save_security_questions')
+          .toList();
+      expect(saveCalls, hasLength(1));
+      expect(saveCalls.single['body']['answer_1'], 'Alto');
+      expect(saveCalls.single['body']['answer_2'], 'Pathiri');
+      expect(find.text('Active'), findsOneWidget);
+    },
+  );
+
+  test(
+    'buildWhatsAppResetShareUri formats wa.me/91 URL and rejects invalid phones',
+    () {
+      final uri = buildWhatsAppResetShareUri(
+        phone: '9876543210',
+        houseNumber: 'MH-104',
+        resetCode: '654321',
+        expiresAtLabel: '15:30',
+      );
+      expect(uri, isNotNull);
+      expect(uri!.scheme, 'https');
+      expect(uri.host, 'wa.me');
+      expect(uri.path, '/919876543210');
+      expect(uri.queryParameters['text'], contains('House MH-104'));
+      expect(uri.queryParameters['text'], contains('654321'));
+      expect(uri.queryParameters['text'], contains('30 minutes (until 15:30)'));
+
+      final prefixed = buildWhatsAppResetShareUri(
+        phone: '+91 98765-43210',
+        houseNumber: 'MH-104',
+        resetCode: '112233',
+      );
+      expect(prefixed?.path, '/919876543210');
+
+      expect(
+        buildWhatsAppResetShareUri(
+          phone: '12345',
+          houseNumber: 'MH-104',
+          resetCode: '654321',
+        ),
+        isNull,
+      );
+    },
+  );
+
+  testWidgets(
+    'StaffPasswordResetRequestsPage renders requests, issues 6-digit code with WhatsApp/Copy dialog, and cancels requests',
+    (tester) async {
+      tester.view.physicalSize = const Size(1100, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        StaffPasswordResetRequestsPage.testApiHandler = null;
+        StaffPasswordResetRequestsPage.testLaunchUriHandler = null;
+      });
+
+      final apiCalls = <Map<String, dynamic>>[];
+      final launchedUris = <Uri>[];
+      var pendingStatus = 'pending';
+
+      StaffPasswordResetRequestsPage.testLaunchUriHandler = (uri) async {
+        launchedUris.add(uri);
+        return true;
+      };
+      StaffPasswordResetRequestsPage.testApiHandler = (action, values) async {
+        apiCalls.add({'action': action, 'values': Map<String, dynamic>.from(values)});
+        if (action == 'list_password_reset_requests') {
+          return {
+            'requests': [
+              {
+                'id': 'req-pending-1',
+                'house_id': 'house-1',
+                'house_number': 'MH-101',
+                'head_name': 'Abdul Rahman',
+                'house_name': 'Green Villa',
+                'phone': '9876543210',
+                'status': pendingStatus,
+                'requested_at': '2026-12-14T10:00:00.000Z',
+                'code_expires_at': pendingStatus == 'code_issued'
+                    ? '2026-12-14T10:30:00.000Z'
+                    : null,
+              },
+              {
+                'id': 'req-done-2',
+                'house_id': 'house-2',
+                'house_number': 'MH-102',
+                'head_name': 'Yusuf',
+                'house_name': 'Palm House',
+                'phone': '9876500001',
+                'status': 'completed',
+                'requested_at': '2026-12-13T09:00:00.000Z',
+              },
+            ],
+          };
+        }
+        if (action == 'issue_password_reset_code') {
+          pendingStatus = 'code_issued';
+          return {
+            'request_id': values['request_id'],
+            'house_id': 'house-1',
+            'house_number': 'MH-101',
+            'resident_name': 'Abdul Rahman',
+            'phone': '9876543210',
+            'reset_code': '789456',
+            'code_expires_at': '2026-12-14T10:30:00.000Z',
+          };
+        }
+        if (action == 'cancel_password_reset_request') {
+          pendingStatus = 'cancelled';
+          return {'success': true, 'request_id': values['request_id'], 'status': 'cancelled'};
+        }
+        return {};
+      };
+
+      await tester.pumpWidget(
+        const MaterialApp(home: StaffPasswordResetRequestsPage()),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Active Requests (1)'), findsOneWidget);
+      expect(find.text('Recent History (Last 7 Days · 1)'), findsOneWidget);
+      expect(find.text('House MH-101'), findsOneWidget);
+      expect(find.text('Pending Approval'), findsOneWidget);
+      expect(find.text('Completed'), findsOneWidget);
+
+      // Generate 6-digit code
+      await tester.tap(find.byKey(const ValueKey('issue_reset_code_btn_req-pending-1')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('reset_code_generated_dialog')), findsOneWidget);
+      expect(find.text('789456'), findsOneWidget);
+      expect(find.byKey(const ValueKey('reset_code_copy_button')), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('reset_code_whatsapp_button')));
+      await tester.pumpAndSettle();
+      expect(launchedUris, hasLength(1));
+      expect(launchedUris.single.host, 'wa.me');
+      expect(launchedUris.single.path, '/919876543210');
+      expect(launchedUris.single.queryParameters['text'], contains('789456'));
+
+      await tester.tap(find.byKey(const ValueKey('reset_code_dialog_close_button')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Generate New Code'), findsOneWidget);
+
+      // Cancel active request
+      await tester.tap(find.byKey(const ValueKey('cancel_reset_request_btn_req-pending-1')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('confirm_cancel_reset_request_button')));
+      await tester.pumpAndSettle();
+
+      expect(
+        apiCalls.any(
+          (c) =>
+              c['action'] == 'cancel_password_reset_request' &&
+              c['values']['request_id'] == 'req-pending-1',
+        ),
+        isTrue,
+      );
+      expect(find.text('Cancelled'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'StaffDashboardPage navigates to Password Reset Requests for Admin and Committee roles',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        StaffDashboardPage.testSummaryHandler = null;
+        StaffPasswordResetRequestsPage.testApiHandler = null;
+      });
+
+      StaffDashboardPage.testSummaryHandler = () async => {
+        'summary': {
+          'total_households': 5,
+          'pending_households': 1,
+          'approved_households': 3,
+          'total_members': 18,
+          'committee_accounts': 2,
+        },
+      };
+      StaffPasswordResetRequestsPage.testApiHandler = (action, values) async =>
+          {'requests': []};
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: StaffDashboardPage(
+            profile: StaffProfile(name: 'Committee User', role: 'committee'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final navTile = find.byKey(const ValueKey('staff_password_reset_requests_nav'));
+      expect(navTile, findsOneWidget);
+      await tester.tap(navTile);
+      await tester.pumpAndSettle();
+
+      expect(find.text('No password reset requests'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Staff household detail view proactively issues reset code via issue_password_reset_code with house_id',
+    (tester) async {
+      tester.view.physicalSize = const Size(1100, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() => StaffHouseholdManagementPage.testApiHandler = null);
+
+      final calls = <Map<String, dynamic>>[];
+      StaffHouseholdManagementPage.testApiHandler = (action, values) async {
+        calls.add({'action': action, 'values': Map<String, dynamic>.from(values)});
+        if (action == 'issue_password_reset_code') {
+          return {
+            'request_id': 'req-proactive-1',
+            'house_id': values['house_id'],
+            'house_number': 'MH-888',
+            'resident_name': 'Hameed',
+            'phone': '9876543219',
+            'reset_code': '334455',
+            'code_expires_at': '2026-12-14T15:30:00.000Z',
+          };
+        }
+        return {
+          'household': {
+            'id': 'house-proactive-888',
+            'mahall_house_number': 'MH-888',
+            'status': 'approved',
+            'is_approved': true,
+          },
+          'details': {
+            'id': 'd-888',
+            'house_id': 'house-proactive-888',
+            'head_name': 'Hameed',
+            'house_name': 'Oasis',
+            'phone_number': '9876543219',
+            'expected_member_count': 1,
+            'row_version': 1,
+          },
+          'members': const [
+            {
+              'id': 'm-888',
+              'full_name': 'Hameed',
+              'gender': 'Male',
+              'relation': 'Head',
+              'row_version': 1,
+            },
+          ],
+          'completeness': {
+            'expected_member_count': 1,
+            'actual_member_count': 1,
+            'head_member_count': 1,
+            'has_head_member': true,
+            'head_name_matches': true,
+            'is_complete': true,
+          },
+        };
+      };
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StaffHouseholdManagementPage.buildStaffHouseholdDetailPage(
+            isAdmin: false,
+            household: const {
+              'id': 'house-proactive-888',
+              'mahall_house_number': 'MH-888',
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final issueBtn = find.byKey(
+        const ValueKey('staff_issue_household_reset_code_button'),
+      );
+      await tester.ensureVisible(issueBtn);
+      await tester.tap(issueBtn);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Issue Password Reset Code?'), findsOneWidget);
+      await tester.tap(
+        find.byKey(const ValueKey('confirm_staff_issue_reset_code_button')),
+      );
+      await tester.pumpAndSettle();
+
+      final issueCall = calls.singleWhere(
+        (c) => c['action'] == 'issue_password_reset_code',
+      );
+      expect(issueCall['values']['house_id'], 'house-proactive-888');
+      expect(find.byKey(const ValueKey('reset_code_generated_dialog')), findsOneWidget);
+      expect(find.text('334455'), findsOneWidget);
     },
   );
 }

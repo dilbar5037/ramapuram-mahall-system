@@ -32,6 +32,13 @@ class HomePage extends StatefulWidget {
   static Future<Map<String, dynamic>?> Function(String houseId)?
   testFetchCompletionStatusHandler;
 
+  /// Visible for testing: mock hook for resident password recovery status & updates.
+  @visibleForTesting
+  static Future<Map<String, dynamic>?> Function(
+    String action,
+    Map<String, dynamic> body,
+  )? testPasswordRecoveryHandler;
+
   const HomePage({super.key, required this.houseId, required this.houseNumber});
 
   @override
@@ -50,6 +57,7 @@ class _HomePageState extends State<HomePage> {
   Map<String, dynamic>? _completeness;
   bool _completenessLoading = true;
   bool _completenessFailed = false;
+  bool? _hasSecurityQuestions;
   int _refreshGeneration = 0;
 
   static const _green = Color(0xFF2E7D32);
@@ -79,7 +87,188 @@ class _HomePageState extends State<HomePage> {
       _checkHouseDetails(generation),
       _fetchMemberCount(generation),
       _fetchCompletionStatus(generation),
+      _fetchRecoveryStatus(generation),
     ]);
+  }
+
+  Future<Map<String, dynamic>?> _invokePasswordRecovery(
+    String action,
+    Map<String, dynamic> payload,
+  ) async {
+    final body = <String, dynamic>{'action': action, ...payload};
+    if (HomePage.testPasswordRecoveryHandler != null) {
+      return await HomePage.testPasswordRecoveryHandler!(action, body);
+    }
+    if (HomePage.testFetchStatusHandler != null ||
+        HomePage.testFetchHouseDetailsHandler != null ||
+        HomePage.testFetchMemberCountHandler != null ||
+        HomePage.testFetchCompletionStatusHandler != null) {
+      return null;
+    }
+    try {
+      final response = await Supabase.instance.client.functions.invoke(
+        'password-recovery',
+        body: body,
+      );
+      final data = response.data;
+      if (response.status < 200 || response.status >= 300) {
+        final msg = data is Map && data['error'] is String
+            ? data['error'] as String
+            : 'Request could not be completed.';
+        throw Exception(msg);
+      }
+      return data is Map ? Map<String, dynamic>.from(data) : <String, dynamic>{};
+    } on FunctionException catch (e) {
+      final details = e.details;
+      if (details is Map && details['error'] is String) {
+        throw Exception(details['error'] as String);
+      }
+      throw Exception('Failed to update security questions.');
+    }
+  }
+
+  Future<void> _fetchRecoveryStatus(int generation) async {
+    try {
+      final res = await _invokePasswordRecovery('get_recovery_status', const {});
+      if (!mounted || generation != _refreshGeneration || res == null) return;
+      if (res['has_security_questions'] is bool) {
+        setState(() {
+          _hasSecurityQuestions = res['has_security_questions'] as bool;
+        });
+      }
+    } catch (_) {
+      // Fail silently on transient/offline errors so recovery checks never block dashboard.
+    }
+  }
+
+  Future<void> _showSecurityQuestionsDialog() async {
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (_) => _SecurityQuestionsDialog(
+        hasExistingQuestions: _hasSecurityQuestions == true,
+        onSave: (answer1, answer2) => _invokePasswordRecovery(
+          'save_security_questions',
+          {'answer_1': answer1, 'answer_2': answer2},
+        ),
+      ),
+    );
+
+    if (saved == true && mounted) {
+      setState(() => _hasSecurityQuestions = true);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Password recovery questions saved.'),
+          backgroundColor: _green,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
+  Widget _passwordRecoveryCard() {
+    final hasQuestions = _hasSecurityQuestions;
+    final badgeLabel = hasQuestions == null
+        ? null
+        : (hasQuestions ? 'Active' : 'Not Set');
+    final badgeBg = hasQuestions == true
+        ? const Color(0xFFE8F5E9)
+        : const Color(0xFFFFFBEB);
+    final badgeFg = hasQuestions == true
+        ? const Color(0xFF1B5E20)
+        : const Color(0xFF92400E);
+    final subtitle = hasQuestions == true
+        ? 'Update your 2 security answers for instant password resets'
+        : 'Set 2 security answers so you can reset your password anytime';
+
+    return Card(
+      key: const ValueKey('home_password_recovery_card'),
+      elevation: 0,
+      color: Colors.white,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: const BorderSide(color: Color(0xFFE5E7EB)),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: _showSecurityQuestionsDialog,
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Row(
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFE8F5E9),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(
+                  Icons.security_rounded,
+                  color: _green,
+                  size: 20,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Flexible(
+                          child: Text(
+                            'Password Recovery Questions',
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFF111827),
+                            ),
+                          ),
+                        ),
+                        if (badgeLabel != null) ...[
+                          const SizedBox(width: 8),
+                          Container(
+                            key: const ValueKey('home_recovery_status_badge'),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: badgeBg,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Text(
+                              badgeLabel,
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: badgeFg,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      subtitle,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: Color(0xFF6B7280),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const Icon(
+                Icons.chevron_right_rounded,
+                color: Color(0xFF9CA3AF),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   String? _normalizeHouseholdStatus(dynamic rawStatus) {
@@ -1360,6 +1549,8 @@ class _HomePageState extends State<HomePage> {
             ),
           ),
         ),
+        const SizedBox(height: 16),
+        _passwordRecoveryCard(),
       ],
     );
   }
@@ -1481,6 +1672,9 @@ class _HomePageState extends State<HomePage> {
             }
           },
         ),
+
+        const SizedBox(height: 14),
+        _passwordRecoveryCard(),
       ],
     );
   }
@@ -1550,6 +1744,142 @@ class _HomePageState extends State<HomePage> {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _SecurityQuestionsDialog extends StatefulWidget {
+  final bool hasExistingQuestions;
+  final Future<void> Function(String answer1, String answer2) onSave;
+
+  const _SecurityQuestionsDialog({
+    required this.hasExistingQuestions,
+    required this.onSave,
+  });
+
+  @override
+  State<_SecurityQuestionsDialog> createState() =>
+      _SecurityQuestionsDialogState();
+}
+
+class _SecurityQuestionsDialogState extends State<_SecurityQuestionsDialog> {
+  final _ans1Controller = TextEditingController();
+  final _ans2Controller = TextEditingController();
+  String? _inlineError;
+  bool _saving = false;
+
+  @override
+  void dispose() {
+    _ans1Controller.dispose();
+    _ans2Controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final a1 = _ans1Controller.text.trim();
+    final a2 = _ans2Controller.text.trim();
+    if (a1.length < 2 || a1.length > 100 || a2.length < 2 || a2.length > 100) {
+      setState(() {
+        _inlineError =
+            'Please answer both questions (2 to 100 characters each).';
+      });
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _inlineError = null;
+    });
+    try {
+      await widget.onSave(a1, a2);
+      if (!mounted) return;
+      Navigator.of(context).pop(true);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _inlineError = e.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      key: const ValueKey('home_security_questions_dialog'),
+      title: const Text('Password Recovery Questions'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              widget.hasExistingQuestions
+                  ? 'Enter new answers for both questions to update your recovery settings. Existing answers are never displayed.'
+                  : 'Set answers to both questions so you can reset your password anytime without waiting for committee approval.',
+              style: const TextStyle(fontSize: 13, color: Color(0xFF4B5563)),
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              key: const ValueKey('home_sq_answer_1_field'),
+              controller: _ans1Controller,
+              enabled: !_saving,
+              maxLength: 100,
+              decoration: const InputDecoration(
+                labelText: 'What is your favourite car?',
+                counterText: '',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              key: const ValueKey('home_sq_answer_2_field'),
+              controller: _ans2Controller,
+              enabled: !_saving,
+              maxLength: 100,
+              decoration: const InputDecoration(
+                labelText: 'What is your favourite food?',
+                counterText: '',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            if (_inlineError != null) ...[
+              const SizedBox(height: 10),
+              Text(
+                _inlineError!,
+                style: const TextStyle(
+                  fontSize: 12.5,
+                  color: Color(0xFFC62828),
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.of(context).pop(false),
+          child: const Text('Cancel'),
+        ),
+        ElevatedButton(
+          key: const ValueKey('home_sq_save_button'),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: const Color(0xFF2E7D32),
+            foregroundColor: Colors.white,
+          ),
+          onPressed: _saving ? null : _submit,
+          child: _saving
+              ? const SizedBox(
+                  height: 16,
+                  width: 16,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.white,
+                  ),
+                )
+              : const Text('Save Answers'),
+        ),
+      ],
     );
   }
 }

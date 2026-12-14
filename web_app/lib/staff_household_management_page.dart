@@ -10,6 +10,7 @@ import 'household_head_transfer_dialog.dart';
 import 'household_population_progress_card.dart';
 import 'staff_household_details_edit_page.dart';
 import 'staff_member_edit_page.dart';
+import 'staff_password_reset_requests_page.dart';
 
 class _StaffApiException implements Exception {
   const _StaffApiException(
@@ -1085,6 +1086,7 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
   bool _designatingHead = false;
   bool _transferringHead = false;
   bool _deletingMember = false;
+  bool _issuingResetCode = false;
   bool _showPostTransferRelationReminder = false;
   int _loadRequestSequence = 0;
 
@@ -1097,7 +1099,8 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
       _addingFamilyMember ||
       _designatingHead ||
       _transferringHead ||
-      _deletingMember;
+      _deletingMember ||
+      _issuingResetCode;
 
   static bool _isHeadMemberMap(Map<String, dynamic> m) =>
       (m['relation']?.toString().trim().toLowerCase() ?? '') == 'head';
@@ -1212,6 +1215,72 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
   Future<void> _refresh() async {
     if (_loading || _anyMutationBusy) return;
     await _load();
+  }
+
+  Future<void> _issueHouseholdResetCode(
+    Map<String, dynamic> house,
+    Map<String, dynamic>? details,
+  ) async {
+    if (_loading || _anyMutationBusy) return;
+    final houseNumber =
+        house['mahall_house_number']?.toString().trim() ??
+        (widget.household['mahall_house_number']?.toString().trim() ?? '');
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Issue Password Reset Code?'),
+        content: Text(
+          'Generate a 6-digit password reset code for House $houseNumber? It will be valid for 30 minutes and replaces any previously active code.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            key: const ValueKey('confirm_staff_issue_reset_code_button'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF2E7D32),
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Generate 6-Digit Code'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _issuingResetCode = true);
+    try {
+      final result = await _StaffManagementApi.call(
+        'issue_password_reset_code',
+        values: {'house_id': _houseId},
+      );
+      if (!mounted) return;
+      setState(() => _issuingResetCode = false);
+      await showResetCodeGeneratedDialog(
+        context,
+        houseNumber: result['house_number']?.toString() ?? houseNumber,
+        resetCode: result['reset_code']?.toString() ?? '',
+        residentName:
+            result['resident_name']?.toString() ??
+            details?['head_name']?.toString(),
+        phone:
+            result['phone']?.toString() ?? details?['phone_number']?.toString(),
+        codeExpiresAt: result['code_expires_at']?.toString(),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      _showFeedback(
+        e.toString().replaceFirst('Exception: ', ''),
+        isError: true,
+      );
+    } finally {
+      if (mounted) setState(() => _issuingResetCode = false);
+    }
   }
 
   Future<void> _editHouseholdDetails(
@@ -3393,25 +3462,72 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
                 _InfoCard(
                   title: 'Household details',
                   trailing:
-                      (details != null &&
-                          const {'draft', 'pending', 'approved'}.contains(
-                            house['status']?.toString().trim().toLowerCase() ??
-                                '',
-                          ))
-                      ? TextButton.icon(
-                          key: const ValueKey(
-                            'staff_edit_household_details_button',
-                          ),
-                          onPressed: _loading || _anyMutationBusy
-                              ? null
-                              : () => _editHouseholdDetails(house, details),
-                          icon: const Icon(Icons.edit_outlined, size: 17),
-                          label: const Text('Edit'),
-                          style: TextButton.styleFrom(
-                            foregroundColor: const Color(0xFF2E7D32),
-                            visualDensity: VisualDensity.compact,
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
-                          ),
+                      const {
+                        'draft',
+                        'pending',
+                        'approved',
+                      }.contains(
+                        house['status']?.toString().trim().toLowerCase() ?? '',
+                      )
+                      ? Wrap(
+                          spacing: 4,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            TextButton.icon(
+                              key: const ValueKey(
+                                'staff_issue_household_reset_code_button',
+                              ),
+                              onPressed: _loading || _anyMutationBusy
+                                  ? null
+                                  : () =>
+                                        _issueHouseholdResetCode(house, details),
+                              icon: _issuingResetCode
+                                  ? const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: Color(0xFF2E7D32),
+                                      ),
+                                    )
+                                  : const Icon(
+                                      Icons.lock_reset_rounded,
+                                      size: 17,
+                                    ),
+                              label: Text(
+                                _issuingResetCode
+                                    ? 'Generating...'
+                                    : 'Issue Reset Code',
+                              ),
+                              style: TextButton.styleFrom(
+                                foregroundColor: const Color(0xFF2E7D32),
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                ),
+                              ),
+                            ),
+                            if (details != null)
+                              TextButton.icon(
+                                key: const ValueKey(
+                                  'staff_edit_household_details_button',
+                                ),
+                                onPressed: _loading || _anyMutationBusy
+                                    ? null
+                                    : () =>
+                                          _editHouseholdDetails(house, details),
+                                icon: const Icon(Icons.edit_outlined, size: 17),
+                                label: const Text('Edit'),
+                                style: TextButton.styleFrom(
+                                  foregroundColor: const Color(0xFF2E7D32),
+                                  visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                  ),
+                                ),
+                              ),
+                          ],
                         )
                       : null,
                   children: [

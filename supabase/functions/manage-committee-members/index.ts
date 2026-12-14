@@ -7,6 +7,11 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import {
+  generateSaltHex,
+  generateSixDigitResetCode,
+  hashSecret,
+} from "../_shared/password_recovery_crypto.ts";
+import {
   ADDITIONAL_BOOLEAN_FIELDS,
   type AdminClientForHeadTransfer,
   ALLOWED_BLOOD_GROUPS,
@@ -5398,10 +5403,472 @@ Deno.serve(async (req: Request): Promise<Response> => {
       return jsonOk({ message: "Password updated successfully" });
     }
 
+    case "list_password_reset_requests": {
+      if (!isAdmin && caller.role !== "committee") {
+        return jsonErr(
+          "Forbidden: only active staff can view password reset requests",
+          403,
+        );
+      }
+
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const sevenDaysAgoIso = new Date(
+        nowMs - 7 * 24 * 60 * 60 * 1000,
+      ).toISOString();
+
+      // Auto-expire any past-due issued codes before listing
+      const { error: expireErr } = await adminClient
+        .from("password_reset_requests")
+        .update({
+          status: "expired",
+          code_hash: null,
+          code_salt: null,
+          updated_at: nowIso,
+        })
+        .eq("status", "code_issued")
+        .lte("code_expires_at", nowIso);
+
+      if (expireErr) {
+        console.error(
+          "list_password_reset_requests expire stale:",
+          expireErr.code,
+        );
+      }
+
+      const selectCols =
+        "id, user_id, house_id, status, code_expires_at, code_attempts, issued_by, issued_at, completed_at, cancelled_by, cancelled_at, requested_at, updated_at";
+
+      const [
+        { data: activeRows, error: activeErr },
+        { data: recentRows, error: recentErr },
+      ] = await Promise.all([
+        adminClient
+          .from("password_reset_requests")
+          .select(selectCols)
+          .in("status", ["pending", "code_issued"])
+          .order("requested_at", { ascending: false })
+          .limit(200),
+        adminClient
+          .from("password_reset_requests")
+          .select(selectCols)
+          .in("status", ["completed", "cancelled", "expired"])
+          .gte("requested_at", sevenDaysAgoIso)
+          .order("requested_at", { ascending: false })
+          .limit(100),
+      ]);
+
+      if (activeErr || recentErr) {
+        console.error(
+          "list_password_reset_requests query:",
+          activeErr?.code ?? recentErr?.code,
+        );
+        return jsonErr("Failed to fetch password reset requests", 500);
+      }
+
+      const combinedRows = [...(activeRows ?? []), ...(recentRows ?? [])];
+      if (combinedRows.length === 0) {
+        return jsonOk({ requests: [] });
+      }
+
+      const houseIds = Array.from(
+        new Set(
+          combinedRows
+            .map((r) => String(r.house_id ?? ""))
+            .filter((v) => v.length > 0),
+        ),
+      );
+      const userIds = Array.from(
+        new Set(
+          combinedRows
+            .map((r) => String(r.user_id ?? ""))
+            .filter((v) => v.length > 0),
+        ),
+      );
+
+      const [
+        { data: housesData, error: housesErr },
+        { data: detailsData, error: detailsErr },
+        { data: phonesData, error: phonesErr },
+      ] = await Promise.all([
+        adminClient
+          .from("houses")
+          .select("id, mahall_house_number, phone_number, status")
+          .in("id", houseIds),
+        adminClient
+          .from("house_details")
+          .select("house_id, head_name, house_name, phone_number")
+          .in("house_id", houseIds),
+        adminClient
+          .from("user_phone_identities")
+          .select("user_id, phone_number")
+          .in("user_id", userIds),
+      ]);
+
+      if (housesErr || detailsErr || phonesErr) {
+        console.error(
+          "list_password_reset_requests enrich:",
+          housesErr?.code ?? detailsErr?.code ?? phonesErr?.code,
+        );
+        return jsonErr("Failed to load household reset details", 500);
+      }
+
+      const houseMap = new Map<string, Record<string, unknown>>();
+      for (const h of housesData ?? []) {
+        houseMap.set(String(h.id), h as Record<string, unknown>);
+      }
+      const detailsMap = new Map<string, Record<string, unknown>>();
+      for (const d of detailsData ?? []) {
+        detailsMap.set(String(d.house_id), d as Record<string, unknown>);
+      }
+      const phoneMap = new Map<string, string>();
+      for (const p of phonesData ?? []) {
+        if (typeof p.phone_number === "string") {
+          phoneMap.set(String(p.user_id), p.phone_number);
+        }
+      }
+
+      const requests = combinedRows.map((row) => {
+        const house = houseMap.get(String(row.house_id));
+        const details = detailsMap.get(String(row.house_id));
+        const phone =
+          phoneMap.get(String(row.user_id)) ??
+          (typeof house?.phone_number === "string"
+            ? house.phone_number
+            : null) ??
+          (typeof details?.phone_number === "string"
+            ? details.phone_number
+            : null);
+
+        return {
+          id: row.id,
+          house_id: row.house_id,
+          house_number: house?.mahall_house_number ?? null,
+          head_name: details?.head_name ?? null,
+          house_name: details?.house_name ?? null,
+          phone,
+          status: row.status,
+          requested_at: row.requested_at,
+          code_expires_at: row.code_expires_at ?? null,
+          issued_at: row.issued_at ?? null,
+          completed_at: row.completed_at ?? null,
+          cancelled_at: row.cancelled_at ?? null,
+          code_attempts: row.code_attempts ?? 0,
+        };
+      });
+
+      return jsonOk({ requests });
+    }
+
+    case "issue_password_reset_code": {
+      if (!isAdmin && caller.role !== "committee") {
+        return jsonErr(
+          "Forbidden: only active staff can issue password reset codes",
+          403,
+        );
+      }
+
+      const rawRequestId =
+        typeof body.request_id === "string" ? body.request_id.trim() : "";
+      const rawHouseId =
+        typeof body.house_id === "string" ? body.house_id.trim() : "";
+
+      if (!rawRequestId && !rawHouseId) {
+        return jsonErr("'request_id' or 'house_id' is required", 400);
+      }
+      if (rawRequestId && !UUID_RE.test(rawRequestId)) {
+        return jsonErr("'request_id' must be a valid UUID", 400);
+      }
+      if (rawHouseId && !UUID_RE.test(rawHouseId)) {
+        return jsonErr("'house_id' must be a valid UUID", 400);
+      }
+
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const expiresAt = new Date(nowMs + 30 * 60 * 1000).toISOString();
+
+      type ResetReqRow = {
+        id: string;
+        user_id: string;
+        house_id: string;
+        status: string;
+        code_expires_at: string | null;
+      };
+      let targetHouseId = rawHouseId;
+      let existingRequest: ResetReqRow | null = null;
+
+      if (rawRequestId) {
+        const { data: reqRow, error: reqFetchErr } = await adminClient
+          .from("password_reset_requests")
+          .select("id, user_id, house_id, status, code_expires_at")
+          .eq("id", rawRequestId)
+          .maybeSingle();
+
+        if (reqFetchErr) {
+          console.error(
+            "issue_password_reset_code fetch request:",
+            reqFetchErr.code,
+          );
+          return jsonErr("Failed to load password reset request", 500);
+        }
+        if (!reqRow) {
+          return jsonErr("Password reset request not found", 404);
+        }
+        if (targetHouseId && targetHouseId !== reqRow.house_id) {
+          return jsonErr(
+            "'house_id' does not match the specified reset request",
+            400,
+          );
+        }
+        targetHouseId = String(reqRow.house_id);
+        existingRequest = reqRow as ResetReqRow;
+      }
+
+      const [
+        { data: house, error: houseErr },
+        { data: hhUser, error: hhUserErr },
+        { data: details, error: detailsErr },
+      ] = await Promise.all([
+        adminClient
+          .from("houses")
+          .select("id, mahall_house_number, phone_number, status")
+          .eq("id", targetHouseId)
+          .maybeSingle(),
+        adminClient
+          .from("household_users")
+          .select("user_id, house_id")
+          .eq("house_id", targetHouseId)
+          .maybeSingle(),
+        adminClient
+          .from("house_details")
+          .select("head_name, phone_number")
+          .eq("house_id", targetHouseId)
+          .limit(1)
+          .maybeSingle(),
+      ]);
+
+      if (houseErr || hhUserErr || detailsErr) {
+        console.error(
+          "issue_password_reset_code house lookup:",
+          houseErr?.code ?? hhUserErr?.code ?? detailsErr?.code,
+        );
+        return jsonErr("Failed to verify household account", 500);
+      }
+      if (!house) {
+        return jsonErr("Household not found", 404);
+      }
+      if (!["draft", "pending", "approved"].includes(String(house.status ?? ""))) {
+        return jsonErr(
+          "Password reset codes can only be issued for claimed active households",
+          409,
+        );
+      }
+      if (!hhUser || typeof hhUser.user_id !== "string") {
+        return jsonErr(
+          "This household does not have a registered login account yet",
+          409,
+        );
+      }
+
+      // Expire any past-due issued code on this house cleanly
+      await adminClient
+        .from("password_reset_requests")
+        .update({
+          status: "expired",
+          code_hash: null,
+          code_salt: null,
+          updated_at: nowIso,
+        })
+        .eq("house_id", targetHouseId)
+        .eq("status", "code_issued")
+        .lte("code_expires_at", nowIso);
+
+      if (existingRequest) {
+        const isExpiredAlready =
+          existingRequest.status === "code_issued" &&
+          existingRequest.code_expires_at !== null &&
+          Date.parse(existingRequest.code_expires_at) <= nowMs;
+        if (
+          isExpiredAlready ||
+          !["pending", "code_issued"].includes(existingRequest.status)
+        ) {
+          return jsonErr(
+            "This password reset request is already closed. Issue a new code directly if needed.",
+            409,
+          );
+        }
+      } else {
+        const { data: activeForHouse, error: activeForHouseErr } =
+          await adminClient
+            .from("password_reset_requests")
+            .select("id, user_id, house_id, status, code_expires_at")
+            .eq("house_id", targetHouseId)
+            .in("status", ["pending", "code_issued"])
+            .maybeSingle();
+
+        if (activeForHouseErr) {
+          console.error(
+            "issue_password_reset_code active lookup:",
+            activeForHouseErr.code,
+          );
+          return jsonErr("Failed to check active reset requests", 500);
+        }
+        if (activeForHouse) {
+          existingRequest = activeForHouse as ResetReqRow;
+        }
+      }
+
+      const resetCode = generateSixDigitResetCode();
+      const codeSalt = generateSaltHex();
+      const codeHash = await hashSecret(resetCode, codeSalt);
+
+      let savedRequestId: string;
+      if (existingRequest) {
+        const { error: updateErr } = await adminClient
+          .from("password_reset_requests")
+          .update({
+            status: "code_issued",
+            code_hash: codeHash,
+            code_salt: codeSalt,
+            code_expires_at: expiresAt,
+            code_attempts: 0,
+            issued_by: callerUser.id,
+            issued_at: nowIso,
+            updated_at: nowIso,
+          })
+          .eq("id", existingRequest.id);
+
+        if (updateErr) {
+          console.error(
+            "issue_password_reset_code update:",
+            updateErr.code,
+          );
+          return jsonErr("Failed to issue reset code", 500);
+        }
+        savedRequestId = existingRequest.id;
+      } else {
+        const { data: insertedReq, error: insertErr } = await adminClient
+          .from("password_reset_requests")
+          .insert({
+            user_id: hhUser.user_id,
+            house_id: targetHouseId,
+            status: "code_issued",
+            code_hash: codeHash,
+            code_salt: codeSalt,
+            code_expires_at: expiresAt,
+            code_attempts: 0,
+            issued_by: callerUser.id,
+            issued_at: nowIso,
+            requested_at: nowIso,
+            updated_at: nowIso,
+          })
+          .select("id")
+          .single();
+
+        if (insertErr || !insertedReq) {
+          console.error(
+            "issue_password_reset_code insert:",
+            insertErr?.code,
+          );
+          return jsonErr(
+            insertErr?.code === "23505"
+              ? "An active password reset request already exists for this household. Please refresh and try again."
+              : "Failed to issue reset code",
+            insertErr?.code === "23505" ? 409 : 500,
+          );
+        }
+        savedRequestId = String(insertedReq.id);
+      }
+
+      const { data: phoneId } = await adminClient
+        .from("user_phone_identities")
+        .select("phone_number")
+        .eq("user_id", hhUser.user_id)
+        .maybeSingle();
+
+      const phone =
+        (typeof phoneId?.phone_number === "string"
+          ? phoneId.phone_number
+          : null) ??
+        (typeof house.phone_number === "string" ? house.phone_number : null) ??
+        (typeof details?.phone_number === "string"
+          ? details.phone_number
+          : null);
+
+      return jsonOk({
+        request_id: savedRequestId,
+        house_id: targetHouseId,
+        house_number: house.mahall_house_number,
+        resident_name: details?.head_name ?? null,
+        phone,
+        reset_code: resetCode,
+        code_expires_at: expiresAt,
+      });
+    }
+
+    case "cancel_password_reset_request": {
+      if (!isAdmin && caller.role !== "committee") {
+        return jsonErr(
+          "Forbidden: only active staff can cancel password reset requests",
+          403,
+        );
+      }
+
+      const requestId =
+        typeof body.request_id === "string" ? body.request_id.trim() : "";
+      if (!requestId || !UUID_RE.test(requestId)) {
+        return jsonErr("'request_id' must be a valid UUID", 400);
+      }
+
+      const { data: existingReq, error: fetchErr } = await adminClient
+        .from("password_reset_requests")
+        .select("id, status")
+        .eq("id", requestId)
+        .maybeSingle();
+
+      if (fetchErr) {
+        console.error("cancel_password_reset_request fetch:", fetchErr.code);
+        return jsonErr("Failed to load password reset request", 500);
+      }
+      if (!existingReq) {
+        return jsonErr("Password reset request not found", 404);
+      }
+      if (!["pending", "code_issued"].includes(String(existingReq.status))) {
+        return jsonErr(
+          "Only pending or issued password reset requests can be cancelled",
+          409,
+        );
+      }
+
+      const nowIso = new Date().toISOString();
+      const { error: cancelErr } = await adminClient
+        .from("password_reset_requests")
+        .update({
+          status: "cancelled",
+          code_hash: null,
+          code_salt: null,
+          cancelled_by: callerUser.id,
+          cancelled_at: nowIso,
+          updated_at: nowIso,
+        })
+        .eq("id", requestId);
+
+      if (cancelErr) {
+        console.error("cancel_password_reset_request update:", cancelErr.code);
+        return jsonErr("Failed to cancel password reset request", 500);
+      }
+
+      return jsonOk({
+        success: true,
+        request_id: requestId,
+        status: "cancelled",
+      });
+    }
+
     // Unknown action
     default:
       return jsonErr(
-        `Unknown action '${action}'. Valid: profile | dashboard_summary | remove_household | archive_house | approve_household | submit_household | designate_approved_existing_head | transfer_household_head | add_legacy_approved_head | add_legacy_approved_family_member | reconcile_expected_member_count | list_households | get_household | get_member | save_house_details | save_member | update_member | delete_member | export_backup | list | create | update | remove | retry_auth_cleanup | reset_password | change_own_password`,
+        `Unknown action '${action}'. Valid: profile | dashboard_summary | remove_household | archive_house | approve_household | submit_household | designate_approved_existing_head | transfer_household_head | add_legacy_approved_head | add_legacy_approved_family_member | reconcile_expected_member_count | list_households | get_household | get_member | save_house_details | save_member | update_member | delete_member | export_backup | list | create | update | remove | retry_auth_cleanup | reset_password | change_own_password | list_password_reset_requests | issue_password_reset_code | cancel_password_reset_request`,
         400,
       );
   }

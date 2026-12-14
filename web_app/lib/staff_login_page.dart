@@ -6,6 +6,7 @@ import 'login_page.dart';
 import 'session.dart' as app_session;
 import 'staff_committee_accounts_page.dart';
 import 'staff_household_management_page.dart';
+import 'staff_password_reset_requests_page.dart';
 
 class StaffProfile {
   const StaffProfile({required this.name, required this.role});
@@ -201,7 +202,13 @@ class _StaffSessionGateState extends State<StaffSessionGate> {
   }
 }
 
-enum _StaffSection { overview, households, committeeAccounts, security }
+enum _StaffSection {
+  overview,
+  households,
+  passwordResetRequests,
+  committeeAccounts,
+  security,
+}
 
 class _StaffNavigationItem {
   const _StaffNavigationItem({
@@ -360,6 +367,12 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
       icon: Icons.groups_outlined,
     ),
     const _StaffNavigationItem(
+      section: _StaffSection.passwordResetRequests,
+      label: 'Password Reset Requests',
+      description: 'Issue 6-digit resident reset codes',
+      icon: Icons.lock_reset_rounded,
+    ),
+    const _StaffNavigationItem(
       section: _StaffSection.committeeAccounts,
       label: 'Committee accounts',
       description: 'Manage staff access',
@@ -423,7 +436,7 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
         children: [
           if (extended) ...[
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 24, 16, 20),
+              padding: const EdgeInsets.fromLTRB(20, 14, 16, 10),
               child: Row(
                 children: [
                   Container(
@@ -458,7 +471,7 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
                 ),
               ),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 6),
           ],
           Expanded(
             child: SingleChildScrollView(
@@ -469,9 +482,16 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
                     Padding(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 10,
-                        vertical: 2,
+                        vertical: 1,
                       ),
                       child: ListTile(
+                        key: item.section == _StaffSection.passwordResetRequests
+                            ? const ValueKey(
+                                'staff_password_reset_requests_nav',
+                              )
+                            : null,
+                        dense: true,
+                        visualDensity: const VisualDensity(vertical: -2),
                         selected: _selectedSection == item.section,
                         selectedColor: _staffGreen,
                         selectedTileColor: _staffGreen.withValues(alpha: 0.1),
@@ -507,10 +527,12 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
                     Padding(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 10,
-                        vertical: 2,
+                        vertical: 1,
                       ),
                       child: ListTile(
                         key: const ValueKey('nav_setup_my_household'),
+                        dense: true,
+                        visualDensity: const VisualDensity(vertical: -2),
                         leading: const Icon(Icons.home_outlined),
                         title: const Text('Set Up My Household'),
                         subtitle: extended
@@ -855,6 +877,77 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
             ),
           ),
         ),
+        const SizedBox(height: 14),
+        Container(
+          key: const ValueKey('staff_overview_password_reset_requests_card'),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: const Color(0xFFE5E7EB)),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x0A000000),
+                blurRadius: 16,
+                offset: Offset(0, 4),
+              ),
+            ],
+          ),
+          child: Material(
+            color: Colors.transparent,
+            borderRadius: BorderRadius.circular(20),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: () => _selectSection(_StaffSection.passwordResetRequests),
+              child: Padding(
+                padding: const EdgeInsets.all(18),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 46,
+                      height: 46,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFE8F5E9),
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: const Icon(
+                        Icons.lock_reset_rounded,
+                        color: Color(0xFF2E7D32),
+                        size: 24,
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            'Password Reset Requests',
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w700,
+                              color: const Color(0xFF111827),
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Review resident requests and generate 6-digit recovery codes',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: const Color(0xFF6B7280),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Icon(
+                      Icons.chevron_right_rounded,
+                      color: Color(0xFF6B7280),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
       ],
     );
   }
@@ -865,6 +958,8 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
     final detail = switch (item.section) {
       _StaffSection.households =>
         'Household and member records will be connected in a later phase. No records are loaded or changed here.',
+      _StaffSection.passwordResetRequests =>
+        'Password reset requests are managed directly inside the Staff portal.',
       _StaffSection.committeeAccounts =>
         'Committee account administration will be connected in a later phase.',
       _StaffSection.security when _isAdmin =>
@@ -997,6 +1092,9 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
         onStatusChanged: _loadSummary,
         onBack: _returnToOverview,
       );
+    }
+    if (item.section == _StaffSection.passwordResetRequests) {
+      return StaffPasswordResetRequestsPage(onBack: _returnToOverview);
     }
     if (item.section == _StaffSection.committeeAccounts) {
       return StaffCommitteeAccountsPage(

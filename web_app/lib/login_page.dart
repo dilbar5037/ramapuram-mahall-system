@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'forgot_password_page.dart';
 import 'register_page.dart';
 import 'session.dart' as app_session;
 
@@ -439,7 +440,45 @@ class _LoginPageState extends State<LoginPage>
                                     onFieldSubmitted: (_) => _handleLogin(),
                                   ),
 
-                                  const SizedBox(height: 26),
+                                  Align(
+                                    alignment: Alignment.centerRight,
+                                    child: TextButton(
+                                      key: const ValueKey(
+                                        'resident_forgot_password_button',
+                                      ),
+                                      onPressed: _loading
+                                          ? null
+                                          : () {
+                                              Navigator.of(context).push(
+                                                MaterialPageRoute(
+                                                  builder: (_) =>
+                                                      ForgotPasswordPage(
+                                                        initialPhone:
+                                                            _phoneController
+                                                                .text
+                                                                .trim(),
+                                                      ),
+                                                ),
+                                              );
+                                            },
+                                      style: TextButton.styleFrom(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 4,
+                                          vertical: 6,
+                                        ),
+                                        foregroundColor: green,
+                                      ),
+                                      child: const Text(
+                                        'Forgot Password?',
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+
+                                  const SizedBox(height: 16),
 
                                   // Submit button
                                   SizedBox(

@@ -1719,3 +1719,32 @@ Deno.test("unmarried_after_30: Edge Function index.ts and 20261215000000 migrati
   assert.equal(migrationSql.includes("set search_path = ''"), true);
   assert.equal(/pg_catalog\s*\.\s*(greatest|least|position)\s*\(/i.test(migrationSql), false);
 });
+
+Deno.test("password recovery: manage-committee-members staff actions and 20261215120000 migration contracts", () => {
+  const indexSource = Deno.readTextFileSync(
+    new URL("./index.ts", import.meta.url),
+  );
+  const migrationSql = Deno.readTextFileSync(
+    new URL(
+      "../../migrations/20261215120000_add_password_recovery_system.sql",
+      import.meta.url,
+    ),
+  );
+
+  assert.equal(indexSource.includes('case "list_password_reset_requests":'), true);
+  assert.equal(indexSource.includes('case "issue_password_reset_code":'), true);
+  assert.equal(indexSource.includes('case "cancel_password_reset_request":'), true);
+  assert.equal(indexSource.includes("generateSixDigitResetCode"), true);
+
+  assert.equal(migrationSql.includes("public.household_security_questions"), true);
+  assert.equal(migrationSql.includes("public.password_reset_requests"), true);
+  assert.equal(migrationSql.includes("public.password_recovery_rate_limits"), true);
+  assert.equal(
+    migrationSql.includes("idx_password_reset_requests_one_active_per_house"),
+    true,
+  );
+  assert.equal(
+    migrationSql.includes("from public, anon, authenticated;"),
+    true,
+  );
+});
