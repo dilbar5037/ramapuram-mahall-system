@@ -2,8 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'login_page.dart';
+import 'session.dart' as app_session;
+
 class ForgotPasswordPage extends StatefulWidget {
   final String? initialPhone;
+  final String? initialHouseNumber;
+  final bool openedFromSignedInAccount;
 
   /// Visible for testing: mock handler for `password-recovery` Edge Function actions.
   @visibleForTesting
@@ -12,7 +17,16 @@ class ForgotPasswordPage extends StatefulWidget {
     Map<String, dynamic> body,
   )? testApiHandler;
 
-  const ForgotPasswordPage({super.key, this.initialPhone});
+  /// Visible for testing: overrides local sign-out when `openedFromSignedInAccount == true`.
+  @visibleForTesting
+  static Future<void> Function()? testSignedInSignOutHandler;
+
+  const ForgotPasswordPage({
+    super.key,
+    this.initialPhone,
+    this.initialHouseNumber,
+    this.openedFromSignedInAccount = false,
+  });
 
   @override
   State<ForgotPasswordPage> createState() => _ForgotPasswordPageState();
@@ -24,7 +38,7 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
 
   // Step 1 controllers
   late final TextEditingController _phoneController;
-  final _houseNumberController = TextEditingController();
+  late final TextEditingController _houseNumberController;
 
   // Step 2 - Option 1 (Security Questions)
   final _answer1Controller = TextEditingController();
@@ -60,6 +74,9 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
     super.initState();
     _phoneController = TextEditingController(
       text: widget.initialPhone?.trim() ?? '',
+    );
+    _houseNumberController = TextEditingController(
+      text: widget.initialHouseNumber?.trim().toUpperCase() ?? '',
     );
   }
 
@@ -253,9 +270,7 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
         'answer_2': ans2,
         'new_password': newPassword,
       });
-      if (!mounted) return;
-      _showSnack('Password reset successfully! Please sign in with your new password.');
-      Navigator.of(context).pop(true);
+      await _completePasswordResetNavigation();
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -334,9 +349,7 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
         'code': code,
         'new_password': newPassword,
       });
-      if (!mounted) return;
-      _showSnack('Password reset successfully! Please sign in with your new password.');
-      Navigator.of(context).pop(true);
+      await _completePasswordResetNavigation();
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -345,6 +358,27 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
     } finally {
       if (mounted) setState(() => _submittingCommitteeAction = false);
     }
+  }
+
+  Future<void> _completePasswordResetNavigation() async {
+    if (widget.openedFromSignedInAccount) {
+      if (ForgotPasswordPage.testSignedInSignOutHandler != null) {
+        await ForgotPasswordPage.testSignedInSignOutHandler!();
+      } else {
+        await app_session.Session.instance.clearSession();
+      }
+      if (!mounted) return;
+      _showSnack('Password reset successful. Please sign in with your new password.');
+      Navigator.of(context).pushAndRemoveUntil(
+        MaterialPageRoute(builder: (_) => const LoginPage()),
+        (_) => false,
+      );
+      return;
+    }
+
+    if (!mounted) return;
+    _showSnack('Password reset successfully! Please sign in with your new password.');
+    Navigator.of(context).pop(true);
   }
 
   InputDecoration _inputDecoration({

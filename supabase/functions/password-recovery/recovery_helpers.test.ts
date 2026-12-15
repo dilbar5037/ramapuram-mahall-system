@@ -18,6 +18,7 @@ import {
   hashSecret,
   normalizeIndianPhone,
   type RecoveryAdminClient,
+  validateChangePasswordPayload,
   verifySecret,
 } from "./recovery_helpers.ts";
 
@@ -483,4 +484,212 @@ Deno.test("mismatched phone/house returns anti-enumeration error and rate-limits
     { nowMs: nowMs + 5000 },
   );
   assertEquals(fifth.status, 429);
+});
+
+Deno.test("validateChangePasswordPayload enforces current password, 6..72 new password, and different password rule", () => {
+  assertEquals(
+    validateChangePasswordPayload({ new_password: "newPassword1" }).ok,
+    false,
+  );
+  assertEquals(
+    validateChangePasswordPayload({
+      current_password: "",
+      new_password: "newPassword1",
+    }).ok,
+    false,
+  );
+  assertEquals(
+    validateChangePasswordPayload({
+      current_password: "oldPassword1",
+      new_password: "123",
+    }).ok,
+    false,
+  );
+  assertEquals(
+    validateChangePasswordPayload({
+      current_password: "oldPassword1",
+      new_password: "a".repeat(73),
+    }).ok,
+    false,
+  );
+  const same = validateChangePasswordPayload({
+    current_password: "samePassword1",
+    new_password: "samePassword1",
+  });
+  assertEquals(same.ok, false);
+  if (!same.ok) {
+    assertEquals(
+      same.error,
+      "New password must be different from your current password.",
+    );
+  }
+
+  const valid = validateChangePasswordPayload({
+    current_password: "oldPassword1",
+    new_password: "newPassword1",
+  });
+  assertEquals(valid, {
+    ok: true,
+    currentPassword: "oldPassword1",
+    newPassword: "newPassword1",
+  });
+});
+
+Deno.test("change_password enforces Bearer auth, rate-limits wrong current password, updates password, and cancels active reset requests", async () => {
+  const updatedPasswords: Array<{ uid: string; password: string }> = [];
+  const rateLimits = new Map<string, Record<string, unknown>>();
+  const state = {
+    house: {
+      id: "house-cp-1",
+      mahall_house_number: "MH-777",
+      status: "approved",
+      phone_number: "9876543217",
+    },
+    householdUser: { user_id: "user-cp-1", house_id: "house-cp-1" },
+    phoneIdentity: { user_id: "user-cp-1", phone_number: "9876543217" },
+    authUser: {
+      id: "user-cp-1",
+      email: "9876543217@accounts.ramapuram-mahall.local",
+    },
+    resetRequests: [
+      {
+        id: "req-cp-active",
+        user_id: "user-cp-1",
+        house_id: "house-cp-1",
+        status: "code_issued",
+        code_hash: "deadbeef",
+        code_salt: "cafebabe",
+      },
+    ],
+    rateLimits,
+    updatedPasswords,
+  };
+  const client = createMockRecoveryAdminClient(state);
+  const nowMs = Date.UTC(2026, 11, 15, 10, 0, 0);
+  const verifyFn = async (email: string, pw: string) => ({
+    ok: email === state.authUser.email && pw === "currentPass1",
+  });
+
+  // Unauthenticated rejected
+  const unauthRes = await handlePasswordRecoveryRequest(
+    new Request("https://example.test/password-recovery", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "change_password",
+        current_password: "currentPass1",
+        new_password: "updatedPass2",
+      }),
+    }),
+    client,
+    { nowMs, verifyCurrentPassword: verifyFn },
+  );
+  assertEquals(unauthRes.status, 401);
+
+  // Wrong current password increments counter and clears / locks cleanly
+  const badRes = await handlePasswordRecoveryRequest(
+    new Request("https://example.test/password-recovery", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer valid-resident-jwt",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        action: "change_password",
+        current_password: "wrongPassword",
+        new_password: "updatedPass2",
+      }),
+    }),
+    client,
+    { nowMs, verifyCurrentPassword: verifyFn },
+  );
+  assertEquals(badRes.status, 400);
+  assertEquals(
+    rateLimits.get("change_password:user-cp-1")?.failed_attempts,
+    1,
+  );
+
+  // Valid current password updates password, clears rate limit, and cancels active reset request
+  const goodRes = await handlePasswordRecoveryRequest(
+    new Request("https://example.test/password-recovery", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer valid-resident-jwt",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        action: "change_password",
+        current_password: "currentPass1",
+        new_password: "updatedPass2",
+      }),
+    }),
+    client,
+    { nowMs: nowMs + 1000, verifyCurrentPassword: verifyFn },
+  );
+  assertEquals(goodRes.status, 200);
+  assertEquals(updatedPasswords, [
+    { uid: "user-cp-1", password: "updatedPass2" },
+  ]);
+  assertEquals(rateLimits.has("change_password:user-cp-1"), false);
+  assertEquals(state.resetRequests[0].status, "cancelled");
+  assertEquals(state.resetRequests[0].code_hash, null);
+  assertEquals(state.resetRequests[0].code_salt, null);
+
+  // 5 wrong attempts triggers 429 lockout
+  for (let i = 1; i <= 4; i++) {
+    const r = await handlePasswordRecoveryRequest(
+      new Request("https://example.test/password-recovery", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer valid-resident-jwt",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          action: "change_password",
+          current_password: "wrongPassword",
+          new_password: "anotherNewPass",
+        }),
+      }),
+      client,
+      { nowMs: nowMs + (i + 2) * 1000, verifyCurrentPassword: verifyFn },
+    );
+    assertEquals(r.status, 400);
+  }
+  const lockedRes = await handlePasswordRecoveryRequest(
+    new Request("https://example.test/password-recovery", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer valid-resident-jwt",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        action: "change_password",
+        current_password: "wrongPassword",
+        new_password: "anotherNewPass",
+      }),
+    }),
+    client,
+    { nowMs: nowMs + 10_000, verifyCurrentPassword: verifyFn },
+  );
+  assertEquals(lockedRes.status, 429);
+});
+
+Deno.test("change_password contracts in index.ts and recovery_helpers.ts", () => {
+  const indexSource = Deno.readTextFileSync(
+    new URL("./index.ts", import.meta.url),
+  );
+  const helpersSource = Deno.readTextFileSync(
+    new URL("./recovery_helpers.ts", import.meta.url),
+  );
+
+  assert(indexSource.includes("SUPABASE_ANON_KEY"));
+  assert(indexSource.includes("persistSession: false"));
+  assert(indexSource.includes("autoRefreshToken: false"));
+  assert(indexSource.includes("detectSessionInUrl: false"));
+  assert(indexSource.includes("signInWithPassword"));
+
+  assert(helpersSource.includes('if (action === "change_password")'));
+  assert(helpersSource.includes("resolveAuthenticatedResident"));
+  assert(helpersSource.includes("change_password:${authRes.userId}"));
+  assert(helpersSource.includes("adminClient.auth.admin.updateUserById"));
 });

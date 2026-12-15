@@ -23,6 +23,7 @@ export const RECOVERY_LOOKUP_MAX_FAILURES = 5;
 export const RECOVERY_IP_MAX_FAILURES = 15;
 export const SECURITY_QUESTIONS_MAX_FAILURES = 5;
 export const SECURITY_QUESTIONS_LOCK_MS = 60 * 60 * 1000; // 1 hour
+export const CHANGE_PASSWORD_MAX_FAILURES = 5;
 export const COMMITTEE_CODE_MAX_ATTEMPTS = 5;
 export const COMMITTEE_CODE_TTL_MS = 30 * 60 * 1000; // 30 minutes
 export const ACTIVE_HOUSE_STATUSES = new Set(["draft", "pending", "approved"]);
@@ -121,6 +122,35 @@ export function validateResidentPassword(
     };
   }
   return { ok: true, value: raw };
+}
+
+export function validateChangePasswordPayload(
+  body: Record<string, unknown>,
+):
+  | { ok: true; currentPassword: string; newPassword: string }
+  | { ok: false; error: string } {
+  const currentPassword = body.current_password;
+  if (typeof currentPassword !== "string" || currentPassword.length === 0) {
+    return { ok: false, error: "Current password is required." };
+  }
+
+  const newPwRes = validateResidentPassword(body.new_password);
+  if (!newPwRes.ok) {
+    return newPwRes;
+  }
+
+  if (newPwRes.value === currentPassword) {
+    return {
+      ok: false,
+      error: "New password must be different from your current password.",
+    };
+  }
+
+  return {
+    ok: true,
+    currentPassword,
+    newPassword: newPwRes.value,
+  };
 }
 
 export function validateSixDigitCode(
@@ -501,6 +531,7 @@ export async function resolveAuthenticatedResident(
   | {
       ok: true;
       userId: string;
+      userEmail: string | null;
       houseId: string;
       status: string;
     }
@@ -530,6 +561,10 @@ export async function resolveAuthenticatedResident(
   }
 
   const userId = authData.user.id;
+  const userEmail =
+    typeof authData.user.email === "string" && authData.user.email.trim().length > 0
+      ? authData.user.email.trim()
+      : null;
   const { data: hhUser, error: hhErr } = await adminClient
     .from("household_users")
     .select("user_id, house_id")
@@ -576,6 +611,7 @@ export async function resolveAuthenticatedResident(
   return {
     ok: true,
     userId,
+    userEmail,
     houseId: hhUser.house_id,
     status: String(house.status),
   };
@@ -587,6 +623,10 @@ export async function handlePasswordRecoveryRequest(
   options: {
     remoteAddr?: { transport: string; hostname?: string } | null;
     nowMs?: number;
+    verifyCurrentPassword?: (
+      email: string,
+      currentPassword: string,
+    ) => Promise<{ ok: boolean; error?: string }>;
   } = {},
 ): Promise<Response> {
   if (req.method === "OPTIONS") {
@@ -694,6 +734,100 @@ export async function handlePasswordRecoveryRequest(
     });
   }
 
+  if (action === "change_password") {
+    const authRes = await resolveAuthenticatedResident(adminClient, req);
+    if (!authRes.ok) return authRes.response;
+
+    if (!authRes.userEmail) {
+      return jsonErr(
+        "Cannot verify the current password for this household account.",
+        401,
+      );
+    }
+
+    const payloadRes = validateChangePasswordPayload(body);
+    if (!payloadRes.ok) {
+      return jsonErr(payloadRes.error, 400);
+    }
+
+    const changePwKeys = [
+      {
+        key: `change_password:${authRes.userId}`,
+        maxFailures: CHANGE_PASSWORD_MAX_FAILURES,
+      },
+    ];
+
+    const limitCheck = await checkLookupRateLimit(
+      adminClient,
+      changePwKeys,
+      nowMs,
+    );
+    if (limitCheck.limited) {
+      return jsonErr(
+        "Too many incorrect current password attempts. Please wait 1 hour before trying again.",
+        429,
+        { "Retry-After": String(limitCheck.retryAfterSeconds) },
+      );
+    }
+
+    if (!options.verifyCurrentPassword) {
+      console.error("change_password: missing verifyCurrentPassword handler");
+      return jsonErr("Password verification service unavailable.", 500);
+    }
+
+    const verifyRes = await options.verifyCurrentPassword(
+      authRes.userEmail,
+      payloadRes.currentPassword,
+    );
+    if (!verifyRes.ok) {
+      if (verifyRes.error === "misconfigured") {
+        return jsonErr("Server configuration error", 500);
+      }
+      const retryAfter = await recordLookupFailure(
+        adminClient,
+        changePwKeys,
+        nowMs,
+      );
+      if (retryAfter !== null) {
+        return jsonErr(
+          "Too many incorrect current password attempts. Please wait 1 hour before trying again.",
+          429,
+          { "Retry-After": String(retryAfter) },
+        );
+      }
+      return jsonErr("Current password is incorrect.", 400);
+    }
+
+    const { error: pwErr } = await adminClient.auth.admin.updateUserById(
+      authRes.userId,
+      { password: payloadRes.newPassword },
+    );
+    if (pwErr) {
+      console.error("change_password updateUserById:", pwErr.message);
+      return jsonErr("Failed to update password. Please try again.", 500);
+    }
+
+    await Promise.all([
+      adminClient
+        .from("password_recovery_rate_limits")
+        .delete()
+        .eq("lookup_key", `change_password:${authRes.userId}`),
+      adminClient
+        .from("password_reset_requests")
+        .update({
+          status: "cancelled",
+          code_hash: null,
+          code_salt: null,
+          cancelled_at: nowIso,
+          updated_at: nowIso,
+        })
+        .eq("house_id", authRes.houseId)
+        .in("status", ["pending", "code_issued"]),
+    ]);
+
+    return jsonOk({ success: true });
+  }
+
   // -------------------------------------------------------------------------
   // Unauthenticated Recovery Actions
   // -------------------------------------------------------------------------
@@ -704,7 +838,7 @@ export async function handlePasswordRecoveryRequest(
     action !== "reset_with_committee_code"
   ) {
     return jsonErr(
-      `Unknown action '${action}'. Valid: get_recovery_status | save_security_questions | check_account_recovery | reset_with_security_questions | request_committee_reset | reset_with_committee_code`,
+      `Unknown action '${action}'. Valid: get_recovery_status | save_security_questions | change_password | check_account_recovery | reset_with_security_questions | request_committee_reset | reset_with_committee_code`,
       400,
     );
   }

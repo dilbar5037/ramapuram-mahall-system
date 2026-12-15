@@ -20,6 +20,7 @@ import 'package:web_app/main.dart';
 import 'package:web_app/member_form_page.dart';
 import 'package:web_app/members_list_page.dart';
 import 'package:web_app/register_page.dart';
+import 'package:web_app/resident_account_page.dart';
 import 'package:web_app/session.dart' as app_session;
 import 'package:web_app/staff_committee_accounts_page.dart';
 import 'package:web_app/staff_household_details_edit_page.dart';
@@ -20273,7 +20274,7 @@ void main() {
   );
 
   testWidgets(
-    'HomePage displays recovery status badge and saves security questions via save_security_questions',
+    'HomePage shows Account icon instead of Logout or recovery card, and opens ResidentAccountPage',
     (tester) async {
       tester.view.physicalSize = const Size(900, 1800);
       tester.view.devicePixelRatio = 1;
@@ -20284,14 +20285,13 @@ void main() {
         HomePage.testFetchHouseDetailsHandler = null;
         HomePage.testFetchMemberCountHandler = null;
         HomePage.testFetchCompletionStatusHandler = null;
-        HomePage.testPasswordRecoveryHandler = null;
+        ResidentAccountPage.testApiHandler = null;
       });
 
-      final recoveryCalls = <Map<String, dynamic>>[];
       HomePage.testFetchStatusHandler = (_) async => 'draft';
       HomePage.testFetchHouseDetailsHandler = (_) async => {
-        'id': 'details-sq-1',
-        'house_id': 'house-sq-1',
+        'id': 'details-acct-1',
+        'house_id': 'house-acct-1',
         'head_name': 'Kareem',
         'house_name': 'Rose Villa',
         'phone_number': '9876543210',
@@ -20314,61 +20314,34 @@ void main() {
         'household_complete': false,
         'is_complete': false,
       };
-      HomePage.testPasswordRecoveryHandler = (action, body) async {
-        recoveryCalls.add({
-          'action': action,
-          'body': Map<String, dynamic>.from(body),
-        });
+      ResidentAccountPage.testApiHandler = (action, body) async {
         if (action == 'get_recovery_status') {
           return {'has_security_questions': false, 'updated_at': null};
         }
-        return {
-          'success': true,
-          'has_security_questions': true,
-          'updated_at': '2026-12-14T14:30:00.000Z',
-        };
+        return {'success': true};
       };
 
       await tester.pumpWidget(
         const MaterialApp(
-          home: HomePage(houseId: 'house-sq-1', houseNumber: 'M-101'),
+          home: HomePage(houseId: 'house-acct-1', houseNumber: 'M-101'),
         ),
       );
       await tester.pumpAndSettle();
 
-      final card = find.byKey(const ValueKey('home_password_recovery_card'));
-      await tester.ensureVisible(card);
-      expect(card, findsOneWidget);
-      expect(find.text('Not Set'), findsOneWidget);
-
-      await tester.tap(card);
-      await tester.pumpAndSettle();
-
+      expect(find.byKey(const ValueKey('home_account_button')), findsOneWidget);
       expect(
-        find.byKey(const ValueKey('home_security_questions_dialog')),
-        findsOneWidget,
+        find.byKey(const ValueKey('home_password_recovery_card')),
+        findsNothing,
       );
-      expect(find.text('What is your favourite car?'), findsOneWidget);
-      expect(find.text('What is your favourite food?'), findsOneWidget);
+      expect(find.byTooltip('Logout'), findsNothing);
 
-      await tester.enterText(
-        find.byKey(const ValueKey('home_sq_answer_1_field')),
-        'Alto',
-      );
-      await tester.enterText(
-        find.byKey(const ValueKey('home_sq_answer_2_field')),
-        'Pathiri',
-      );
-      await tester.tap(find.byKey(const ValueKey('home_sq_save_button')));
+      await tester.tap(find.byKey(const ValueKey('home_account_button')));
       await tester.pumpAndSettle();
 
-      final saveCalls = recoveryCalls
-          .where((c) => c['action'] == 'save_security_questions')
-          .toList();
-      expect(saveCalls, hasLength(1));
-      expect(saveCalls.single['body']['answer_1'], 'Alto');
-      expect(saveCalls.single['body']['answer_2'], 'Pathiri');
-      expect(find.text('Active'), findsOneWidget);
+      expect(find.text('Account'), findsOneWidget);
+      expect(find.byKey(const ValueKey('account_change_password_button')), findsOneWidget);
+      expect(find.byKey(const ValueKey('account_password_recovery_card')), findsOneWidget);
+      expect(find.byKey(const ValueKey('account_logout_button')), findsOneWidget);
     },
   );
 
@@ -20659,6 +20632,296 @@ void main() {
       expect(issueCall['values']['house_id'], 'house-proactive-888');
       expect(find.byKey(const ValueKey('reset_code_generated_dialog')), findsOneWidget);
       expect(find.text('334455'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'ResidentAccountPage renders only Change Password, Password Recovery Questions, and Log Out; validates & updates password cleanly',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() => ResidentAccountPage.testApiHandler = null);
+
+      final calls = <Map<String, dynamic>>[];
+      var failWithRateLimit = false;
+      ResidentAccountPage.testApiHandler = (action, body) async {
+        calls.add({'action': action, 'body': Map<String, dynamic>.from(body)});
+        if (action == 'get_recovery_status') {
+          return {'has_security_questions': false, 'updated_at': null};
+        }
+        if (action == 'change_password') {
+          if (failWithRateLimit) {
+            throw Exception(
+              'Too many incorrect current password attempts. Please wait 1 hour before trying again.',
+            );
+          }
+          if (body['current_password'] == 'wrongPw') {
+            throw Exception('Current password is incorrect.');
+          }
+          return {'success': true};
+        }
+        return {'success': true};
+      };
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: ResidentAccountPage(
+            initialPhone: '9876543210',
+            initialHouseNumber: 'M-101',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Contains only the 3 sections (no summary/house-info header card)
+      expect(find.text('Change Password'), findsOneWidget);
+      expect(find.text('Password Recovery Questions'), findsOneWidget);
+      expect(find.byKey(const ValueKey('account_logout_button')), findsOneWidget);
+      expect(find.text('M-101'), findsNothing);
+      expect(find.text('9876543210'), findsNothing);
+
+      // Client-side validation: same-as-current rejected
+      await tester.enterText(
+        find.byKey(const ValueKey('account_current_password_field')),
+        'samePass1',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('account_new_password_field')),
+        'samePass1',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('account_confirm_password_field')),
+        'samePass1',
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('account_change_password_button')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.text('New password must be different from your current password.'),
+        findsOneWidget,
+      );
+
+      // Client-side validation: confirm mismatch rejected
+      await tester.enterText(
+        find.byKey(const ValueKey('account_new_password_field')),
+        'newPass123',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('account_confirm_password_field')),
+        'otherPass456',
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('account_change_password_button')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Passwords do not match.'), findsOneWidget);
+
+      // 400 wrong current password error surfaced in card banner
+      await tester.enterText(
+        find.byKey(const ValueKey('account_current_password_field')),
+        'wrongPw',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('account_confirm_password_field')),
+        'newPass123',
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('account_change_password_button')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('account_change_password_error_banner')),
+        findsOneWidget,
+      );
+      expect(find.text('Current password is incorrect.'), findsOneWidget);
+
+      // 429 rate-limit error surfaced cleanly
+      failWithRateLimit = true;
+      await tester.tap(
+        find.byKey(const ValueKey('account_change_password_button')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Too many incorrect current password attempts'),
+        findsOneWidget,
+      );
+
+      // 200 success clears fields & shows confirmation
+      failWithRateLimit = false;
+      await tester.enterText(
+        find.byKey(const ValueKey('account_current_password_field')),
+        'validCurrent1',
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('account_change_password_button')),
+      );
+      await tester.pumpAndSettle();
+
+      final changeCall = calls.lastWhere(
+        (c) => c['action'] == 'change_password',
+      );
+      expect(changeCall['body']['current_password'], 'validCurrent1');
+      expect(changeCall['body']['new_password'], 'newPass123');
+      expect(
+        find.byKey(const ValueKey('account_change_password_error_banner')),
+        findsNothing,
+      );
+      expect(find.text('Password updated successfully.'), findsOneWidget);
+      expect(
+        tester
+            .widget<TextFormField>(
+              find.byKey(const ValueKey('account_current_password_field')),
+            )
+            .controller!
+            .text,
+        isEmpty,
+      );
+    },
+  );
+
+  testWidgets(
+    'ResidentAccountPage handles recovery questions, Log Out confirmation, and Forgot Password? with signed-in reset logout',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        ResidentAccountPage.testApiHandler = null;
+        ResidentAccountPage.testLogoutHandler = null;
+        ForgotPasswordPage.testApiHandler = null;
+        ForgotPasswordPage.testSignedInSignOutHandler = null;
+      });
+
+      final accountCalls = <Map<String, dynamic>>[];
+      var loggedOutFromButton = false;
+      var signedOutFromReset = false;
+
+      ResidentAccountPage.testApiHandler = (action, body) async {
+        accountCalls.add({
+          'action': action,
+          'body': Map<String, dynamic>.from(body),
+        });
+        if (action == 'get_recovery_status') {
+          return {'has_security_questions': false, 'updated_at': null};
+        }
+        return {'success': true, 'has_security_questions': true};
+      };
+      ResidentAccountPage.testLogoutHandler = () async {
+        loggedOutFromButton = true;
+      };
+      ForgotPasswordPage.testApiHandler = (action, body) async {
+        if (action == 'check_account_recovery') {
+          return {
+            'can_use_security_questions': true,
+            'has_active_request': false,
+            'active_request_status': null,
+            'code_expires_at': null,
+          };
+        }
+        return {'success': true};
+      };
+      ForgotPasswordPage.testSignedInSignOutHandler = () async {
+        signedOutFromReset = true;
+      };
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: ResidentAccountPage(
+            initialPhone: '9876543210',
+            initialHouseNumber: 'mh-101',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Security questions badge + dialog save
+      expect(find.text('Not Set'), findsOneWidget);
+      await tester.tap(
+        find.byKey(const ValueKey('account_password_recovery_card')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('account_security_questions_dialog')),
+        findsOneWidget,
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('account_sq_answer_1_field')),
+        'Swift',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('account_sq_answer_2_field')),
+        'Dosa',
+      );
+      await tester.tap(find.byKey(const ValueKey('account_sq_save_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('Active'), findsOneWidget);
+      expect(
+        accountCalls.any((c) => c['action'] == 'save_security_questions'),
+        isTrue,
+      );
+
+      // 2. Forgot Password? navigates pre-filled and logs out on completion
+      await tester.tap(
+        find.byKey(const ValueKey('account_forgot_password_button')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Reset Resident Password'), findsOneWidget);
+      expect(find.text('9876543210'), findsOneWidget);
+      expect(find.text('MH-101'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('forgot_pw_continue_button')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('forgot_pw_answer_1_field')),
+        'Swift',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('forgot_pw_answer_2_field')),
+        'Dosa',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('forgot_pw_sq_new_password_field')),
+        'resetPass99',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('forgot_pw_sq_confirm_password_field')),
+        'resetPass99',
+      );
+      await tester.tap(find.byKey(const ValueKey('forgot_pw_sq_submit_button')));
+      await tester.pumpAndSettle();
+
+      expect(signedOutFromReset, isTrue);
+      expect(find.byType(LoginPage), findsOneWidget);
+
+      // 3. Log Out button confirms & logs out cleanly
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('account-logout-test'),
+          home: ResidentAccountPage(
+            initialPhone: '9876543210',
+            initialHouseNumber: 'MH-101',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('account_logout_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('Log Out?'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const ValueKey('confirm_account_logout_button')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(loggedOutFromButton, isTrue);
+      expect(find.byType(LoginPage), findsOneWidget);
     },
   );
 }
