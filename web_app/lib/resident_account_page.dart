@@ -44,6 +44,7 @@ class _ResidentAccountPageState extends State<ResidentAccountPage> {
   String? _changePasswordError;
 
   bool? _hasSecurityQuestions;
+  bool _isStaffAccount = false;
 
   @override
   void initState() {
@@ -93,11 +94,13 @@ class _ResidentAccountPageState extends State<ResidentAccountPage> {
     try {
       final res = await _invokeRecoveryApi('get_recovery_status', const {});
       if (!mounted) return;
-      if (res['has_security_questions'] is bool) {
-        setState(() {
+      final isStaff = res['is_staff_account'] == true;
+      setState(() {
+        _isStaffAccount = isStaff;
+        if (res['has_security_questions'] is bool) {
           _hasSecurityQuestions = res['has_security_questions'] as bool;
-        });
-      }
+        }
+      });
     } catch (_) {
       // Fail silently on transient/offline errors so recovery checks never block Account.
     }
@@ -485,6 +488,8 @@ class _ResidentAccountPageState extends State<ResidentAccountPage> {
                                             initialHouseNumber:
                                                 widget.initialHouseNumber,
                                             openedFromSignedInAccount: true,
+                                            startOnCommitteeTab:
+                                                _isStaffAccount,
                                           ),
                                         ),
                                       );
@@ -515,9 +520,66 @@ class _ResidentAccountPageState extends State<ResidentAccountPage> {
 
                 const SizedBox(height: 14),
 
-                // 2. Password Recovery Questions Card
-                Card(
-                  key: const ValueKey('account_password_recovery_card'),
+                // 2. Password Recovery Questions Card (or Staff Recovery Notice for dual-role staff)
+                if (_isStaffAccount)
+                  Card(
+                    key: const ValueKey('account_staff_recovery_notice'),
+                    elevation: 0,
+                    color: Colors.white,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                      side: const BorderSide(color: Color(0xFFE5E7EB)),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Container(
+                            width: 40,
+                            height: 40,
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF3F4F6),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: const Icon(
+                              Icons.admin_panel_settings_outlined,
+                              color: Color(0xFF4B5563),
+                              size: 20,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          const Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Staff Account Password Recovery',
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w700,
+                                    color: Color(0xFF111827),
+                                  ),
+                                ),
+                                SizedBox(height: 3),
+                                Text(
+                                  'Security questions are disabled for Committee and Admin accounts. Active Committee Members can recover a forgotten password using a 6-digit Admin reset code.',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: Color(0xFF6B7280),
+                                    height: 1.35,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  )
+                else
+                  Card(
+                    key: const ValueKey('account_password_recovery_card'),
                   elevation: 0,
                   color: Colors.white,
                   shape: RoundedRectangleBorder(

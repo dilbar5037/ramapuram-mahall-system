@@ -18,6 +18,8 @@ import {
   hashSecret,
   normalizeIndianPhone,
   type RecoveryAdminClient,
+  STAFF_RESET_NEUTRAL_MESSAGE,
+  STAFF_ROLE_CEILING_MESSAGE,
   validateChangePasswordPayload,
   verifySecret,
 } from "./recovery_helpers.ts";
@@ -97,11 +99,15 @@ function createMockRecoveryAdminClient(state: {
   authUser?: { id: string; email?: string } | null;
   securityQuestions?: Record<string, unknown> | null;
   resetRequests?: Array<Record<string, unknown>>;
+  committeeMembers?: Array<Record<string, unknown>>;
+  staffResetRequests?: Array<Record<string, unknown>>;
   rateLimits?: Map<string, Record<string, unknown>>;
   updatedPasswords?: Array<{ uid: string; password: string }>;
 }): RecoveryAdminClient {
   const rateLimits = state.rateLimits ?? new Map<string, Record<string, unknown>>();
   const resetRequests = state.resetRequests ?? [];
+  const committeeMembers = state.committeeMembers ?? [];
+  const staffResetRequests = state.staffResetRequests ?? [];
   const updatedPasswords = state.updatedPasswords ?? [];
 
   const makeFilterBuilder = (table: string) => {
@@ -165,6 +171,32 @@ function createMockRecoveryAdminClient(state: {
         }
         return { data: applyFilters(resetRequests), error: null };
       }
+      if (table === "committee_members") {
+        return { data: applyFilters(committeeMembers), error: null };
+      }
+      if (table === "staff_password_reset_requests") {
+        if (mode === "insert" && payload && typeof payload === "object") {
+          const newRow = {
+            id: `staff-req-${staffResetRequests.length + 1}`,
+            code_attempts: 0,
+            ...(payload as Record<string, unknown>),
+          };
+          staffResetRequests.push(newRow);
+          return { data: newRow, error: null };
+        }
+        if (mode === "update" && payload && typeof payload === "object") {
+          for (let i = 0; i < staffResetRequests.length; i++) {
+            if (filters.every((f) => f(staffResetRequests[i]))) {
+              staffResetRequests[i] = {
+                ...staffResetRequests[i],
+                ...(payload as Record<string, unknown>),
+              };
+            }
+          }
+          return { data: staffResetRequests, error: null };
+        }
+        return { data: applyFilters(staffResetRequests), error: null };
+      }
       if (table === "password_recovery_rate_limits") {
         if (mode === "upsert" && Array.isArray(payload)) {
           for (const item of payload as Array<Record<string, unknown>>) {
@@ -212,6 +244,14 @@ function createMockRecoveryAdminClient(state: {
       },
       in: (col: string, vals: unknown[]) => {
         filters.push((r) => vals.includes(r[col]));
+        return builder;
+      },
+      lte: (col: string, val: unknown) => {
+        filters.push((r) => {
+          const rv = r[col];
+          if (rv === null || rv === undefined) return false;
+          return String(rv) <= String(val);
+        });
         return builder;
       },
       maybeSingle: async () => {
@@ -692,4 +732,380 @@ Deno.test("change_password contracts in index.ts and recovery_helpers.ts", () =>
   assert(helpersSource.includes("resolveAuthenticatedResident"));
   assert(helpersSource.includes("change_password:${authRes.userId}"));
   assert(helpersSource.includes("adminClient.auth.admin.updateUserById"));
+});
+
+Deno.test("role-ceiling guard blocks active staff from resident recovery while keeping change_password working", async () => {
+  const sqSalt = generateSaltHex();
+  const sqHash = await hashSecret(normalizeSecurityAnswer("Toyota"), sqSalt);
+  const codeSalt = generateSaltHex();
+  const codeHash = await hashSecret("123456", codeSalt);
+
+  for (const role of ["committee", "admin"] as const) {
+    const updatedPasswords: Array<{ uid: string; password: string }> = [];
+    const client = createMockRecoveryAdminClient({
+      authUser: { id: "user-dual", email: "9876543210@ramapurammahall.invalid" },
+      householdUser: { user_id: "user-dual", house_id: "house-1" },
+      house: {
+        id: "house-1",
+        mahall_house_number: "101",
+        canonical_house_number: "101",
+        phone_number: "9876543210",
+        status: "approved",
+      },
+      phoneIdentity: { user_id: "user-dual", phone_number: "9876543210" },
+      securityQuestions: {
+        house_id: "house-1",
+        user_id: "user-dual",
+        question_1_key: "birth_place",
+        answer_1_hash: sqHash,
+        answer_1_salt: sqSalt,
+        question_2_key: "mother_maiden",
+        answer_2_hash: sqHash,
+        answer_2_salt: sqSalt,
+        updated_at: "2026-12-01T00:00:00.000Z",
+      },
+      resetRequests: [
+        {
+          id: "res-req-1",
+          house_id: "house-1",
+          user_id: "user-dual",
+          status: "code_issued",
+          code_hash: codeHash,
+          code_salt: codeSalt,
+          code_expires_at: "2099-01-01T00:00:00.000Z",
+          code_attempts: 0,
+        },
+      ],
+      committeeMembers: [
+        {
+          id: "cm-dual",
+          user_id: "user-dual",
+          phone_number: "9876543210",
+          role,
+          is_active: true,
+        },
+      ],
+      updatedPasswords,
+    });
+
+    const statusRes = await handlePasswordRecoveryRequest(
+      new Request("https://example.test", {
+        method: "POST",
+        headers: { Authorization: "Bearer valid-resident-jwt" },
+        body: JSON.stringify({ action: "get_recovery_status" }),
+      }),
+      client,
+    );
+    assertEquals(statusRes.status, 200);
+    const statusBody = await statusRes.json();
+    assertEquals(statusBody.is_staff_account, true);
+    assertEquals(statusBody.has_security_questions, false);
+    assertEquals(statusBody.updated_at, null);
+
+    const saveSqRes = await handlePasswordRecoveryRequest(
+      new Request("https://example.test", {
+        method: "POST",
+        headers: { Authorization: "Bearer valid-resident-jwt" },
+        body: JSON.stringify({
+          action: "save_security_questions",
+          question_1_key: "birth_place",
+          answer_1: "Ramapuram",
+          question_2_key: "first_school",
+          answer_2: "St Marys",
+        }),
+      }),
+      client,
+    );
+    assertEquals(saveSqRes.status, 403);
+    assertEquals(
+      (await saveSqRes.json()).error,
+      "Security questions are disabled for committee and admin accounts.",
+    );
+
+    for (const payload of [
+      { action: "check_account_recovery", phone_number: "9876543210", house_number: "101" },
+      {
+        action: "reset_with_security_questions",
+        phone_number: "9876543210",
+        house_number: "101",
+        answer_1: "Toyota",
+        answer_2: "Toyota",
+        new_password: "NewPassword123!",
+      },
+      { action: "request_committee_reset", phone_number: "9876543210", house_number: "101" },
+      {
+        action: "reset_with_committee_code",
+        phone_number: "9876543210",
+        house_number: "101",
+        code: "123456",
+        new_password: "NewPassword123!",
+      },
+    ]) {
+      const res = await handlePasswordRecoveryRequest(
+        new Request("https://example.test", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        }),
+        client,
+      );
+      assertEquals(res.status, 403, `Expected 403 for ${payload.action} (${role})`);
+      assertEquals((await res.json()).error, STAFF_ROLE_CEILING_MESSAGE);
+    }
+
+    const changeRes = await handlePasswordRecoveryRequest(
+      new Request("https://example.test", {
+        method: "POST",
+        headers: { Authorization: "Bearer valid-resident-jwt" },
+        body: JSON.stringify({
+          action: "change_password",
+          current_password: "OldPassword123",
+          new_password: "NewPassword123",
+        }),
+      }),
+      client,
+      {
+        verifyCurrentPassword: async () => ({ ok: true }),
+      },
+    );
+    assertEquals(changeRes.status, 200);
+    assertEquals(updatedPasswords.length, 1);
+  }
+});
+
+Deno.test("request_staff_reset stays neutral, expires stale codes, avoids duplicates, and enforces 5/hour rate limit", async () => {
+  const nowMs = Date.UTC(2026, 11, 15, 12, 0, 0);
+  const staffResetRequests: Array<Record<string, unknown>> = [
+    {
+      id: "stale-staff-req",
+      user_id: "u-committee",
+      committee_member_id: "cm-1",
+      status: "code_issued",
+      code_hash: "stalehash",
+      code_salt: "stalesalt",
+      code_expires_at: new Date(nowMs - 60_000).toISOString(),
+      code_attempts: 1,
+    },
+  ];
+  const client = createMockRecoveryAdminClient({
+    committeeMembers: [
+      {
+        id: "cm-1",
+        user_id: "u-committee",
+        phone_number: "9876500001",
+        role: "committee",
+        is_active: true,
+      },
+      {
+        id: "cm-admin",
+        user_id: "u-admin",
+        phone_number: "9876500002",
+        role: "admin",
+        is_active: true,
+      },
+    ],
+    staffResetRequests,
+  });
+
+  for (const unknownOrAdminPhone of ["9876599999", "9876500002"]) {
+    const res = await handlePasswordRecoveryRequest(
+      new Request("https://example.test", {
+        method: "POST",
+        body: JSON.stringify({
+          action: "request_staff_reset",
+          phone_number: unknownOrAdminPhone,
+        }),
+      }),
+      client,
+      { nowMs },
+    );
+    assertEquals(res.status, 200);
+    assertEquals((await res.json()).message, STAFF_RESET_NEUTRAL_MESSAGE);
+  }
+  assertEquals(staffResetRequests.length, 1);
+  assertEquals(staffResetRequests[0].status, "code_issued");
+
+  for (let i = 0; i < 5; i++) {
+    const res = await handlePasswordRecoveryRequest(
+      new Request("https://example.test", {
+        method: "POST",
+        body: JSON.stringify({
+          action: "request_staff_reset",
+          phone_number: "+91 98765 00001",
+        }),
+      }),
+      client,
+      { nowMs },
+    );
+    assertEquals(res.status, 200);
+    assertEquals((await res.json()).message, STAFF_RESET_NEUTRAL_MESSAGE);
+  }
+
+  assertEquals(staffResetRequests[0].status, "expired");
+  assertEquals(staffResetRequests[0].code_hash, null);
+  assertEquals(staffResetRequests[0].code_salt, null);
+  assertEquals(staffResetRequests.length, 2);
+  assertEquals(staffResetRequests[1].status, "pending");
+
+  const blockedRes = await handlePasswordRecoveryRequest(
+    new Request("https://example.test", {
+      method: "POST",
+      body: JSON.stringify({
+        action: "request_staff_reset",
+        phone_number: "9876500001",
+      }),
+    }),
+    client,
+    { nowMs },
+  );
+  assertEquals(blockedRes.status, 429);
+  assert(blockedRes.headers.get("Retry-After"));
+});
+
+Deno.test("reset_staff_with_admin_code enforces Admin/inactive block, attempt cap, success reset, and dual-role cleanup", async () => {
+  const nowMs = Date.UTC(2026, 11, 15, 13, 0, 0);
+  const codeSalt = generateSaltHex();
+  const codeHash = await hashSecret("654321", codeSalt);
+
+  const adminStaffReqs: Array<Record<string, unknown>> = [
+    {
+      id: "stale-admin-req",
+      user_id: "u-admin",
+      status: "code_issued",
+      code_hash: codeHash,
+      code_salt: codeSalt,
+      code_expires_at: new Date(nowMs + 10 * 60_000).toISOString(),
+      code_attempts: 0,
+    },
+  ];
+  const adminTargetClient = createMockRecoveryAdminClient({
+    committeeMembers: [
+      {
+        id: "cm-admin",
+        user_id: "u-admin",
+        phone_number: "9876500002",
+        role: "admin",
+        is_active: true,
+      },
+    ],
+    staffResetRequests: adminStaffReqs,
+  });
+
+  const adminRes = await handlePasswordRecoveryRequest(
+    new Request("https://example.test", {
+      method: "POST",
+      body: JSON.stringify({
+        action: "reset_staff_with_admin_code",
+        phone_number: "9876500002",
+        code: "654321",
+        new_password: "NewPassword123",
+      }),
+    }),
+    adminTargetClient,
+    { nowMs },
+  );
+  assertEquals(adminRes.status, 403);
+  assertEquals(adminStaffReqs[0].status, "cancelled");
+  assertEquals(adminStaffReqs[0].code_hash, null);
+
+  const lockStaffReqs: Array<Record<string, unknown>> = [
+    {
+      id: "lock-req",
+      user_id: "u-committee",
+      status: "code_issued",
+      code_hash: codeHash,
+      code_salt: codeSalt,
+      code_expires_at: new Date(nowMs + 10 * 60_000).toISOString(),
+      code_attempts: 4,
+    },
+  ];
+  const lockClient = createMockRecoveryAdminClient({
+    committeeMembers: [
+      {
+        id: "cm-1",
+        user_id: "u-committee",
+        phone_number: "9876500001",
+        role: "committee",
+        is_active: true,
+      },
+    ],
+    staffResetRequests: lockStaffReqs,
+  });
+
+  const fifthWrong = await handlePasswordRecoveryRequest(
+    new Request("https://example.test", {
+      method: "POST",
+      body: JSON.stringify({
+        action: "reset_staff_with_admin_code",
+        phone_number: "9876500001",
+        code: "111111",
+        new_password: "NewPassword123",
+      }),
+    }),
+    lockClient,
+    { nowMs },
+  );
+  assertEquals(fifthWrong.status, 429);
+  assertEquals(lockStaffReqs[0].status, "expired");
+  assertEquals(lockStaffReqs[0].code_hash, null);
+  assertEquals(lockStaffReqs[0].code_attempts, 5);
+
+  const updatedPasswords: Array<{ uid: string; password: string }> = [];
+  const validStaffReqs: Array<Record<string, unknown>> = [
+    {
+      id: "valid-staff-req",
+      user_id: "u-committee",
+      status: "code_issued",
+      code_hash: codeHash,
+      code_salt: codeSalt,
+      code_expires_at: new Date(nowMs + 10 * 60_000).toISOString(),
+      code_attempts: 0,
+    },
+  ];
+  const residentReqs: Array<Record<string, unknown>> = [
+    {
+      id: "dual-res-req",
+      user_id: "u-committee",
+      house_id: "house-dual",
+      status: "code_issued",
+      code_hash: codeHash,
+      code_salt: codeSalt,
+    },
+  ];
+  const validClient = createMockRecoveryAdminClient({
+    committeeMembers: [
+      {
+        id: "cm-1",
+        user_id: "u-committee",
+        phone_number: "9876500001",
+        role: "committee",
+        is_active: true,
+      },
+    ],
+    staffResetRequests: validStaffReqs,
+    resetRequests: residentReqs,
+    updatedPasswords,
+  });
+
+  const okRes = await handlePasswordRecoveryRequest(
+    new Request("https://example.test", {
+      method: "POST",
+      body: JSON.stringify({
+        action: "reset_staff_with_admin_code",
+        phone_number: "9876500001",
+        code: "654321",
+        new_password: "CommitteeNewPassword123",
+      }),
+    }),
+    validClient,
+    { nowMs },
+  );
+  assertEquals(okRes.status, 200);
+  assertEquals((await okRes.json()).success, true);
+  assertEquals(updatedPasswords, [
+    { uid: "u-committee", password: "CommitteeNewPassword123" },
+  ]);
+  assertEquals(validStaffReqs[0].status, "completed");
+  assertEquals(validStaffReqs[0].code_hash, null);
+  assertEquals(residentReqs[0].status, "cancelled");
+  assertEquals(residentReqs[0].code_hash, null);
 });

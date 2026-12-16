@@ -20924,4 +20924,405 @@ void main() {
       expect(find.byType(LoginPage), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'ForgotPasswordPage handles resident 403 -> switch to Committee tab, request_staff_reset, and reset_staff_with_admin_code',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() => ForgotPasswordPage.testApiHandler = null);
+
+      final calls = <Map<String, dynamic>>[];
+      ForgotPasswordPage.testApiHandler = (action, body) async {
+        calls.add({'action': action, 'body': Map<String, dynamic>.from(body)});
+        if (action == 'check_account_recovery') {
+          throw Exception(
+            'Committee and admin accounts cannot use household password recovery. Committee members must request a reset code from an Admin.',
+          );
+        }
+        if (action == 'request_staff_reset') {
+          return {
+            'success': true,
+            'message':
+                'If an active committee member account matches that mobile number, a reset request has been submitted for Admin approval.',
+          };
+        }
+        return {'success': true};
+      };
+
+      var poppedSuccess = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () async {
+                  final res = await Navigator.of(context).push<bool>(
+                    MaterialPageRoute(
+                      builder: (_) => const ForgotPasswordPage(),
+                    ),
+                  );
+                  poppedSuccess = res == true;
+                },
+                child: const Text('Open'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+
+      // Resident tab receives staff role-ceiling error and displays switch action
+      await tester.enterText(
+        find.byKey(const ValueKey('forgot_pw_phone_field')),
+        '9876500001',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('forgot_pw_house_number_field')),
+        'M-101',
+      );
+      await tester.tap(find.byKey(const ValueKey('forgot_pw_continue_button')));
+      await tester.pumpAndSettle();
+
+      final switchBtn = find.byKey(
+        const ValueKey('forgot_switch_to_committee_button'),
+      );
+      expect(switchBtn, findsOneWidget);
+      await tester.tap(switchBtn);
+      await tester.pumpAndSettle();
+
+      // Switched to Committee Member tab with phone carried over & no house field
+      expect(find.byKey(const ValueKey('staff_forgot_phone_field')), findsOneWidget);
+      expect(find.text('9876500001'), findsOneWidget);
+      expect(find.byKey(const ValueKey('forgot_pw_house_number_field')), findsNothing);
+
+      // Submit request_staff_reset -> shows neutral confirmation and opens 6-digit code fields
+      await tester.tap(find.byKey(const ValueKey('staff_request_reset_button')));
+      await tester.pumpAndSettle();
+
+      expect(
+        calls.any(
+          (c) =>
+              c['action'] == 'request_staff_reset' &&
+              c['body']['phone_number'] == '9876500001',
+        ),
+        isTrue,
+      );
+      expect(
+        find.byKey(const ValueKey('staff_request_confirmation_banner')),
+        findsOneWidget,
+      );
+
+      // Submit reset_staff_with_admin_code
+      await tester.enterText(
+        find.byKey(const ValueKey('staff_reset_code_field')),
+        '654321',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('staff_new_password_field')),
+        'committeeNewPass1',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('staff_confirm_password_field')),
+        'committeeNewPass1',
+      );
+      await tester.tap(find.byKey(const ValueKey('staff_submit_reset_button')));
+      await tester.pumpAndSettle();
+
+      expect(poppedSuccess, isTrue);
+      expect(
+        calls.any(
+          (c) =>
+              c['action'] == 'reset_staff_with_admin_code' &&
+              c['body']['phone_number'] == '9876500001' &&
+              c['body']['code'] == '654321' &&
+              c['body']['new_password'] == 'committeeNewPass1',
+        ),
+        isTrue,
+      );
+    },
+  );
+
+  testWidgets(
+    'ResidentAccountPage hides security questions for dual-role staff and opens ForgotPasswordPage on Committee tab',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() => ResidentAccountPage.testApiHandler = null);
+
+      ResidentAccountPage.testApiHandler = (action, body) async {
+        if (action == 'get_recovery_status') {
+          return {
+            'has_security_questions': false,
+            'updated_at': null,
+            'is_staff_account': true,
+          };
+        }
+        return {'success': true};
+      };
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: ResidentAccountPage(
+            initialPhone: '9876500001',
+            initialHouseNumber: 'M-101',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('account_password_recovery_card')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('account_staff_recovery_notice')),
+        findsOneWidget,
+      );
+      expect(find.text('Change Password'), findsOneWidget);
+      expect(find.byKey(const ValueKey('account_logout_button')), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const ValueKey('account_forgot_password_button')),
+      );
+      await tester.pumpAndSettle();
+
+      // Opens ForgotPasswordPage directly on Committee Member tab with phone prefilled
+      expect(find.text('Reset Committee Password'), findsOneWidget);
+      expect(find.byKey(const ValueKey('staff_forgot_phone_field')), findsOneWidget);
+      expect(find.text('9876500001'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Admin sees committee password reset requests, proactive Issue Reset Code only on active non-Admin members, while Committee Member sees none',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 1400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        StaffCommitteeAccountsPage.testApiHandler = null;
+        StaffCommitteeAccountsPage.testCurrentUserId = null;
+        StaffPasswordResetRequestsPage.testLaunchUriHandler = null;
+      });
+
+      final committeeOnlyCalls = <String>[];
+      StaffCommitteeAccountsPage.testCurrentUserId = 'user-admin-self';
+      StaffCommitteeAccountsPage.testApiHandler = (action, values) async {
+        committeeOnlyCalls.add(action);
+        if (action == 'list') {
+          return {
+            'members': [
+              {
+                'id': 'cm-1',
+                'user_id': 'user-cm-1',
+                'name': 'Active Committee User',
+                'phone_number': '9876500001',
+                'role': 'committee',
+                'is_active': true,
+                'has_household_account': false,
+              },
+            ],
+            'total': 1,
+          };
+        }
+        return {};
+      };
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StaffCommitteeAccountsPage(isAdmin: false, onBack: () {}),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        committeeOnlyCalls.contains('list_staff_password_reset_requests'),
+        isFalse,
+      );
+      expect(
+        find.byKey(const ValueKey('admin_staff_reset_requests_section')),
+        findsNothing,
+      );
+      await tester.tap(find.text('Active Committee User'));
+      await tester.pumpAndSettle();
+      expect(find.text('Issue Reset Code'), findsNothing);
+
+      // Now test Admin view
+      final adminCalls = <Map<String, dynamic>>[];
+      Uri? launchedShareUri;
+      StaffPasswordResetRequestsPage.testLaunchUriHandler = (uri) async {
+        launchedShareUri = uri;
+        return true;
+      };
+      var requestStatus = 'pending';
+      StaffCommitteeAccountsPage.testApiHandler = (action, values) async {
+        adminCalls.add({'action': action, 'values': Map.from(values)});
+        if (action == 'list') {
+          return {
+            'members': [
+              {
+                'id': 'cm-1',
+                'user_id': 'user-cm-1',
+                'name': 'Active Committee User',
+                'phone_number': '9876500001',
+                'role': 'committee',
+                'is_active': true,
+                'has_household_account': true,
+              },
+              {
+                'id': 'cm-inactive',
+                'user_id': 'user-cm-2',
+                'name': 'Inactive Committee User',
+                'phone_number': '9876500002',
+                'role': 'committee',
+                'is_active': false,
+                'has_household_account': false,
+              },
+              {
+                'id': 'cm-admin',
+                'user_id': 'user-other-admin',
+                'name': 'Another Admin',
+                'phone_number': '9876500003',
+                'role': 'admin',
+                'is_active': true,
+                'has_household_account': false,
+              },
+            ],
+            'total': 3,
+          };
+        }
+        if (action == 'list_staff_password_reset_requests') {
+          return {
+            'requests': [
+              {
+                'id': 'staff-req-1',
+                'committee_member_id': 'cm-1',
+                'user_id': 'user-cm-1',
+                'member_name': 'Active Committee User',
+                'phone': '9876500001',
+                'is_active': true,
+                'status': requestStatus,
+                'requested_at': '2026-12-15T10:00:00Z',
+                'code_expires_at': requestStatus == 'code_issued'
+                    ? '2026-12-15T10:30:00Z'
+                    : null,
+              },
+            ],
+          };
+        }
+        if (action == 'issue_staff_password_reset_code') {
+          requestStatus = 'code_issued';
+          return {
+            'request_id': 'staff-req-1',
+            'committee_member_id': 'cm-1',
+            'user_id': 'user-cm-1',
+            'member_name': 'Active Committee User',
+            'phone': '9876500001',
+            'reset_code': '789012',
+            'code_expires_at': '2026-12-15T10:30:00Z',
+          };
+        }
+        if (action == 'cancel_staff_password_reset_request') {
+          requestStatus = 'cancelled';
+          return {'success': true, 'status': 'cancelled'};
+        }
+        return {};
+      };
+
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('admin-staff-reset-view'),
+          home: StaffCommitteeAccountsPage(isAdmin: true, onBack: () {}),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('admin_staff_reset_requests_section')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('issue_staff_reset_code_btn_staff-req-1')),
+        findsOneWidget,
+      );
+
+      // Issue code from request row -> shows Committee Reset Code Generated dialog & WhatsApp share
+      await tester.tap(
+        find.byKey(const ValueKey('issue_staff_reset_code_btn_staff-req-1')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Committee Reset Code Generated'), findsOneWidget);
+      expect(find.text('789012'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const ValueKey('reset_code_whatsapp_button')),
+      );
+      await tester.pumpAndSettle();
+      expect(launchedShareUri, isNotNull);
+      expect(
+        launchedShareUri!.queryParameters['text'],
+        contains('Ramapuram Mahall Committee password reset code is 789012'),
+      );
+      expect(launchedShareUri!.queryParameters['text'], isNot(contains('House ')));
+
+      await tester.tap(
+        find.byKey(const ValueKey('reset_code_dialog_close_button')),
+      );
+      await tester.pumpAndSettle();
+
+      // Proactive button exists only for active non-Admin committee member
+      await tester.tap(find.text('Active Committee User').last);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(
+          const ValueKey('admin_issue_staff_reset_code_button_cm-1'),
+        ),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.text('Inactive Committee User'));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(
+          const ValueKey('admin_issue_staff_reset_code_button_cm-inactive'),
+        ),
+        findsNothing,
+      );
+
+      await tester.tap(find.text('Another Admin'));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(
+          const ValueKey('admin_issue_staff_reset_code_button_cm-admin'),
+        ),
+        findsNothing,
+      );
+
+      // Cancel active request
+      await tester.tap(
+        find.byKey(const ValueKey('cancel_staff_reset_request_btn_staff-req-1')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Cancel Committee Reset Request?'), findsOneWidget);
+      await tester.tap(find.widgetWithText(FilledButton, 'Cancel Request'));
+      await tester.pumpAndSettle();
+
+      expect(
+        adminCalls.any(
+          (c) =>
+              c['action'] == 'cancel_staff_password_reset_request' &&
+              c['values']['request_id'] == 'staff-req-1',
+        ),
+        isTrue,
+      );
+    },
+  );
 }

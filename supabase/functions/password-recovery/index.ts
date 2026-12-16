@@ -1,10 +1,11 @@
 // password-recovery/index.ts
-// Supabase Edge Function — Household Password Recovery (Self-Service & Committee-Assisted)
+// Supabase Edge Function — Household & Committee Password Recovery
 //
 // Authenticated actions (get_recovery_status, save_security_questions, change_password) validate
 // the caller's Bearer JWT via auth.getUser and verify an active household_users link.
-// Unauthenticated recovery actions require matching BOTH login mobile number and Mahall house
-// number, enforce rate limiting and lockouts, and NEVER expose secrets, hashes, or salts.
+// Unauthenticated household recovery enforces a strict role-ceiling guard blocking active staff.
+// Unauthenticated committee recovery (request_staff_reset, reset_staff_with_admin_code) applies
+// strictly to active non-Admin committee members and enforces rate limits and code attempt limits.
 
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";

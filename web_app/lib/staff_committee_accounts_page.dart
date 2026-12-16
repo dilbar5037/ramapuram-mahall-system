@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'staff_password_reset_requests_page.dart';
+
 class _CommitteeAccountApi {
   static final _client = Supabase.instance.client;
 
@@ -119,6 +121,9 @@ class _CommitteeAccountsViewState extends State<_CommitteeAccountsView> {
   Timer? _debounce;
   List<Map<String, dynamic>> _accounts = [];
   List<Map<String, dynamic>> _pendingCleanups = [];
+  List<Map<String, dynamic>> _staffResetRequests = [];
+  bool _loadingStaffResetRequests = false;
+  String? _staffResetRequestsError;
   int _total = 0;
   int _offset = 0;
   bool _loading = true;
@@ -133,6 +138,9 @@ class _CommitteeAccountsViewState extends State<_CommitteeAccountsView> {
   void initState() {
     super.initState();
     _loadAccounts(reset: true);
+    if (widget.isAdmin) {
+      _loadStaffResetRequests();
+    }
   }
 
   @override
@@ -367,8 +375,419 @@ class _CommitteeAccountsViewState extends State<_CommitteeAccountsView> {
       if (mounted) {
         setState(() => _actionBusy = false);
         await _loadAccounts(reset: true);
+        if (widget.isAdmin) {
+          await _loadStaffResetRequests();
+        }
       }
     }
+  }
+
+  Future<void> _loadStaffResetRequests() async {
+    if (!widget.isAdmin) return;
+    if (mounted) {
+      setState(() {
+        _loadingStaffResetRequests = true;
+        _staffResetRequestsError = null;
+      });
+    }
+    try {
+      final res = await _CommitteeAccountApi.call(
+        'list_staff_password_reset_requests',
+      );
+      if (!mounted) return;
+      final rawList = res['requests'];
+      final parsed = rawList is List
+          ? rawList.map(_accountMap).toList()
+          : <Map<String, dynamic>>[];
+      setState(() {
+        _staffResetRequests = parsed;
+        _staffResetRequestsError = null;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _staffResetRequestsError = _accountError(error));
+    } finally {
+      if (mounted) setState(() => _loadingStaffResetRequests = false);
+    }
+  }
+
+  Future<void> _issueStaffResetCode({
+    String? requestId,
+    Map<String, dynamic>? account,
+    String? memberName,
+    String? phone,
+  }) async {
+    if (!widget.isAdmin || _actionBusy || _creating) return;
+
+    if (account != null) {
+      final hasHousehold = account['has_household_account'] == true;
+      final cleanName = account['name']?.toString().trim() ?? 'this member';
+      final cleanPhone = account['phone_number']?.toString().trim() ?? '';
+      final targetDesc = cleanPhone.isNotEmpty
+          ? '$cleanName ($cleanPhone)'
+          : cleanName;
+      final message = hasHousehold
+          ? 'Issue a 6-digit password reset code for $targetDesc?\n\n'
+                'This member also has a linked household account. Resetting their password will update their sign-in password for both Committee and Household portals.'
+          : 'Issue a 6-digit password reset code for $targetDesc? Any previously active code will be replaced.';
+      final confirmed = await _confirm(
+        title: 'Issue Committee Reset Code?',
+        message: message,
+        action: 'Issue Reset Code',
+      );
+      if (!confirmed || !mounted) return;
+    }
+
+    setState(() => _actionBusy = true);
+    try {
+      final payload = <String, dynamic>{
+        if (requestId != null && requestId.isNotEmpty) 'request_id': requestId,
+        if (account != null) 'committee_member_id': account['id'].toString(),
+      };
+      final result = await _CommitteeAccountApi.call(
+        'issue_staff_password_reset_code',
+        values: payload,
+      );
+      if (!mounted) return;
+      setState(() => _actionBusy = false);
+      await showResetCodeGeneratedDialog(
+        context,
+        isStaffReset: true,
+        resetCode: result['reset_code']?.toString() ?? '',
+        residentName:
+            result['member_name']?.toString() ??
+            memberName ??
+            account?['name']?.toString(),
+        phone:
+            result['phone']?.toString() ??
+            phone ??
+            account?['phone_number']?.toString(),
+        codeExpiresAt: result['code_expires_at']?.toString(),
+      );
+      if (mounted) await _loadStaffResetRequests();
+    } catch (error) {
+      if (!mounted) return;
+      _showMessage(_accountError(error), isError: true);
+    } finally {
+      if (mounted) setState(() => _actionBusy = false);
+    }
+  }
+
+  Future<void> _cancelStaffResetRequest(Map<String, dynamic> req) async {
+    if (!widget.isAdmin || _actionBusy || _creating) return;
+    final requestId = req['id']?.toString() ?? '';
+    if (requestId.isEmpty) return;
+
+    final memberName = req['member_name']?.toString().trim() ?? 'this member';
+    final confirmed = await _confirm(
+      title: 'Cancel Committee Reset Request?',
+      message:
+          'Cancel the password reset request for $memberName? Any issued 6-digit code will immediately become invalid.',
+      action: 'Cancel Request',
+    );
+    if (!confirmed || !mounted) return;
+
+    setState(() => _actionBusy = true);
+    try {
+      await _CommitteeAccountApi.call(
+        'cancel_staff_password_reset_request',
+        values: {'request_id': requestId},
+      );
+      if (!mounted) return;
+      _showMessage('Committee password reset request cancelled.');
+      await _loadStaffResetRequests();
+    } catch (error) {
+      if (!mounted) return;
+      _showMessage(_accountError(error), isError: true);
+    } finally {
+      if (mounted) setState(() => _actionBusy = false);
+    }
+  }
+
+  String _formatStaffResetTime(String? rawIso) {
+    if (rawIso == null || rawIso.trim().isEmpty) return '';
+    final parsed = DateTime.tryParse(rawIso.trim());
+    if (parsed == null) return rawIso.trim();
+    final local = parsed.toLocal();
+    final hh = local.hour.toString().padLeft(2, '0');
+    final mm = local.minute.toString().padLeft(2, '0');
+    return '$hh:$mm';
+  }
+
+  String _formatStaffResetDateTime(String? rawIso) {
+    if (rawIso == null || rawIso.trim().isEmpty) return 'Just now';
+    final parsed = DateTime.tryParse(rawIso.trim());
+    if (parsed == null) return rawIso.trim();
+    final local = parsed.toLocal();
+    final y = local.year.toString();
+    final m = local.month.toString().padLeft(2, '0');
+    final d = local.day.toString().padLeft(2, '0');
+    final hh = local.hour.toString().padLeft(2, '0');
+    final mm = local.minute.toString().padLeft(2, '0');
+    return '$d-$m-$y $hh:$mm';
+  }
+
+  Widget _staffResetStatusChip(String status, String? codeExpiresAt) {
+    final normalized = status.trim().toLowerCase();
+    final (label, bg, fg) = switch (normalized) {
+      'pending' => (
+        'Pending Approval',
+        const Color(0xFFFFFBEB),
+        const Color(0xFF92400E),
+      ),
+      'code_issued' => (
+        codeExpiresAt != null && _formatStaffResetTime(codeExpiresAt).isNotEmpty
+            ? 'Code Issued · Exp ${_formatStaffResetTime(codeExpiresAt)}'
+            : 'Code Issued',
+        const Color(0xFFE8F5E9),
+        const Color(0xFF1B5E20),
+      ),
+      'completed' => (
+        'Completed',
+        const Color(0xFFEFF6FF),
+        const Color(0xFF1E40AF),
+      ),
+      'cancelled' => (
+        'Cancelled',
+        const Color(0xFFFEF2F2),
+        const Color(0xFF991B1B),
+      ),
+      _ => ('Expired', const Color(0xFFF3F4F6), const Color(0xFF4B5563)),
+    };
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: fg),
+      ),
+    );
+  }
+
+  Widget _buildStaffResetRequestsSection() {
+    if (!widget.isAdmin) return const SizedBox.shrink();
+
+    final activeRequests = _staffResetRequests
+        .where((r) => const {'pending', 'code_issued'}.contains(r['status']))
+        .toList();
+    final recentRequests = _staffResetRequests
+        .where((r) => !const {'pending', 'code_issued'}.contains(r['status']))
+        .toList();
+
+    return Container(
+      key: const ValueKey('admin_staff_reset_requests_section'),
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: const Color(0xFFE5E7EB)),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x0A000000),
+            blurRadius: 12,
+            offset: Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFE8F5E9),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(Icons.key_rounded, color: _green, size: 18),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      activeRequests.isNotEmpty
+                          ? 'Committee Password Reset Requests (${activeRequests.length} active)'
+                          : 'Committee Password Reset Requests',
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF111827),
+                      ),
+                    ),
+                    const Text(
+                      'Admin-only 6-digit recovery codes for Committee Members',
+                      style: TextStyle(fontSize: 12, color: Color(0xFF6B7280)),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                key: const ValueKey('admin_staff_reset_refresh_button'),
+                tooltip: 'Refresh committee reset requests',
+                onPressed: _loadingStaffResetRequests || _actionBusy
+                    ? null
+                    : _loadStaffResetRequests,
+                icon: _loadingStaffResetRequests
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: _green,
+                        ),
+                      )
+                    : const Icon(Icons.refresh_rounded, size: 20),
+              ),
+            ],
+          ),
+          if (_staffResetRequestsError != null) ...[
+            const SizedBox(height: 10),
+            _AccountError(message: _staffResetRequestsError!),
+          ] else if (activeRequests.isEmpty && recentRequests.isEmpty) ...[
+            const SizedBox(height: 10),
+            const Text(
+              'No pending or recent committee password reset requests.',
+              style: TextStyle(fontSize: 12.5, color: Color(0xFF6B7280)),
+            ),
+          ] else ...[
+            if (activeRequests.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              for (final req in activeRequests)
+                _buildStaffResetRequestRow(req, isActive: true),
+            ],
+            if (recentRequests.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Text(
+                'Recent History (Last 7 Days · ${recentRequests.length})',
+                style: const TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFF4B5563),
+                ),
+              ),
+              const SizedBox(height: 6),
+              for (final req in recentRequests)
+                _buildStaffResetRequestRow(req, isActive: false),
+            ],
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStaffResetRequestRow(
+    Map<String, dynamic> req, {
+    required bool isActive,
+  }) {
+    final id = req['id']?.toString() ?? '';
+    final name = req['member_name']?.toString().trim() ?? 'Committee Member';
+    final phone = req['phone']?.toString().trim() ?? '';
+    final status = req['status']?.toString() ?? 'pending';
+    final requestedAt = _formatStaffResetDateTime(
+      req['requested_at']?.toString(),
+    );
+    final codeExpiresAt = req['code_expires_at']?.toString();
+
+    return Container(
+      key: ValueKey('staff_reset_req_item_$id'),
+      margin: const EdgeInsets.only(top: 8),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF9FAFB),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFE5E7EB)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                phone.isNotEmpty ? '$name · $phone' : name,
+                style: const TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFF111827),
+                ),
+              ),
+              _staffResetStatusChip(status, codeExpiresAt),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Requested: $requestedAt',
+            style: const TextStyle(fontSize: 12, color: Color(0xFF6B7280)),
+          ),
+          if (isActive) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                if (status == 'pending')
+                  FilledButton.icon(
+                    key: ValueKey('issue_staff_reset_code_btn_$id'),
+                    onPressed: _actionBusy || _creating
+                        ? null
+                        : () => _issueStaffResetCode(
+                            requestId: id,
+                            memberName: name,
+                            phone: phone,
+                          ),
+                    icon: const Icon(Icons.key_rounded, size: 16),
+                    label: const Text('Generate 6-Digit Code'),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: _green,
+                      foregroundColor: Colors.white,
+                    ),
+                  )
+                else
+                  OutlinedButton.icon(
+                    key: ValueKey('issue_staff_reset_code_btn_$id'),
+                    onPressed: _actionBusy || _creating
+                        ? null
+                        : () => _issueStaffResetCode(
+                            requestId: id,
+                            memberName: name,
+                            phone: phone,
+                          ),
+                    icon: const Icon(Icons.refresh_rounded, size: 16),
+                    label: const Text('Generate New Code'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: _green,
+                      side: const BorderSide(color: _green),
+                    ),
+                  ),
+                TextButton.icon(
+                  key: ValueKey('cancel_staff_reset_request_btn_$id'),
+                  onPressed: _actionBusy || _creating
+                      ? null
+                      : () => _cancelStaffResetRequest(req),
+                  icon: const Icon(Icons.close_rounded, size: 16),
+                  label: const Text('Cancel Request'),
+                  style: TextButton.styleFrom(
+                    foregroundColor: const Color(0xFFC62828),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
   }
 
   Future<void> _retryCleanup({
@@ -403,6 +822,9 @@ class _CommitteeAccountsViewState extends State<_CommitteeAccountsView> {
       if (mounted) {
         setState(() => _actionBusy = false);
         await _loadAccounts(reset: true);
+        if (widget.isAdmin) {
+          await _loadStaffResetRequests();
+        }
       }
     }
   }
@@ -786,7 +1208,12 @@ class _CommitteeAccountsViewState extends State<_CommitteeAccountsView> {
         actions: [
           IconButton(
             tooltip: 'Refresh accounts',
-            onPressed: _loading ? null : () => _loadAccounts(reset: true),
+            onPressed: _loading
+                ? null
+                : () {
+                    _loadAccounts(reset: true);
+                    if (widget.isAdmin) _loadStaffResetRequests();
+                  },
             icon: const Icon(Icons.refresh_rounded),
           ),
           const SizedBox(width: 8),
@@ -894,7 +1321,6 @@ class _CommitteeAccountsViewState extends State<_CommitteeAccountsView> {
                   ),
                 ),
               ),
-              if (_pendingCleanups.isNotEmpty) _buildPendingCleanupsSection(),
               Expanded(child: _buildAccountList()),
             ],
           ),
@@ -905,7 +1331,7 @@ class _CommitteeAccountsViewState extends State<_CommitteeAccountsView> {
 
   Widget _buildAccountList() {
     if (_loading) return const Center(child: CircularProgressIndicator());
-    if (_error != null && _accounts.isEmpty) {
+    if (_error != null && _accounts.isEmpty && !widget.isAdmin) {
       return _AccountState(
         title: 'Could not load committee accounts',
         message: _error!,
@@ -913,69 +1339,76 @@ class _CommitteeAccountsViewState extends State<_CommitteeAccountsView> {
         onAction: () => _loadAccounts(reset: true),
       );
     }
-    if (_accounts.isEmpty) {
-      return _AccountState(
-        title: 'No committee accounts found',
-        message: _searchController.text.trim().isEmpty
-            ? 'Create the first Committee Member account.'
-            : 'Try a different name or phone number.',
-        actionLabel: _searchController.text.trim().isEmpty
-            ? 'Create account'
-            : 'Clear search',
-        onAction: _searchController.text.trim().isEmpty
-            ? _createAccount
-            : () {
-                _searchController.clear();
-                _loadAccounts(reset: true);
-              },
-      );
-    }
-    return Column(
-      children: [
-        if (_error != null)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: _AccountError(message: _error!),
-          ),
-        Expanded(
-          child: RefreshIndicator(
-            onRefresh: () => _loadAccounts(reset: true),
-            child: ListView.separated(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 100),
-              itemCount: _accounts.length + (_accounts.length < _total ? 1 : 0),
-              separatorBuilder: (_, __) => const SizedBox(height: 10),
-              itemBuilder: (context, index) {
-                if (index == _accounts.length) {
-                  return Center(
-                    child: TextButton(
-                      onPressed: _loadingMore
-                          ? null
-                          : () => _loadAccounts(reset: false),
-                      child: _loadingMore
-                          ? const SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Text('Load more accounts'),
-                    ),
-                  );
-                }
-                return _AccountCard(
-                  account: _accounts[index],
-                  isAdmin: widget.isAdmin,
-                  currentUserId: StaffCommitteeAccountsPage.testCurrentUserId ??
-                      Supabase.instance.client.auth.currentUser?.id,
-                  actionsEnabled: !_actionBusy && !_creating,
-                  onEdit: () => _editAccount(_accounts[index]),
-                  onResetPassword: () => _resetPassword(_accounts[index]),
-                  onRemove: () => _confirmRemove(_accounts[index]),
-                );
-              },
-            ),
-          ),
-        ),
-      ],
+
+    return RefreshIndicator(
+      onRefresh: () async {
+        await _loadAccounts(reset: true);
+        if (widget.isAdmin) await _loadStaffResetRequests();
+      },
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 100),
+        children: [
+          if (_pendingCleanups.isNotEmpty) _buildPendingCleanupsSection(),
+          if (widget.isAdmin) _buildStaffResetRequestsSection(),
+          if (_error != null && _accounts.isEmpty)
+            _AccountState(
+              title: 'Could not load committee accounts',
+              message: _error!,
+              actionLabel: 'Try again',
+              onAction: () => _loadAccounts(reset: true),
+            )
+          else if (_accounts.isEmpty)
+            _AccountState(
+              title: 'No committee accounts found',
+              message: _searchController.text.trim().isEmpty
+                  ? 'Create the first Committee Member account.'
+                  : 'Try a different name or phone number.',
+              actionLabel: _searchController.text.trim().isEmpty
+                  ? 'Create account'
+                  : 'Clear search',
+              onAction: _searchController.text.trim().isEmpty
+                  ? _createAccount
+                  : () {
+                      _searchController.clear();
+                      _loadAccounts(reset: true);
+                    },
+            )
+          else ...[
+            if (_error != null) _AccountError(message: _error!),
+            for (var index = 0; index < _accounts.length; index++) ...[
+              if (index > 0) const SizedBox(height: 10),
+              _AccountCard(
+                account: _accounts[index],
+                isAdmin: widget.isAdmin,
+                currentUserId: StaffCommitteeAccountsPage.testCurrentUserId ??
+                    Supabase.instance.client.auth.currentUser?.id,
+                actionsEnabled: !_actionBusy && !_creating,
+                onEdit: () => _editAccount(_accounts[index]),
+                onResetPassword: () => _resetPassword(_accounts[index]),
+                onIssueStaffResetCode: widget.isAdmin
+                    ? () => _issueStaffResetCode(account: _accounts[index])
+                    : null,
+                onRemove: () => _confirmRemove(_accounts[index]),
+              ),
+            ],
+            if (_accounts.length < _total)
+              Center(
+                child: TextButton(
+                  onPressed: _loadingMore
+                      ? null
+                      : () => _loadAccounts(reset: false),
+                  child: _loadingMore
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Text('Load more accounts'),
+                ),
+              ),
+          ],
+        ],
+      ),
     );
   }
 }
@@ -988,6 +1421,7 @@ class _AccountCard extends StatelessWidget {
     required this.actionsEnabled,
     required this.onEdit,
     required this.onResetPassword,
+    this.onIssueStaffResetCode,
     required this.onRemove,
   });
 
@@ -997,12 +1431,16 @@ class _AccountCard extends StatelessWidget {
   final bool actionsEnabled;
   final VoidCallback onEdit;
   final VoidCallback onResetPassword;
+  final VoidCallback? onIssueStaffResetCode;
   final VoidCallback onRemove;
 
   @override
   Widget build(BuildContext context) {
     final isSelf = account['user_id'] == currentUserId;
     final hasHousehold = account['has_household_account'] == true;
+    final isActiveCommitteeMember =
+        (account['role']?.toString() ?? 'committee') == 'committee' &&
+        account['is_active'] != false;
     const green = Color(0xFF2E7D32);
 
     return Container(
@@ -1083,6 +1521,24 @@ class _AccountCard extends StatelessWidget {
                   label: const Text('Edit details'),
                 ),
                 if (!isSelf) ...[
+                  if (isAdmin &&
+                      isActiveCommitteeMember &&
+                      onIssueStaffResetCode != null)
+                    OutlinedButton.icon(
+                      key: ValueKey(
+                        'admin_issue_staff_reset_code_button_${account['id']}',
+                      ),
+                      onPressed: actionsEnabled ? onIssueStaffResetCode : null,
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: green,
+                        side: const BorderSide(color: green),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(30),
+                        ),
+                      ),
+                      icon: const Icon(Icons.key_rounded, size: 17),
+                      label: const Text('Issue Reset Code'),
+                    ),
                   OutlinedButton.icon(
                     onPressed: actionsEnabled ? onResetPassword : null,
                     style: OutlinedButton.styleFrom(

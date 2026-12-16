@@ -1748,3 +1748,78 @@ Deno.test("password recovery: manage-committee-members staff actions and 2026121
     true,
   );
 });
+
+Deno.test("staff password recovery and role-ceiling: manage-committee-members and 20261215180000 contracts", () => {
+  const indexSource = Deno.readTextFileSync(
+    new URL("./index.ts", import.meta.url),
+  );
+  const migrationSql = Deno.readTextFileSync(
+    new URL(
+      "../../migrations/20261215180000_add_staff_password_recovery.sql",
+      import.meta.url,
+    ),
+  );
+
+  // Migration security contracts
+  assert.equal(
+    migrationSql.includes("public.staff_password_reset_requests"),
+    true,
+  );
+  assert.equal(
+    migrationSql.includes("idx_staff_password_reset_requests_one_active_per_user"),
+    true,
+  );
+  assert.equal(
+    migrationSql.includes("enable row level security"),
+    true,
+  );
+  assert.equal(
+    migrationSql.includes("from public, anon, authenticated;"),
+    true,
+  );
+  assert.equal(
+    migrationSql.includes("grant select, insert, update, delete on table public.staff_password_reset_requests"),
+    true,
+  );
+  assert.equal(
+    migrationSql.includes("to service_role;"),
+    true,
+  );
+
+  // manage-committee-members role-ceiling guard on resident issue_password_reset_code
+  assert.equal(
+    indexSource.includes("issue_password_reset_code staff role check"),
+    true,
+  );
+  assert.equal(
+    indexSource.includes("Forbidden: household reset codes cannot be issued for active committee or admin accounts."),
+    true,
+  );
+
+  // Admin-only staff password recovery actions & remove cancellation
+  assert.equal(
+    indexSource.includes('case "list_staff_password_reset_requests":'),
+    true,
+  );
+  assert.equal(
+    indexSource.includes('case "issue_staff_password_reset_code":'),
+    true,
+  );
+  assert.equal(
+    indexSource.includes('case "cancel_staff_password_reset_request":'),
+    true,
+  );
+  assert.equal(
+    indexSource.includes("Admin accounts cannot reset passwords via committee recovery codes"),
+    true,
+  );
+  assert.equal(
+    indexSource.includes("Password reset codes can only be issued for active committee members"),
+    true,
+  );
+  // Staff removal cancels active staff_password_reset_requests
+  const removeIdx = indexSource.indexOf('case "remove":');
+  const createIdx = indexSource.indexOf('case "create":', removeIdx);
+  const removeBlock = indexSource.slice(removeIdx, createIdx > -1 ? createIdx : undefined);
+  assert.equal(removeBlock.includes('"staff_password_reset_requests"'), true);
+});

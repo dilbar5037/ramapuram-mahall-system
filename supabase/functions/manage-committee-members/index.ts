@@ -5089,6 +5089,21 @@ Deno.serve(async (req: Request): Promise<Response> => {
         affected_approvals: number;
       };
 
+      // Cancel any remaining active staff password reset requests for the removed user
+      const removeCancelIso = new Date().toISOString();
+      await adminClient
+        .from("staff_password_reset_requests")
+        .update({
+          status: "cancelled",
+          code_hash: null,
+          code_salt: null,
+          cancelled_by: callerUser.id,
+          cancelled_at: removeCancelIso,
+          updated_at: removeCancelIso,
+        })
+        .eq("user_id", removeResult.target_user_id)
+        .in("status", ["pending", "code_issued"]);
+
       // For shared household accounts, Auth user must be preserved
       if (!removeResult.should_delete_auth_user) {
         let authBanStatus: "banned" | "unbanned" | "unknown" = "unknown";
@@ -5670,6 +5685,32 @@ Deno.serve(async (req: Request): Promise<Response> => {
         );
       }
 
+      // Role-ceiling guard: prevent issuing resident reset codes for active committee or admin accounts
+      const { data: staffMembership, error: staffCheckErr } = await adminClient
+        .from("committee_members")
+        .select("id, role, is_active")
+        .eq("user_id", hhUser.user_id)
+        .maybeSingle();
+
+      if (staffCheckErr) {
+        console.error(
+          "issue_password_reset_code staff role check:",
+          staffCheckErr.code,
+        );
+        return jsonErr("Failed to verify household account permissions", 500);
+      }
+      if (
+        staffMembership &&
+        staffMembership.is_active === true &&
+        (staffMembership.role === "committee" ||
+          staffMembership.role === "admin")
+      ) {
+        return jsonErr(
+          "Forbidden: household reset codes cannot be issued for active committee or admin accounts.",
+          403,
+        );
+      }
+
       // Expire any past-due issued code on this house cleanly
       await adminClient
         .from("password_reset_requests")
@@ -5865,10 +5906,463 @@ Deno.serve(async (req: Request): Promise<Response> => {
       });
     }
 
+    case "list_staff_password_reset_requests": {
+      if (!isAdmin) {
+        return jsonErr(
+          "Forbidden: only active Admins can view committee password reset requests",
+          403,
+        );
+      }
+
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const sevenDaysAgoIso = new Date(
+        nowMs - 7 * 24 * 60 * 60 * 1000,
+      ).toISOString();
+
+      // Auto-expire past-due issued codes before listing
+      const { error: expireErr } = await adminClient
+        .from("staff_password_reset_requests")
+        .update({
+          status: "expired",
+          code_hash: null,
+          code_salt: null,
+          updated_at: nowIso,
+        })
+        .eq("status", "code_issued")
+        .lte("code_expires_at", nowIso);
+
+      if (expireErr) {
+        console.error(
+          "list_staff_password_reset_requests expire stale:",
+          expireErr.code,
+        );
+      }
+
+      const selectCols =
+        "id, user_id, committee_member_id, status, code_expires_at, code_attempts, issued_by, issued_at, completed_at, cancelled_by, cancelled_at, requested_at, updated_at";
+
+      const [
+        { data: activeRows, error: activeErr },
+        { data: recentRows, error: recentErr },
+      ] = await Promise.all([
+        adminClient
+          .from("staff_password_reset_requests")
+          .select(selectCols)
+          .in("status", ["pending", "code_issued"])
+          .order("requested_at", { ascending: false })
+          .limit(200),
+        adminClient
+          .from("staff_password_reset_requests")
+          .select(selectCols)
+          .in("status", ["completed", "cancelled", "expired"])
+          .gte("requested_at", sevenDaysAgoIso)
+          .order("requested_at", { ascending: false })
+          .limit(100),
+      ]);
+
+      if (activeErr || recentErr) {
+        console.error(
+          "list_staff_password_reset_requests query:",
+          activeErr?.code ?? recentErr?.code,
+        );
+        return jsonErr("Failed to fetch committee password reset requests", 500);
+      }
+
+      const combinedRows = [...(activeRows ?? []), ...(recentRows ?? [])];
+      if (combinedRows.length === 0) {
+        return jsonOk({ requests: [] });
+      }
+
+      const cmIds = Array.from(
+        new Set(
+          combinedRows
+            .map((r) => String(r.committee_member_id ?? ""))
+            .filter((v) => v.length > 0),
+        ),
+      );
+
+      const { data: cmRows, error: cmErr } = await adminClient
+        .from("committee_members")
+        .select("id, user_id, name, phone_number, role, is_active")
+        .in("id", cmIds);
+
+      if (cmErr) {
+        console.error(
+          "list_staff_password_reset_requests enrich:",
+          cmErr.code,
+        );
+        return jsonErr("Failed to load committee member details", 500);
+      }
+
+      const cmMap = new Map<string, CMRow>();
+      for (const m of (cmRows ?? []) as CMRow[]) {
+        cmMap.set(String(m.id), m);
+      }
+
+      // Auto-cancel active requests belonging to deactivated or non-committee accounts
+      const invalidActiveIds: string[] = [];
+      for (const row of combinedRows) {
+        const cm = cmMap.get(String(row.committee_member_id));
+        const isActiveStatus = ["pending", "code_issued"].includes(
+          String(row.status),
+        );
+        const isValidCommittee =
+          cm !== undefined && cm.is_active === true && cm.role === "committee";
+        if (isActiveStatus && !isValidCommittee) {
+          invalidActiveIds.push(String(row.id));
+        }
+      }
+
+      if (invalidActiveIds.length > 0) {
+        await adminClient
+          .from("staff_password_reset_requests")
+          .update({
+            status: "cancelled",
+            code_hash: null,
+            code_salt: null,
+            cancelled_by: callerUser.id,
+            cancelled_at: nowIso,
+            updated_at: nowIso,
+          })
+          .in("id", invalidActiveIds)
+          .in("status", ["pending", "code_issued"]);
+      }
+
+      const invalidIdSet = new Set(invalidActiveIds);
+      const requests = combinedRows
+        .filter((row) => {
+          const cm = cmMap.get(String(row.committee_member_id));
+          return !cm || cm.role !== "admin";
+        })
+        .map((row) => {
+          const cm = cmMap.get(String(row.committee_member_id));
+          const cancelledInCleanup = invalidIdSet.has(String(row.id));
+          return {
+            id: row.id,
+            committee_member_id: row.committee_member_id,
+            user_id: row.user_id,
+            member_name: cm?.name ?? null,
+            phone: cm?.phone_number ?? null,
+            is_active: cm?.is_active ?? false,
+            status: cancelledInCleanup ? "cancelled" : row.status,
+            requested_at: row.requested_at,
+            code_expires_at: cancelledInCleanup
+              ? null
+              : (row.code_expires_at ?? null),
+            issued_at: row.issued_at ?? null,
+            completed_at: row.completed_at ?? null,
+            cancelled_at: cancelledInCleanup
+              ? nowIso
+              : (row.cancelled_at ?? null),
+            code_attempts: row.code_attempts ?? 0,
+          };
+        });
+
+      return jsonOk({ requests });
+    }
+
+    case "issue_staff_password_reset_code": {
+      if (!isAdmin) {
+        return jsonErr(
+          "Forbidden: only active Admins can issue committee password reset codes",
+          403,
+        );
+      }
+
+      const rawRequestId =
+        typeof body.request_id === "string" ? body.request_id.trim() : "";
+      const rawCommitteeMemberId =
+        typeof body.committee_member_id === "string"
+          ? body.committee_member_id.trim()
+          : "";
+
+      if (!rawRequestId && !rawCommitteeMemberId) {
+        return jsonErr("'request_id' or 'committee_member_id' is required", 400);
+      }
+      if (rawRequestId && !UUID_RE.test(rawRequestId)) {
+        return jsonErr("'request_id' must be a valid UUID", 400);
+      }
+      if (rawCommitteeMemberId && !UUID_RE.test(rawCommitteeMemberId)) {
+        return jsonErr("'committee_member_id' must be a valid UUID", 400);
+      }
+
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const expiresAt = new Date(nowMs + 30 * 60 * 1000).toISOString();
+
+      type StaffResetReqRow = {
+        id: string;
+        user_id: string;
+        committee_member_id: string;
+        status: string;
+        code_expires_at: string | null;
+      };
+      let targetCommitteeMemberId = rawCommitteeMemberId;
+      let existingRequest: StaffResetReqRow | null = null;
+
+      if (rawRequestId) {
+        const { data: reqRow, error: reqFetchErr } = await adminClient
+          .from("staff_password_reset_requests")
+          .select("id, user_id, committee_member_id, status, code_expires_at")
+          .eq("id", rawRequestId)
+          .maybeSingle();
+
+        if (reqFetchErr) {
+          console.error(
+            "issue_staff_password_reset_code fetch request:",
+            reqFetchErr.code,
+          );
+          return jsonErr("Failed to load committee password reset request", 500);
+        }
+        if (!reqRow) {
+          return jsonErr("Committee password reset request not found", 404);
+        }
+        if (
+          targetCommitteeMemberId &&
+          targetCommitteeMemberId !== reqRow.committee_member_id
+        ) {
+          return jsonErr(
+            "'committee_member_id' does not match the specified reset request",
+            400,
+          );
+        }
+        targetCommitteeMemberId = String(reqRow.committee_member_id);
+        existingRequest = reqRow as StaffResetReqRow;
+      }
+
+      const { data: targetMember, error: targetErr } = await adminClient
+        .from("committee_members")
+        .select("id, user_id, name, phone_number, role, is_active")
+        .eq("id", targetCommitteeMemberId)
+        .maybeSingle<CMRow>();
+
+      if (targetErr) {
+        console.error(
+          "issue_staff_password_reset_code member lookup:",
+          targetErr.code,
+        );
+        return jsonErr("Failed to verify committee member account", 500);
+      }
+      if (!targetMember) {
+        return jsonErr("Committee member not found", 404);
+      }
+      if (targetMember.role === "admin") {
+        return jsonErr(
+          "Admin accounts cannot reset passwords via committee recovery codes",
+          403,
+        );
+      }
+      if (!targetMember.is_active || targetMember.role !== "committee") {
+        // Cancel any active requests on inactive member cleanly
+        await adminClient
+          .from("staff_password_reset_requests")
+          .update({
+            status: "cancelled",
+            code_hash: null,
+            code_salt: null,
+            cancelled_by: callerUser.id,
+            cancelled_at: nowIso,
+            updated_at: nowIso,
+          })
+          .eq("user_id", targetMember.user_id)
+          .in("status", ["pending", "code_issued"]);
+
+        return jsonErr(
+          "Password reset codes can only be issued for active committee members",
+          400,
+        );
+      }
+
+      // Expire any past-due issued code on this user cleanly
+      await adminClient
+        .from("staff_password_reset_requests")
+        .update({
+          status: "expired",
+          code_hash: null,
+          code_salt: null,
+          updated_at: nowIso,
+        })
+        .eq("user_id", targetMember.user_id)
+        .eq("status", "code_issued")
+        .lte("code_expires_at", nowIso);
+
+      if (existingRequest) {
+        const isExpiredAlready =
+          existingRequest.status === "code_issued" &&
+          existingRequest.code_expires_at !== null &&
+          Date.parse(existingRequest.code_expires_at) <= nowMs;
+        if (
+          isExpiredAlready ||
+          !["pending", "code_issued"].includes(existingRequest.status)
+        ) {
+          return jsonErr(
+            "This password reset request is already closed. Issue a new code directly if needed.",
+            409,
+          );
+        }
+      } else {
+        const { data: activeForUser, error: activeErr } = await adminClient
+          .from("staff_password_reset_requests")
+          .select("id, user_id, committee_member_id, status, code_expires_at")
+          .eq("user_id", targetMember.user_id)
+          .in("status", ["pending", "code_issued"])
+          .maybeSingle();
+
+        if (activeErr) {
+          console.error(
+            "issue_staff_password_reset_code active lookup:",
+            activeErr.code,
+          );
+          return jsonErr("Failed to check active committee reset requests", 500);
+        }
+        if (activeForUser) {
+          existingRequest = activeForUser as StaffResetReqRow;
+        }
+      }
+
+      const resetCode = generateSixDigitResetCode();
+      const codeSalt = generateSaltHex();
+      const codeHash = await hashSecret(resetCode, codeSalt);
+
+      let savedRequestId: string;
+      if (existingRequest) {
+        const { error: updateErr } = await adminClient
+          .from("staff_password_reset_requests")
+          .update({
+            status: "code_issued",
+            code_hash: codeHash,
+            code_salt: codeSalt,
+            code_expires_at: expiresAt,
+            code_attempts: 0,
+            issued_by: callerUser.id,
+            issued_at: nowIso,
+            updated_at: nowIso,
+          })
+          .eq("id", existingRequest.id);
+
+        if (updateErr) {
+          console.error(
+            "issue_staff_password_reset_code update:",
+            updateErr.code,
+          );
+          return jsonErr("Failed to issue committee reset code", 500);
+        }
+        savedRequestId = existingRequest.id;
+      } else {
+        const { data: insertedReq, error: insertErr } = await adminClient
+          .from("staff_password_reset_requests")
+          .insert({
+            user_id: targetMember.user_id,
+            committee_member_id: targetMember.id,
+            status: "code_issued",
+            code_hash: codeHash,
+            code_salt: codeSalt,
+            code_expires_at: expiresAt,
+            code_attempts: 0,
+            issued_by: callerUser.id,
+            issued_at: nowIso,
+            requested_at: nowIso,
+            updated_at: nowIso,
+          })
+          .select("id")
+          .single();
+
+        if (insertErr || !insertedReq) {
+          console.error(
+            "issue_staff_password_reset_code insert:",
+            insertErr?.code,
+          );
+          return jsonErr(
+            insertErr?.code === "23505"
+              ? "An active password reset request already exists for this committee member. Please refresh and try again."
+              : "Failed to issue committee reset code",
+            insertErr?.code === "23505" ? 409 : 500,
+          );
+        }
+        savedRequestId = String(insertedReq.id);
+      }
+
+      return jsonOk({
+        request_id: savedRequestId,
+        committee_member_id: targetMember.id,
+        user_id: targetMember.user_id,
+        member_name: targetMember.name,
+        phone: targetMember.phone_number,
+        reset_code: resetCode,
+        code_expires_at: expiresAt,
+      });
+    }
+
+    case "cancel_staff_password_reset_request": {
+      if (!isAdmin) {
+        return jsonErr(
+          "Forbidden: only active Admins can cancel committee password reset requests",
+          403,
+        );
+      }
+
+      const requestId =
+        typeof body.request_id === "string" ? body.request_id.trim() : "";
+      if (!requestId || !UUID_RE.test(requestId)) {
+        return jsonErr("'request_id' must be a valid UUID", 400);
+      }
+
+      const { data: existingReq, error: fetchErr } = await adminClient
+        .from("staff_password_reset_requests")
+        .select("id, status")
+        .eq("id", requestId)
+        .maybeSingle();
+
+      if (fetchErr) {
+        console.error(
+          "cancel_staff_password_reset_request fetch:",
+          fetchErr.code,
+        );
+        return jsonErr("Failed to load committee password reset request", 500);
+      }
+      if (!existingReq) {
+        return jsonErr("Committee password reset request not found", 404);
+      }
+      if (!["pending", "code_issued"].includes(String(existingReq.status))) {
+        return jsonErr(
+          "Only pending or issued committee reset requests can be cancelled",
+          409,
+        );
+      }
+
+      const nowIso = new Date().toISOString();
+      const { error: cancelErr } = await adminClient
+        .from("staff_password_reset_requests")
+        .update({
+          status: "cancelled",
+          code_hash: null,
+          code_salt: null,
+          cancelled_by: callerUser.id,
+          cancelled_at: nowIso,
+          updated_at: nowIso,
+        })
+        .eq("id", requestId);
+
+      if (cancelErr) {
+        console.error(
+          "cancel_staff_password_reset_request update:",
+          cancelErr.code,
+        );
+        return jsonErr("Failed to cancel committee password reset request", 500);
+      }
+
+      return jsonOk({
+        success: true,
+        request_id: requestId,
+        status: "cancelled",
+      });
+    }
+
     // Unknown action
     default:
       return jsonErr(
-        `Unknown action '${action}'. Valid: profile | dashboard_summary | remove_household | archive_house | approve_household | submit_household | designate_approved_existing_head | transfer_household_head | add_legacy_approved_head | add_legacy_approved_family_member | reconcile_expected_member_count | list_households | get_household | get_member | save_house_details | save_member | update_member | delete_member | export_backup | list | create | update | remove | retry_auth_cleanup | reset_password | change_own_password | list_password_reset_requests | issue_password_reset_code | cancel_password_reset_request`,
+        `Unknown action '${action}'. Valid: profile | dashboard_summary | remove_household | archive_house | approve_household | submit_household | designate_approved_existing_head | transfer_household_head | add_legacy_approved_head | add_legacy_approved_family_member | reconcile_expected_member_count | list_households | get_household | get_member | save_house_details | save_member | update_member | delete_member | export_backup | list | create | update | remove | retry_auth_cleanup | reset_password | change_own_password | list_password_reset_requests | issue_password_reset_code | cancel_password_reset_request | list_staff_password_reset_requests | issue_staff_password_reset_code | cancel_staff_password_reset_request`,
         400,
       );
   }

@@ -9,6 +9,7 @@ class ForgotPasswordPage extends StatefulWidget {
   final String? initialPhone;
   final String? initialHouseNumber;
   final bool openedFromSignedInAccount;
+  final bool startOnCommitteeTab;
 
   /// Visible for testing: mock handler for `password-recovery` Edge Function actions.
   @visibleForTesting
@@ -26,10 +27,21 @@ class ForgotPasswordPage extends StatefulWidget {
     this.initialPhone,
     this.initialHouseNumber,
     this.openedFromSignedInAccount = false,
+    this.startOnCommitteeTab = false,
   });
 
   @override
   State<ForgotPasswordPage> createState() => _ForgotPasswordPageState();
+}
+
+class _RecoveryApiException implements Exception {
+  final String message;
+  final int? statusCode;
+
+  const _RecoveryApiException(this.message, {this.statusCode});
+
+  @override
+  String toString() => message;
 }
 
 class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
@@ -55,11 +67,26 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
   bool _obscureCodePassword = true;
   bool _obscureCodeConfirmPassword = true;
 
+  // Committee Member tab controllers & state
+  late final TextEditingController _staffPhoneController;
+  final _staffCodeController = TextEditingController();
+  final _staffNewPasswordController = TextEditingController();
+  final _staffConfirmPasswordController = TextEditingController();
+  bool _obscureStaffPassword = true;
+  bool _obscureStaffConfirmPassword = true;
+  bool _submittingStaffRequest = false;
+  bool _submittingStaffReset = false;
+  bool _staffRequestSubmitted = false;
+  bool _showStaffCodeEntry = false;
+  String? _staffConfirmationMessage;
+
+  late int _selectedTabIndex;
   int _step = 1;
   bool _loading = false;
   bool _submittingSecurityReset = false;
   bool _submittingCommitteeAction = false;
   String? _inlineError;
+  bool _showSwitchToCommitteeHint = false;
 
   String _verifiedPhone = '';
   String _verifiedHouseNumber = '';
@@ -72,9 +99,16 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
   @override
   void initState() {
     super.initState();
-    _phoneController = TextEditingController(
-      text: widget.initialPhone?.trim() ?? '',
-    );
+    _selectedTabIndex = widget.startOnCommitteeTab ? 1 : 0;
+    final rawPhone = widget.initialPhone?.trim() ?? '';
+    _phoneController = TextEditingController(text: rawPhone);
+    final normalizedInitial = _normalizePhone(rawPhone);
+    final validInitial =
+        normalizedInitial != null &&
+            RegExp(r'^[6-9]\d{9}$').hasMatch(normalizedInitial)
+        ? normalizedInitial
+        : '';
+    _staffPhoneController = TextEditingController(text: validInitial);
     _houseNumberController = TextEditingController(
       text: widget.initialHouseNumber?.trim().toUpperCase() ?? '',
     );
@@ -91,6 +125,10 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
     _codeController.dispose();
     _codeNewPasswordController.dispose();
     _codeConfirmPasswordController.dispose();
+    _staffPhoneController.dispose();
+    _staffCodeController.dispose();
+    _staffNewPasswordController.dispose();
+    _staffConfirmPasswordController.dispose();
     super.dispose();
   }
 
@@ -127,7 +165,7 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
         final msg = data is Map && data['error'] is String
             ? data['error'] as String
             : 'Request could not be completed. Please try again.';
-        throw Exception(msg);
+        throw _RecoveryApiException(msg, statusCode: response.status);
       }
       if (data is Map) {
         return Map<String, dynamic>.from(data);
@@ -136,10 +174,25 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
     } on FunctionException catch (e) {
       final details = e.details;
       if (details is Map && details['error'] is String) {
-        throw Exception(details['error'] as String);
+        throw _RecoveryApiException(
+          details['error'] as String,
+          statusCode: e.status,
+        );
       }
-      throw Exception('Request failed. Please check your details and try again.');
+      throw _RecoveryApiException(
+        'Request failed. Please check your details and try again.',
+        statusCode: e.status,
+      );
     }
+  }
+
+  bool _isStaffCeilingError(Object error, String message) {
+    if (error is _RecoveryApiException && error.statusCode == 403) {
+      return true;
+    }
+    final lower = message.toLowerCase();
+    return lower.contains('committee and admin accounts') ||
+        lower.contains('cannot use household password recovery');
   }
 
   String _formatExpiry(String? rawIso) {
@@ -198,6 +251,7 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
     setState(() {
       _loading = true;
       _inlineError = null;
+      _showSwitchToCommitteeHint = false;
     });
 
     try {
@@ -223,8 +277,10 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
       });
     } catch (e) {
       if (!mounted) return;
+      final msg = e.toString().replaceFirst('Exception: ', '');
       setState(() {
-        _inlineError = e.toString().replaceFirst('Exception: ', '');
+        _inlineError = msg;
+        _showSwitchToCommitteeHint = _isStaffCeilingError(e, msg);
       });
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -273,8 +329,10 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
       await _completePasswordResetNavigation();
     } catch (e) {
       if (!mounted) return;
+      final msg = e.toString().replaceFirst('Exception: ', '');
       setState(() {
-        _inlineError = e.toString().replaceFirst('Exception: ', '');
+        _inlineError = msg;
+        _showSwitchToCommitteeHint = _isStaffCeilingError(e, msg);
       });
     } finally {
       if (mounted) setState(() => _submittingSecurityReset = false);
@@ -285,6 +343,7 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
     setState(() {
       _submittingCommitteeAction = true;
       _inlineError = null;
+      _showSwitchToCommitteeHint = false;
     });
 
     try {
@@ -305,8 +364,10 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
       _showSnack('Password reset request sent to the Mahall Committee.');
     } catch (e) {
       if (!mounted) return;
+      final msg = e.toString().replaceFirst('Exception: ', '');
       setState(() {
-        _inlineError = e.toString().replaceFirst('Exception: ', '');
+        _inlineError = msg;
+        _showSwitchToCommitteeHint = _isStaffCeilingError(e, msg);
       });
     } finally {
       if (mounted) setState(() => _submittingCommitteeAction = false);
@@ -340,6 +401,7 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
     setState(() {
       _submittingCommitteeAction = true;
       _inlineError = null;
+      _showSwitchToCommitteeHint = false;
     });
 
     try {
@@ -352,15 +414,129 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
       await _completePasswordResetNavigation();
     } catch (e) {
       if (!mounted) return;
+      final msg = e.toString().replaceFirst('Exception: ', '');
       setState(() {
-        _inlineError = e.toString().replaceFirst('Exception: ', '');
+        _inlineError = msg;
+        _showSwitchToCommitteeHint = _isStaffCeilingError(e, msg);
       });
     } finally {
       if (mounted) setState(() => _submittingCommitteeAction = false);
     }
   }
 
-  Future<void> _completePasswordResetNavigation() async {
+  void _switchToTab(int index, {bool carryPhone = false}) {
+    setState(() {
+      _selectedTabIndex = index;
+      _inlineError = null;
+      _showSwitchToCommitteeHint = false;
+      if (index == 1 && carryPhone && _staffPhoneController.text.trim().isEmpty) {
+        final candidate = _normalizePhone(_phoneController.text.trim());
+        if (candidate != null && RegExp(r'^[6-9]\d{9}$').hasMatch(candidate)) {
+          _staffPhoneController.text = candidate;
+        }
+      }
+    });
+  }
+
+  Future<void> _handleRequestStaffReset() async {
+    final normalizedPhone = _normalizePhone(_staffPhoneController.text.trim());
+    if (normalizedPhone == null ||
+        !RegExp(r'^[6-9]\d{9}$').hasMatch(normalizedPhone)) {
+      setState(() {
+        _inlineError = 'Please enter a valid 10-digit Indian mobile number.';
+        _showSwitchToCommitteeHint = false;
+      });
+      return;
+    }
+
+    setState(() {
+      _submittingStaffRequest = true;
+      _inlineError = null;
+      _showSwitchToCommitteeHint = false;
+    });
+
+    try {
+      final result = await _invokeRecoveryApi('request_staff_reset', {
+        'phone_number': normalizedPhone,
+      });
+      if (!mounted) return;
+      final msg =
+          result['message'] as String? ??
+          'If an active committee member account matches that mobile number, a reset request has been submitted for Admin approval.';
+      setState(() {
+        _staffRequestSubmitted = true;
+        _showStaffCodeEntry = true;
+        _staffConfirmationMessage = msg;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _inlineError = e.toString().replaceFirst('Exception: ', '');
+      });
+    } finally {
+      if (mounted) setState(() => _submittingStaffRequest = false);
+    }
+  }
+
+  Future<void> _handleSubmitStaffReset() async {
+    final normalizedPhone = _normalizePhone(_staffPhoneController.text.trim());
+    final code = _staffCodeController.text.trim();
+    final newPassword = _staffNewPasswordController.text;
+    final confirmPassword = _staffConfirmPasswordController.text;
+
+    if (normalizedPhone == null ||
+        !RegExp(r'^[6-9]\d{9}$').hasMatch(normalizedPhone)) {
+      setState(() {
+        _inlineError = 'Please enter a valid 10-digit Indian mobile number.';
+        _showSwitchToCommitteeHint = false;
+      });
+      return;
+    }
+    if (!RegExp(r'^\d{6}$').hasMatch(code)) {
+      setState(() {
+        _inlineError = 'Please enter the exact 6-digit reset code from an Admin.';
+      });
+      return;
+    }
+    if (newPassword.length < 6 || newPassword.length > 72) {
+      setState(() {
+        _inlineError = 'New password must be between 6 and 72 characters long.';
+      });
+      return;
+    }
+    if (newPassword != confirmPassword) {
+      setState(() {
+        _inlineError = 'Passwords do not match.';
+      });
+      return;
+    }
+
+    setState(() {
+      _submittingStaffReset = true;
+      _inlineError = null;
+      _showSwitchToCommitteeHint = false;
+    });
+
+    try {
+      await _invokeRecoveryApi('reset_staff_with_admin_code', {
+        'phone_number': normalizedPhone,
+        'code': code,
+        'new_password': newPassword,
+      });
+      await _completePasswordResetNavigation(
+        popMessage: 'Password reset successful. Please sign in with your new password.',
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _inlineError = e.toString().replaceFirst('Exception: ', '');
+      });
+    } finally {
+      if (mounted) setState(() => _submittingStaffReset = false);
+    }
+  }
+
+  Future<void> _completePasswordResetNavigation({String? popMessage}) async {
     if (widget.openedFromSignedInAccount) {
       if (ForgotPasswordPage.testSignedInSignOutHandler != null) {
         await ForgotPasswordPage.testSignedInSignOutHandler!();
@@ -377,7 +553,10 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
     }
 
     if (!mounted) return;
-    _showSnack('Password reset successfully! Please sign in with your new password.');
+    _showSnack(
+      popMessage ??
+          'Password reset successfully! Please sign in with your new password.',
+    );
     Navigator.of(context).pop(true);
   }
 
@@ -412,14 +591,25 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
 
   @override
   Widget build(BuildContext context) {
-    final busy = _loading || _submittingSecurityReset || _submittingCommitteeAction;
+    final busy =
+        _loading ||
+        _submittingSecurityReset ||
+        _submittingCommitteeAction ||
+        _submittingStaffRequest ||
+        _submittingStaffReset;
+    final isCommitteeTab = _selectedTabIndex == 1;
+
     return Scaffold(
       backgroundColor: const Color(0xFFF9FAFB),
       appBar: AppBar(
         toolbarHeight: 64,
         backgroundColor: _green,
         foregroundColor: Colors.white,
-        title: const Text('Reset Resident Password'),
+        title: Text(
+          isCommitteeTab
+              ? 'Reset Committee Password'
+              : 'Reset Resident Password',
+        ),
       ),
       body: Center(
         child: SingleChildScrollView(
@@ -429,6 +619,8 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                _buildTabSelector(busy),
+                const SizedBox(height: 16),
                 if (_inlineError != null)
                   Container(
                     key: const ValueKey('forgot_pw_error_banner'),
@@ -441,33 +633,410 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
                         color: const Color(0xFFE53935).withValues(alpha: 0.4),
                       ),
                     ),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        const Icon(
-                          Icons.error_outline_rounded,
-                          color: Color(0xFFC62828),
-                          size: 20,
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            _inlineError!,
-                            style: const TextStyle(
-                              fontSize: 13,
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Icon(
+                              Icons.error_outline_rounded,
                               color: Color(0xFFC62828),
-                              fontWeight: FontWeight.w500,
+                              size: 20,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                _inlineError!,
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  color: Color(0xFFC62828),
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        if (_showSwitchToCommitteeHint && !isCommitteeTab) ...[
+                          const SizedBox(height: 10),
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: TextButton.icon(
+                              key: const ValueKey(
+                                'forgot_switch_to_committee_button',
+                              ),
+                              onPressed: busy
+                                  ? null
+                                  : () => _switchToTab(1, carryPhone: true),
+                              icon: const Icon(
+                                Icons.admin_panel_settings_outlined,
+                                size: 18,
+                              ),
+                              label: const Text(
+                                'Switch to Committee Member Recovery',
+                              ),
+                              style: TextButton.styleFrom(
+                                foregroundColor: _darkGreen,
+                                backgroundColor: Colors.white,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 8,
+                                ),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                              ),
                             ),
                           ),
-                        ),
+                        ],
                       ],
                     ),
                   ),
 
-                if (_step == 1) _buildStep1Card(busy) else _buildStep2Section(busy),
+                if (isCommitteeTab)
+                  _buildCommitteeTabCard(busy)
+                else if (_step == 1)
+                  _buildStep1Card(busy)
+                else
+                  _buildStep2Section(busy),
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTabSelector(bool busy) {
+    Widget tabButton({
+      required Key key,
+      required String label,
+      required IconData icon,
+      required bool selected,
+      required VoidCallback onTap,
+    }) {
+      return Expanded(
+        child: InkWell(
+          key: key,
+          borderRadius: BorderRadius.circular(12),
+          onTap: busy || selected ? null : onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 10),
+            decoration: BoxDecoration(
+              color: selected ? _green : Colors.transparent,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(
+                  icon,
+                  size: 17,
+                  color: selected ? Colors.white : const Color(0xFF4B5563),
+                ),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    label,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: selected ? Colors.white : const Color(0xFF4B5563),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFE5E7EB)),
+      ),
+      child: Row(
+        children: [
+          tabButton(
+            key: const ValueKey('forgot_tab_resident'),
+            label: 'Household Resident',
+            icon: Icons.home_outlined,
+            selected: _selectedTabIndex == 0,
+            onTap: () => _switchToTab(0),
+          ),
+          tabButton(
+            key: const ValueKey('forgot_tab_committee'),
+            label: 'Committee Member',
+            icon: Icons.badge_outlined,
+            selected: _selectedTabIndex == 1,
+            onTap: () => _switchToTab(1, carryPhone: true),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCommitteeTabCard(bool busy) {
+    final showCodeFields = _staffRequestSubmitted || _showStaffCodeEntry;
+    return Card(
+      elevation: 1,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      child: Padding(
+        padding: const EdgeInsets.all(22),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Row(
+              children: [
+                CircleAvatar(
+                  backgroundColor: Color(0xFFE8F5E9),
+                  child: Icon(Icons.admin_panel_settings_outlined, color: _green),
+                ),
+                SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Committee Member Recovery',
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w700,
+                          color: _darkGreen,
+                        ),
+                      ),
+                      Text(
+                        'Request or enter a 6-digit Admin reset code.',
+                        style: TextStyle(fontSize: 12.5, color: Color(0xFF6B7280)),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            Container(
+              padding: const EdgeInsets.all(11),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF0FDF4),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFFBBF7D0)),
+              ),
+              child: const Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.info_outline_rounded, size: 18, color: _green),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'For active Committee Members only. Admin accounts cannot be reset here.',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: _darkGreen,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 18),
+            TextFormField(
+              key: const ValueKey('staff_forgot_phone_field'),
+              controller: _staffPhoneController,
+              keyboardType: TextInputType.phone,
+              enabled: !busy,
+              decoration: _inputDecoration(
+                label: 'Registered Mobile Number',
+                hint: '10-digit mobile number',
+                icon: Icons.phone_rounded,
+              ),
+            ),
+            const SizedBox(height: 14),
+            SizedBox(
+              height: 48,
+              child: ElevatedButton.icon(
+                key: const ValueKey('staff_request_reset_button'),
+                onPressed: busy ? null : _handleRequestStaffReset,
+                icon: _submittingStaffRequest
+                    ? const SizedBox(
+                        height: 18,
+                        width: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Icon(Icons.support_agent_rounded, size: 19),
+                label: Text(
+                  _submittingStaffRequest
+                      ? 'Submitting Request...'
+                      : 'Request Reset Code from Admin',
+                  style: const TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: _green,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+              ),
+            ),
+            if (_staffConfirmationMessage != null) ...[
+              const SizedBox(height: 14),
+              Container(
+                key: const ValueKey('staff_request_confirmation_banner'),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFE8F5E9),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: _green.withValues(alpha: 0.3)),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(
+                      Icons.check_circle_outline_rounded,
+                      color: _green,
+                      size: 19,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _staffConfirmationMessage!,
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: _darkGreen,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            const SizedBox(height: 18),
+            const Divider(height: 1, color: Color(0xFFE5E7EB)),
+            const SizedBox(height: 14),
+            if (!showCodeFields)
+              TextButton(
+                key: const ValueKey('staff_have_code_button'),
+                onPressed: busy
+                    ? null
+                    : () => setState(() => _showStaffCodeEntry = true),
+                child: const Text('I Have a 6-Digit Code'),
+              )
+            else ...[
+              const Text(
+                'Enter 6-Digit Admin Reset Code',
+                style: TextStyle(
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w700,
+                  color: _darkGreen,
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                key: const ValueKey('staff_reset_code_field'),
+                controller: _staffCodeController,
+                keyboardType: TextInputType.number,
+                enabled: !busy,
+                inputFormatters: [
+                  FilteringTextInputFormatter.digitsOnly,
+                  LengthLimitingTextInputFormatter(6),
+                ],
+                decoration: _inputDecoration(
+                  label: '6-Digit Reset Code',
+                  hint: 'Enter 6-digit code',
+                  icon: Icons.pin_outlined,
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                key: const ValueKey('staff_new_password_field'),
+                controller: _staffNewPasswordController,
+                obscureText: _obscureStaffPassword,
+                enabled: !busy,
+                decoration: _inputDecoration(
+                  label: 'New Password',
+                  hint: '6 to 72 characters',
+                  icon: Icons.lock_outline_rounded,
+                  suffixIcon: IconButton(
+                    icon: Icon(
+                      _obscureStaffPassword
+                          ? Icons.visibility_off
+                          : Icons.visibility,
+                    ),
+                    onPressed: () => setState(
+                      () => _obscureStaffPassword = !_obscureStaffPassword,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                key: const ValueKey('staff_confirm_password_field'),
+                controller: _staffConfirmPasswordController,
+                obscureText: _obscureStaffConfirmPassword,
+                enabled: !busy,
+                decoration: _inputDecoration(
+                  label: 'Confirm New Password',
+                  icon: Icons.lock_reset_rounded,
+                  suffixIcon: IconButton(
+                    icon: Icon(
+                      _obscureStaffConfirmPassword
+                          ? Icons.visibility_off
+                          : Icons.visibility,
+                    ),
+                    onPressed: () => setState(
+                      () => _obscureStaffConfirmPassword =
+                          !_obscureStaffConfirmPassword,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              SizedBox(
+                height: 48,
+                child: ElevatedButton(
+                  key: const ValueKey('staff_submit_reset_button'),
+                  onPressed: busy ? null : _handleSubmitStaffReset,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: _green,
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  child: _submittingStaffReset
+                      ? const SizedBox(
+                          height: 18,
+                          width: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Text(
+                          'Reset Password',
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                ),
+              ),
+            ],
+          ],
         ),
       ),
     );

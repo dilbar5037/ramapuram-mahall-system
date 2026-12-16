@@ -25,14 +25,23 @@ String buildWhatsAppResetMessage({
   required String? houseNumber,
   required String resetCode,
   String? expiresAtLabel,
+  bool isStaffReset = false,
+  String? recipientName,
 }) {
+  final expirySuffix = (expiresAtLabel != null && expiresAtLabel.trim().isNotEmpty)
+      ? ' (until ${expiresAtLabel.trim()})'
+      : '';
+  if (isStaffReset) {
+    final cleanName = recipientName?.trim() ?? '';
+    final greeting = cleanName.isNotEmpty
+        ? 'Assalamu Alaikum $cleanName,'
+        : 'Assalamu Alaikum,';
+    return '$greeting your Ramapuram Mahall Committee password reset code is $resetCode. It is valid for 30 minutes$expirySuffix. Please enter this 6-digit code in the Committee Member Forgot Password tab to set a new password.';
+  }
   final cleanHouse = houseNumber?.trim() ?? '';
   final houseTarget = cleanHouse.isNotEmpty
       ? 'House $cleanHouse'
       : 'your household';
-  final expirySuffix = (expiresAtLabel != null && expiresAtLabel.trim().isNotEmpty)
-      ? ' (until ${expiresAtLabel.trim()})'
-      : '';
   return 'Assalamu Alaikum. Your Ramapuram Mahall password reset code for $houseTarget is $resetCode. It is valid for 30 minutes$expirySuffix. Please enter this 6-digit code in the Forgot Password screen to set a new password.';
 }
 
@@ -41,6 +50,8 @@ Uri? buildWhatsAppResetShareUri({
   required String? houseNumber,
   required String resetCode,
   String? expiresAtLabel,
+  bool isStaffReset = false,
+  String? recipientName,
 }) {
   final intlPhone = normalizeIndianWhatsAppPhone(phone);
   if (intlPhone == null) return null;
@@ -48,6 +59,8 @@ Uri? buildWhatsAppResetShareUri({
     houseNumber: houseNumber,
     resetCode: resetCode,
     expiresAtLabel: expiresAtLabel,
+    isStaffReset: isStaffReset,
+    recipientName: recipientName,
   );
   return Uri.https('wa.me', '/$intlPhone', {'text': message});
 }
@@ -77,17 +90,29 @@ String _formatLocalDateTime(String? rawIso) {
 
 Future<void> showResetCodeGeneratedDialog(
   BuildContext context, {
-  required String houseNumber,
+  String houseNumber = '',
   required String resetCode,
   String? residentName,
   String? phone,
   String? codeExpiresAt,
+  bool isStaffReset = false,
 }) async {
   const green = Color(0xFF2E7D32);
   const darkGreen = Color(0xFF1B5E20);
   final expiryTimeLabel = _formatLocalTime(codeExpiresAt);
   final cleanName = residentName?.trim() ?? '';
   final cleanPhone = phone?.trim() ?? '';
+  final headerParts = isStaffReset
+      ? [
+          if (cleanName.isNotEmpty) cleanName,
+          if (cleanPhone.isNotEmpty) cleanPhone,
+          'Committee Member',
+        ]
+      : [
+          'House $houseNumber',
+          if (cleanName.isNotEmpty) cleanName,
+          if (cleanPhone.isNotEmpty) cleanPhone,
+        ];
 
   await showDialog<void>(
     context: context,
@@ -96,11 +121,17 @@ Future<void> showResetCodeGeneratedDialog(
       return AlertDialog(
         key: const ValueKey('reset_code_generated_dialog'),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-        title: const Row(
+        title: Row(
           children: [
-            Icon(Icons.key_rounded, color: green),
-            SizedBox(width: 10),
-            Expanded(child: Text('Reset Code Generated')),
+            const Icon(Icons.key_rounded, color: green),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                isStaffReset
+                    ? 'Committee Reset Code Generated'
+                    : 'Reset Code Generated',
+              ),
+            ),
           ],
         ),
         content: SingleChildScrollView(
@@ -109,11 +140,7 @@ Future<void> showResetCodeGeneratedDialog(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
-                [
-                  'House $houseNumber',
-                  if (cleanName.isNotEmpty) cleanName,
-                  if (cleanPhone.isNotEmpty) cleanPhone,
-                ].join(' · '),
+                headerParts.join(' · '),
                 style: const TextStyle(
                   fontSize: 13.5,
                   fontWeight: FontWeight.w600,
@@ -166,9 +193,11 @@ Future<void> showResetCodeGeneratedDialog(
                     color: const Color(0xFFF59E0B).withValues(alpha: 0.4),
                   ),
                 ),
-                child: const Text(
-                  'This code is shown once. Share it directly with the verified resident.',
-                  style: TextStyle(fontSize: 12.5, color: Color(0xFF92400E)),
+                child: Text(
+                  isStaffReset
+                      ? 'This code is shown once. Share it directly with the verified committee member.'
+                      : 'This code is shown once. Share it directly with the verified resident.',
+                  style: const TextStyle(fontSize: 12.5, color: Color(0xFF92400E)),
                 ),
               ),
               const SizedBox(height: 16),
@@ -205,11 +234,15 @@ Future<void> showResetCodeGeneratedDialog(
                     houseNumber: houseNumber,
                     resetCode: resetCode,
                     expiresAtLabel: expiryTimeLabel,
+                    isStaffReset: isStaffReset,
+                    recipientName: cleanName,
                   );
                   final message = buildWhatsAppResetMessage(
                     houseNumber: houseNumber,
                     resetCode: resetCode,
                     expiresAtLabel: expiryTimeLabel,
+                    isStaffReset: isStaffReset,
+                    recipientName: cleanName,
                   );
                   var launched = false;
                   if (shareUri != null &&
@@ -228,7 +261,9 @@ Future<void> showResetCodeGeneratedDialog(
                         launched
                             ? 'Opening WhatsApp share...'
                             : (shareUri == null
-                                  ? 'Resident phone unavailable; WhatsApp message copied to clipboard.'
+                                  ? (isStaffReset
+                                        ? 'Committee member phone unavailable; WhatsApp message copied to clipboard.'
+                                        : 'Resident phone unavailable; WhatsApp message copied to clipboard.')
                                   : 'WhatsApp share message copied to clipboard.'),
                       ),
                       backgroundColor: green,

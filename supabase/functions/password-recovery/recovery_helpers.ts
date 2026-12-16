@@ -24,11 +24,17 @@ export const RECOVERY_IP_MAX_FAILURES = 15;
 export const SECURITY_QUESTIONS_MAX_FAILURES = 5;
 export const SECURITY_QUESTIONS_LOCK_MS = 60 * 60 * 1000; // 1 hour
 export const CHANGE_PASSWORD_MAX_FAILURES = 5;
+export const STAFF_RESET_REQUEST_MAX_PER_HOUR = 5;
+export const STAFF_RESET_VERIFY_MAX_FAILURES = 5;
 export const COMMITTEE_CODE_MAX_ATTEMPTS = 5;
 export const COMMITTEE_CODE_TTL_MS = 30 * 60 * 1000; // 30 minutes
 export const ACTIVE_HOUSE_STATUSES = new Set(["draft", "pending", "approved"]);
 export const GENERIC_RECOVERY_NOT_FOUND_MESSAGE =
   "No active household account matches the provided mobile number and house number.";
+export const STAFF_RESET_NEUTRAL_MESSAGE =
+  "If an active committee account matches this mobile number, your reset request has been sent to the Admin.";
+export const STAFF_ROLE_CEILING_MESSAGE =
+  "Committee and admin accounts cannot use household password recovery. Committee members must request a reset code from an Admin.";
 
 export const RECOVERY_CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -164,6 +170,21 @@ export function validateSixDigitCode(
     return { ok: false, error: "Reset code must be a 6-digit number" };
   }
   return { ok: true, value: clean };
+}
+
+export function extractPhoneInput(
+  body: Record<string, unknown>,
+): { ok: true; phone: string } | { ok: false; error: string } {
+  const rawPhone =
+    body.phone_number ?? body.login_phone ?? body.phone ?? body.mobile_number;
+  const phone = normalizeIndianPhone(rawPhone);
+  if (!phone) {
+    return {
+      ok: false,
+      error: "Please enter a valid 10-digit Indian mobile number",
+    };
+  }
+  return { ok: true, phone };
 }
 
 export function extractPhoneAndHouseInputs(
@@ -524,6 +545,54 @@ export async function resolveActiveHouseholdForRecovery(
   };
 }
 
+export interface ActiveStaffMembership {
+  id: string;
+  userId: string;
+  role: "committee" | "admin";
+  phoneNumber: string | null;
+  name: string | null;
+}
+
+export async function resolveActiveStaffMembership(
+  adminClient: RecoveryAdminClient,
+  userId: string,
+): Promise<
+  | { ok: true; staff: ActiveStaffMembership | null }
+  | { ok: false }
+> {
+  const { data, error } = await adminClient
+    .from("committee_members")
+    .select("id, user_id, name, phone_number, role, is_active")
+    .eq("user_id", userId)
+    .maybeSingle();
+
+  if (error) {
+    console.error("password-recovery staff membership lookup error:", error.code);
+    return { ok: false };
+  }
+
+  if (!data || data.is_active !== true) {
+    return { ok: true, staff: null };
+  }
+
+  const role = typeof data.role === "string" ? data.role.trim() : "";
+  if (role !== "committee" && role !== "admin") {
+    return { ok: true, staff: null };
+  }
+
+  return {
+    ok: true,
+    staff: {
+      id: String(data.id),
+      userId: String(data.user_id),
+      role,
+      phoneNumber:
+        typeof data.phone_number === "string" ? data.phone_number : null,
+      name: typeof data.name === "string" ? data.name : null,
+    },
+  };
+}
+
 export async function resolveAuthenticatedResident(
   adminClient: RecoveryAdminClient,
   req: Request,
@@ -666,6 +735,22 @@ export async function handlePasswordRecoveryRequest(
     const authRes = await resolveAuthenticatedResident(adminClient, req);
     if (!authRes.ok) return authRes.response;
 
+    const staffRes = await resolveActiveStaffMembership(
+      adminClient,
+      authRes.userId,
+    );
+    if (!staffRes.ok) {
+      return jsonErr("Failed to check recovery settings", 500);
+    }
+
+    if (staffRes.staff !== null) {
+      return jsonOk({
+        has_security_questions: false,
+        updated_at: null,
+        is_staff_account: true,
+      });
+    }
+
     const { data: sqRow, error: sqErr } = await adminClient
       .from("household_security_questions")
       .select("user_id, updated_at")
@@ -681,12 +766,27 @@ export async function handlePasswordRecoveryRequest(
     return jsonOk({
       has_security_questions: Boolean(sqRow),
       updated_at: sqRow?.updated_at ?? null,
+      is_staff_account: false,
     });
   }
 
   if (action === "save_security_questions") {
     const authRes = await resolveAuthenticatedResident(adminClient, req);
     if (!authRes.ok) return authRes.response;
+
+    const staffRes = await resolveActiveStaffMembership(
+      adminClient,
+      authRes.userId,
+    );
+    if (!staffRes.ok) {
+      return jsonErr("Failed to verify account recovery permissions", 500);
+    }
+    if (staffRes.staff !== null) {
+      return jsonErr(
+        "Security questions are disabled for committee and admin accounts.",
+        403,
+      );
+    }
 
     const ans1 = validateSecurityAnswer(
       body.answer_1,
@@ -829,7 +929,355 @@ export async function handlePasswordRecoveryRequest(
   }
 
   // -------------------------------------------------------------------------
-  // Unauthenticated Recovery Actions
+  // Unauthenticated Staff (Non-Admin Committee Member) Recovery Actions
+  // -------------------------------------------------------------------------
+  if (action === "request_staff_reset") {
+    const phoneRes = extractPhoneInput(body);
+    if (!phoneRes.ok) {
+      return jsonErr(phoneRes.error, 400);
+    }
+    const { phone } = phoneRes;
+    const clientIp = extractTrustedClientIp(req, options.remoteAddr);
+    const reqKeys: Array<{ key: string; maxFailures: number }> = [
+      { key: `staff_req:${phone}`, maxFailures: STAFF_RESET_REQUEST_MAX_PER_HOUR },
+    ];
+    if (clientIp) {
+      reqKeys.push({ key: `ip:${clientIp}`, maxFailures: RECOVERY_IP_MAX_FAILURES });
+    }
+
+    const limitCheck = await checkLookupRateLimit(adminClient, reqKeys, nowMs);
+    if (limitCheck.limited) {
+      return jsonErr(
+        "Too many reset requests. Please wait 1 hour before trying again.",
+        429,
+        { "Retry-After": String(limitCheck.retryAfterSeconds) },
+      );
+    }
+
+    // Record request so after 5 requests within an hour, subsequent requests return 429
+    await recordLookupFailure(adminClient, reqKeys, nowMs);
+
+    const { data: cmRow, error: cmErr } = await adminClient
+      .from("committee_members")
+      .select("id, user_id, phone_number, role, is_active")
+      .eq("phone_number", phone)
+      .maybeSingle();
+
+    if (cmErr) {
+      console.error("request_staff_reset lookup error:", cmErr.code);
+      return jsonErr("Recovery service temporarily unavailable", 500);
+    }
+
+    if (cmRow && cmRow.is_active === true && cmRow.role === "committee") {
+      // Expire any stale issued codes cleanly
+      await adminClient
+        .from("staff_password_reset_requests")
+        .update({
+          status: "expired",
+          code_hash: null,
+          code_salt: null,
+          updated_at: nowIso,
+        })
+        .eq("user_id", cmRow.user_id)
+        .eq("status", "code_issued")
+        .lte("code_expires_at", nowIso);
+
+      const { data: existingStaffReq, error: existingErr } = await adminClient
+        .from("staff_password_reset_requests")
+        .select("id, status, code_expires_at")
+        .eq("user_id", cmRow.user_id)
+        .in("status", ["pending", "code_issued"])
+        .maybeSingle();
+
+      if (existingErr) {
+        console.error("request_staff_reset existing check:", existingErr.code);
+        return jsonErr("Recovery service temporarily unavailable", 500);
+      }
+
+      if (!existingStaffReq) {
+        const { error: insertErr } = await adminClient
+          .from("staff_password_reset_requests")
+          .insert({
+            user_id: cmRow.user_id,
+            committee_member_id: cmRow.id,
+            status: "pending",
+            requested_at: nowIso,
+            updated_at: nowIso,
+          });
+
+        if (insertErr && insertErr.code !== "23505") {
+          console.error("request_staff_reset insert error:", insertErr.code);
+          return jsonErr("Failed to record reset request", 500);
+        }
+      }
+    }
+
+    return jsonOk({
+      success: true,
+      message: STAFF_RESET_NEUTRAL_MESSAGE,
+    });
+  }
+
+  if (action === "reset_staff_with_admin_code") {
+    const phoneRes = extractPhoneInput(body);
+    if (!phoneRes.ok) {
+      return jsonErr(phoneRes.error, 400);
+    }
+    const codeRes = validateSixDigitCode(body.code ?? body.reset_code);
+    if (!codeRes.ok) {
+      return jsonErr(codeRes.error, 400);
+    }
+    const pwRes = validateResidentPassword(body.new_password);
+    if (!pwRes.ok) {
+      return jsonErr(pwRes.error, 400);
+    }
+
+    const { phone } = phoneRes;
+    const clientIp = extractTrustedClientIp(req, options.remoteAddr);
+    const verifyKeys: Array<{ key: string; maxFailures: number }> = [
+      { key: `staff_reset:${phone}`, maxFailures: STAFF_RESET_VERIFY_MAX_FAILURES },
+    ];
+    if (clientIp) {
+      verifyKeys.push({ key: `ip:${clientIp}`, maxFailures: RECOVERY_IP_MAX_FAILURES });
+    }
+
+    const limitCheck = await checkLookupRateLimit(adminClient, verifyKeys, nowMs);
+    if (limitCheck.limited) {
+      return jsonErr(
+        "Too many failed reset attempts. Please wait 1 hour before trying again.",
+        429,
+        { "Retry-After": String(limitCheck.retryAfterSeconds) },
+      );
+    }
+
+    const { data: cmRow, error: cmErr } = await adminClient
+      .from("committee_members")
+      .select("id, user_id, phone_number, role, is_active")
+      .eq("phone_number", phone)
+      .maybeSingle();
+
+    if (cmErr) {
+      console.error("reset_staff_with_admin_code lookup error:", cmErr.code);
+      return jsonErr("Failed to verify reset code", 500);
+    }
+
+    if (!cmRow) {
+      const retryAfter = await recordLookupFailure(adminClient, verifyKeys, nowMs);
+      if (retryAfter !== null) {
+        return jsonErr(
+          "Too many failed reset attempts. Please wait 1 hour before trying again.",
+          429,
+          { "Retry-After": String(retryAfter) },
+        );
+      }
+      return jsonErr(
+        "Invalid or expired reset code, or no eligible active committee account matches this mobile number.",
+        400,
+      );
+    }
+
+    if (cmRow.is_active !== true || cmRow.role !== "committee") {
+      // Auto-cancel any leftover active request if user is Admin or deactivated
+      await adminClient
+        .from("staff_password_reset_requests")
+        .update({
+          status: "cancelled",
+          code_hash: null,
+          code_salt: null,
+          cancelled_at: nowIso,
+          updated_at: nowIso,
+        })
+        .eq("user_id", cmRow.user_id)
+        .in("status", ["pending", "code_issued"]);
+
+      const retryAfter = await recordLookupFailure(adminClient, verifyKeys, nowMs);
+      if (retryAfter !== null) {
+        return jsonErr(
+          "Too many failed reset attempts. Please wait 1 hour before trying again.",
+          429,
+          { "Retry-After": String(retryAfter) },
+        );
+      }
+      return jsonErr(
+        "This account is not eligible for committee password reset. Please contact an Admin.",
+        403,
+      );
+    }
+
+    const { data: activeStaffReq, error: reqErr } = await adminClient
+      .from("staff_password_reset_requests")
+      .select("id, status, code_hash, code_salt, code_expires_at, code_attempts")
+      .eq("user_id", cmRow.user_id)
+      .in("status", ["pending", "code_issued"])
+      .maybeSingle();
+
+    if (reqErr) {
+      console.error("reset_staff_with_admin_code request error:", reqErr.code);
+      return jsonErr("Failed to verify reset code", 500);
+    }
+
+    if (!activeStaffReq || activeStaffReq.status !== "code_issued") {
+      const retryAfter = await recordLookupFailure(adminClient, verifyKeys, nowMs);
+      if (retryAfter !== null) {
+        return jsonErr(
+          "Too many failed reset attempts. Please wait 1 hour before trying again.",
+          429,
+          { "Retry-After": String(retryAfter) },
+        );
+      }
+      return jsonErr(
+        activeStaffReq?.status === "pending"
+          ? "Your password reset request is awaiting an Admin-issued 6-digit code."
+          : "No active Admin reset code was found for this committee account. Please request a reset code first.",
+        400,
+      );
+    }
+
+    if (
+      !activeStaffReq.code_expires_at ||
+      Date.parse(String(activeStaffReq.code_expires_at)) <= nowMs
+    ) {
+      await adminClient
+        .from("staff_password_reset_requests")
+        .update({
+          status: "expired",
+          code_hash: null,
+          code_salt: null,
+          updated_at: nowIso,
+        })
+        .eq("id", activeStaffReq.id)
+        .eq("status", "code_issued");
+
+      const retryAfter = await recordLookupFailure(adminClient, verifyKeys, nowMs);
+      if (retryAfter !== null) {
+        return jsonErr(
+          "Too many failed reset attempts. Please wait 1 hour before trying again.",
+          429,
+          { "Retry-After": String(retryAfter) },
+        );
+      }
+      return jsonErr(
+        "Your 6-digit Admin reset code has expired. Please request a new code from an Admin.",
+        400,
+      );
+    }
+
+    const currentAttempts = Number(activeStaffReq.code_attempts ?? 0);
+    if (currentAttempts >= COMMITTEE_CODE_MAX_ATTEMPTS) {
+      await adminClient
+        .from("staff_password_reset_requests")
+        .update({
+          status: "expired",
+          code_hash: null,
+          code_salt: null,
+          updated_at: nowIso,
+        })
+        .eq("id", activeStaffReq.id)
+        .eq("status", "code_issued");
+
+      return jsonErr(
+        "Maximum reset code attempts exceeded. Please request a new reset code from an Admin.",
+        429,
+      );
+    }
+
+    const codeMatches = await verifySecret(
+      codeRes.value,
+      String(activeStaffReq.code_salt ?? ""),
+      String(activeStaffReq.code_hash ?? ""),
+    );
+
+    if (!codeMatches) {
+      const nextAttempts = currentAttempts + 1;
+      if (nextAttempts >= COMMITTEE_CODE_MAX_ATTEMPTS) {
+        await adminClient
+          .from("staff_password_reset_requests")
+          .update({
+            status: "expired",
+            code_attempts: nextAttempts,
+            code_hash: null,
+            code_salt: null,
+            updated_at: nowIso,
+          })
+          .eq("id", activeStaffReq.id)
+          .eq("status", "code_issued");
+
+        await recordLookupFailure(adminClient, verifyKeys, nowMs);
+        return jsonErr(
+          "Too many incorrect reset code attempts. This code has expired; please request a new code from an Admin.",
+          429,
+        );
+      }
+
+      await adminClient
+        .from("staff_password_reset_requests")
+        .update({
+          code_attempts: nextAttempts,
+          updated_at: nowIso,
+        })
+        .eq("id", activeStaffReq.id)
+        .eq("status", "code_issued");
+
+      const retryAfter = await recordLookupFailure(adminClient, verifyKeys, nowMs);
+      if (retryAfter !== null) {
+        return jsonErr(
+          "Too many failed reset attempts. Please wait 1 hour before trying again.",
+          429,
+          { "Retry-After": String(retryAfter) },
+        );
+      }
+
+      const remaining = COMMITTEE_CODE_MAX_ATTEMPTS - nextAttempts;
+      return jsonErr(
+        `Incorrect 6-digit reset code. ${remaining} attempt(s) remaining.`,
+        400,
+        {},
+        { remaining_attempts: remaining },
+      );
+    }
+
+    const { error: pwErr } = await adminClient.auth.admin.updateUserById(
+      cmRow.user_id,
+      { password: pwRes.value },
+    );
+    if (pwErr) {
+      console.error("reset_staff_with_admin_code updateUserById:", pwErr.message);
+      return jsonErr("Failed to update password. Please try again.", 500);
+    }
+
+    await Promise.all([
+      adminClient
+        .from("staff_password_reset_requests")
+        .update({
+          status: "completed",
+          completed_at: nowIso,
+          updated_at: nowIso,
+          code_hash: null,
+          code_salt: null,
+        })
+        .eq("id", activeStaffReq.id),
+      adminClient
+        .from("password_reset_requests")
+        .update({
+          status: "cancelled",
+          code_hash: null,
+          code_salt: null,
+          cancelled_at: nowIso,
+          updated_at: nowIso,
+        })
+        .eq("user_id", cmRow.user_id)
+        .in("status", ["pending", "code_issued"]),
+      adminClient
+        .from("password_recovery_rate_limits")
+        .delete()
+        .in("lookup_key", [`staff_reset:${phone}`, `staff_req:${phone}`]),
+    ]);
+
+    return jsonOk({ success: true });
+  }
+
+  // -------------------------------------------------------------------------
+  // Unauthenticated Resident Recovery Actions
   // -------------------------------------------------------------------------
   if (
     action !== "check_account_recovery" &&
@@ -838,7 +1286,7 @@ export async function handlePasswordRecoveryRequest(
     action !== "reset_with_committee_code"
   ) {
     return jsonErr(
-      `Unknown action '${action}'. Valid: get_recovery_status | save_security_questions | change_password | check_account_recovery | reset_with_security_questions | request_committee_reset | reset_with_committee_code`,
+      `Unknown action '${action}'. Valid: get_recovery_status | save_security_questions | change_password | request_staff_reset | reset_staff_with_admin_code | check_account_recovery | reset_with_security_questions | request_committee_reset | reset_with_committee_code`,
       400,
     );
   }
@@ -883,6 +1331,17 @@ export async function handlePasswordRecoveryRequest(
 
   await clearPhoneHouseRateLimits(adminClient, phone, houseNumber);
   const { account } = accountRes;
+
+  const staffCheck = await resolveActiveStaffMembership(
+    adminClient,
+    account.userId,
+  );
+  if (!staffCheck.ok) {
+    return jsonErr("Recovery service temporarily unavailable", 500);
+  }
+  if (staffCheck.staff !== null) {
+    return jsonErr(STAFF_ROLE_CEILING_MESSAGE, 403);
+  }
 
   if (action === "check_account_recovery") {
     const [{ data: sqRow, error: sqErr }, { data: activeReq, error: reqErr }] =
