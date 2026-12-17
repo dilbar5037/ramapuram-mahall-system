@@ -26,6 +26,7 @@ export const SECURITY_QUESTIONS_LOCK_MS = 60 * 60 * 1000; // 1 hour
 export const CHANGE_PASSWORD_MAX_FAILURES = 5;
 export const STAFF_RESET_REQUEST_MAX_PER_HOUR = 5;
 export const STAFF_RESET_VERIFY_MAX_FAILURES = 5;
+export const RESOLVE_ROUTE_MAX_PER_HOUR = 10;
 export const COMMITTEE_CODE_MAX_ATTEMPTS = 5;
 export const COMMITTEE_CODE_TTL_MS = 30 * 60 * 1000; // 30 minutes
 export const ACTIVE_HOUSE_STATUSES = new Set(["draft", "pending", "approved"]);
@@ -748,6 +749,7 @@ export async function handlePasswordRecoveryRequest(
         has_security_questions: false,
         updated_at: null,
         is_staff_account: true,
+        staff_role: staffRes.staff.role,
       });
     }
 
@@ -767,6 +769,7 @@ export async function handlePasswordRecoveryRequest(
       has_security_questions: Boolean(sqRow),
       updated_at: sqRow?.updated_at ?? null,
       is_staff_account: false,
+      staff_role: null,
     });
   }
 
@@ -926,6 +929,58 @@ export async function handlePasswordRecoveryRequest(
     ]);
 
     return jsonOk({ success: true });
+  }
+
+  // -------------------------------------------------------------------------
+  // Unauthenticated Recovery Route Lookup (Silent Staff vs Resident Routing)
+  // -------------------------------------------------------------------------
+  if (action === "resolve_recovery_route") {
+    const phoneRes = extractPhoneInput(body);
+    if (!phoneRes.ok) {
+      return jsonErr(phoneRes.error, 400);
+    }
+    const { phone } = phoneRes;
+    const clientIp = extractTrustedClientIp(req, options.remoteAddr);
+    const routeKeys: Array<{ key: string; maxFailures: number }> = [
+      { key: `resolve_route:${phone}`, maxFailures: RESOLVE_ROUTE_MAX_PER_HOUR },
+    ];
+    if (clientIp) {
+      routeKeys.push({
+        key: `ip:${clientIp}`,
+        maxFailures: RECOVERY_IP_MAX_FAILURES,
+      });
+    }
+
+    const limitCheck = await checkLookupRateLimit(adminClient, routeKeys, nowMs);
+    if (limitCheck.limited) {
+      return jsonErr(
+        "Too many recovery attempts. Please wait 1 hour before trying again.",
+        429,
+        { "Retry-After": String(limitCheck.retryAfterSeconds) },
+      );
+    }
+
+    await recordLookupFailure(adminClient, routeKeys, nowMs);
+
+    const { data: cmRow, error: cmErr } = await adminClient
+      .from("committee_members")
+      .select("id, user_id, phone_number, role, is_active")
+      .eq("phone_number", phone)
+      .maybeSingle();
+
+    if (cmErr) {
+      console.error("resolve_recovery_route lookup error:", cmErr.code);
+      return jsonErr("Recovery service temporarily unavailable", 500);
+    }
+
+    const isActiveCommittee =
+      cmRow !== null &&
+      cmRow.is_active === true &&
+      cmRow.role === "committee";
+
+    return jsonOk({
+      route: isActiveCommittee ? "committee" : "resident",
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -1286,7 +1341,7 @@ export async function handlePasswordRecoveryRequest(
     action !== "reset_with_committee_code"
   ) {
     return jsonErr(
-      `Unknown action '${action}'. Valid: get_recovery_status | save_security_questions | change_password | request_staff_reset | reset_staff_with_admin_code | check_account_recovery | reset_with_security_questions | request_committee_reset | reset_with_committee_code`,
+      `Unknown action '${action}'. Valid: get_recovery_status | save_security_questions | change_password | resolve_recovery_route | request_staff_reset | reset_staff_with_admin_code | check_account_recovery | reset_with_security_questions | request_committee_reset | reset_with_committee_code`,
       400,
     );
   }

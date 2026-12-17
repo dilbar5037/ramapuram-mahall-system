@@ -45,6 +45,7 @@ class _ResidentAccountPageState extends State<ResidentAccountPage> {
 
   bool? _hasSecurityQuestions;
   bool _isStaffAccount = false;
+  String? _staffRole;
 
   @override
   void initState() {
@@ -95,8 +96,12 @@ class _ResidentAccountPageState extends State<ResidentAccountPage> {
       final res = await _invokeRecoveryApi('get_recovery_status', const {});
       if (!mounted) return;
       final isStaff = res['is_staff_account'] == true;
+      final rawRole = res['staff_role']?.toString().trim().toLowerCase();
       setState(() {
         _isStaffAccount = isStaff;
+        _staffRole = (rawRole == 'committee' || rawRole == 'admin')
+            ? rawRole
+            : null;
         if (res['has_security_questions'] is bool) {
           _hasSecurityQuestions = res['has_security_questions'] as bool;
         }
@@ -461,58 +466,65 @@ class _ResidentAccountPageState extends State<ResidentAccountPage> {
                                   ),
                           ),
                         ),
-                        const SizedBox(height: 10),
-                        Wrap(
-                          alignment: WrapAlignment.center,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          spacing: 4,
-                          children: [
-                            const Text(
-                              "Don't remember your current password?",
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                color: Color(0xFF6B7280),
-                              ),
-                            ),
-                            TextButton(
-                              key: const ValueKey(
-                                'account_forgot_password_button',
-                              ),
-                              onPressed: _changingPassword
-                                  ? null
-                                  : () {
-                                      Navigator.of(context).push(
-                                        MaterialPageRoute(
-                                          builder: (_) => ForgotPasswordPage(
-                                            initialPhone: widget.initialPhone,
-                                            initialHouseNumber:
-                                                widget.initialHouseNumber,
-                                            openedFromSignedInAccount: true,
-                                            startOnCommitteeTab:
-                                                _isStaffAccount,
-                                          ),
-                                        ),
-                                      );
-                                    },
-                              style: TextButton.styleFrom(
-                                foregroundColor: _green,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 2,
-                                ),
-                                minimumSize: Size.zero,
-                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                              ),
-                              child: const Text(
-                                'Forgot Password?',
+                        if (_staffRole != 'admin') ...[
+                          const SizedBox(height: 10),
+                          Wrap(
+                            alignment: WrapAlignment.center,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            spacing: 4,
+                            children: [
+                              const Text(
+                                "Don't remember your current password?",
                                 style: TextStyle(
                                   fontSize: 12.5,
-                                  fontWeight: FontWeight.w700,
+                                  color: Color(0xFF6B7280),
                                 ),
                               ),
-                            ),
-                          ],
-                        ),
+                              TextButton(
+                                key: const ValueKey(
+                                  'account_forgot_password_button',
+                                ),
+                                onPressed: _changingPassword
+                                    ? null
+                                    : () {
+                                        final openCommitteeView =
+                                            _staffRole == 'committee' ||
+                                            (_isStaffAccount &&
+                                                _staffRole == null);
+                                        Navigator.of(context).push(
+                                          MaterialPageRoute(
+                                            builder: (_) => ForgotPasswordPage(
+                                              initialPhone: widget.initialPhone,
+                                              initialHouseNumber:
+                                                  widget.initialHouseNumber,
+                                              openedFromSignedInAccount: true,
+                                              startOnCommitteeTab:
+                                                  openCommitteeView,
+                                            ),
+                                          ),
+                                        );
+                                      },
+                                style: TextButton.styleFrom(
+                                  foregroundColor: _green,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 2,
+                                  ),
+                                  minimumSize: Size.zero,
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                child: const Text(
+                                  'Forgot Password?',
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
                       ],
                     ),
                   ),

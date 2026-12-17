@@ -799,6 +799,7 @@ Deno.test("role-ceiling guard blocks active staff from resident recovery while k
     assertEquals(statusRes.status, 200);
     const statusBody = await statusRes.json();
     assertEquals(statusBody.is_staff_account, true);
+    assertEquals(statusBody.staff_role, role);
     assertEquals(statusBody.has_security_questions, false);
     assertEquals(statusBody.updated_at, null);
 
@@ -1108,4 +1109,123 @@ Deno.test("reset_staff_with_admin_code enforces Admin/inactive block, attempt ca
   assertEquals(validStaffReqs[0].code_hash, null);
   assertEquals(residentReqs[0].status, "cancelled");
   assertEquals(residentReqs[0].code_hash, null);
+});
+
+Deno.test("resolve_recovery_route silently routes active committee members vs everyone else and enforces 10/hour rate limit", async () => {
+  const nowMs = Date.UTC(2026, 11, 17, 9, 0, 0);
+  const client = createMockRecoveryAdminClient({
+    house: {
+      id: "house-res-1",
+      mahall_house_number: "M-101",
+      phone_number: "9876543210",
+      status: "approved",
+    },
+    householdUser: { user_id: "u-dual-cm", house_id: "house-res-1" },
+    committeeMembers: [
+      {
+        id: "cm-only",
+        user_id: "u-cm-only",
+        phone_number: "9876500001",
+        role: "committee",
+        is_active: true,
+      },
+      {
+        id: "cm-dual",
+        user_id: "u-dual-cm",
+        phone_number: "9876543210",
+        role: "committee",
+        is_active: true,
+      },
+      {
+        id: "cm-admin",
+        user_id: "u-admin",
+        phone_number: "9876500002",
+        role: "admin",
+        is_active: true,
+      },
+      {
+        id: "cm-inactive",
+        user_id: "u-inactive",
+        phone_number: "9876500003",
+        role: "committee",
+        is_active: false,
+      },
+    ],
+  });
+
+  // Invalid phone returns 400
+  const invalidRes = await handlePasswordRecoveryRequest(
+    new Request("https://example.test", {
+      method: "POST",
+      body: JSON.stringify({ action: "resolve_recovery_route", phone: "12345" }),
+    }),
+    client,
+    { nowMs },
+  );
+  assertEquals(invalidRes.status, 400);
+
+  // Committee-only & dual-role active committee members resolve to "committee"
+  for (const phone of ["9876500001", "+91 98765 43210"]) {
+    const res = await handlePasswordRecoveryRequest(
+      new Request("https://example.test", {
+        method: "POST",
+        body: JSON.stringify({
+          action: "resolve_recovery_route",
+          phone_number: phone,
+        }),
+      }),
+      client,
+      { nowMs },
+    );
+    assertEquals(res.status, 200);
+    assertEquals((await res.json()).route, "committee");
+  }
+
+  // Admin, inactive committee, and unknown/standard resident phones resolve to "resident"
+  for (const phone of ["9876500002", "9876500003", "9876599999"]) {
+    const res = await handlePasswordRecoveryRequest(
+      new Request("https://example.test", {
+        method: "POST",
+        body: JSON.stringify({
+          action: "resolve_recovery_route",
+          phone_number: phone,
+        }),
+      }),
+      client,
+      { nowMs },
+    );
+    assertEquals(res.status, 200);
+    assertEquals((await res.json()).route, "resident");
+  }
+
+  // Rate limit: 10 requests succeed, 11th returns 429
+  for (let i = 0; i < 10; i++) {
+    const res = await handlePasswordRecoveryRequest(
+      new Request("https://example.test", {
+        method: "POST",
+        body: JSON.stringify({
+          action: "resolve_recovery_route",
+          phone_number: "9876588888",
+        }),
+      }),
+      client,
+      { nowMs },
+    );
+    assertEquals(res.status, 200);
+    assertEquals((await res.json()).route, "resident");
+  }
+
+  const rateLimited = await handlePasswordRecoveryRequest(
+    new Request("https://example.test", {
+      method: "POST",
+      body: JSON.stringify({
+        action: "resolve_recovery_route",
+        phone_number: "9876588888",
+      }),
+    }),
+    client,
+    { nowMs },
+  );
+  assertEquals(rateLimited.status, 429);
+  assert(rateLimited.headers.get("Retry-After"));
 });

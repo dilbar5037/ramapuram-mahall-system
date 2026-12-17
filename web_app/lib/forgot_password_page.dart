@@ -34,25 +34,22 @@ class ForgotPasswordPage extends StatefulWidget {
   State<ForgotPasswordPage> createState() => _ForgotPasswordPageState();
 }
 
-class _RecoveryApiException implements Exception {
-  final String message;
-  final int? statusCode;
-
-  const _RecoveryApiException(this.message, {this.statusCode});
-
-  @override
-  String toString() => message;
+enum _RecoveryStage {
+  phoneLookup,
+  residentHouse,
+  residentOptions,
+  committeeReset,
 }
 
 class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
   static const _green = Color(0xFF2E7D32);
   static const _darkGreen = Color(0xFF1B5E20);
 
-  // Step 1 controllers
+  // Step 1 / Step 2 lookup controllers
   late final TextEditingController _phoneController;
   late final TextEditingController _houseNumberController;
 
-  // Step 2 - Option 1 (Security Questions)
+  // Resident recovery - Option 1 (Security Questions)
   final _answer1Controller = TextEditingController();
   final _answer2Controller = TextEditingController();
   final _sqNewPasswordController = TextEditingController();
@@ -60,14 +57,14 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
   bool _obscureSqPassword = true;
   bool _obscureSqConfirmPassword = true;
 
-  // Step 2 - Option 2 (Committee Reset Code)
+  // Resident recovery - Option 2 (Committee Reset Code)
   final _codeController = TextEditingController();
   final _codeNewPasswordController = TextEditingController();
   final _codeConfirmPasswordController = TextEditingController();
   bool _obscureCodePassword = true;
   bool _obscureCodeConfirmPassword = true;
 
-  // Committee Member tab controllers & state
+  // Committee Member recovery controllers & state
   late final TextEditingController _staffPhoneController;
   final _staffCodeController = TextEditingController();
   final _staffNewPasswordController = TextEditingController();
@@ -80,14 +77,13 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
   bool _showStaffCodeEntry = false;
   String? _staffConfirmationMessage;
 
-  late int _selectedTabIndex;
-  int _step = 1;
+  late _RecoveryStage _stage;
   bool _loading = false;
   bool _submittingSecurityReset = false;
   bool _submittingCommitteeAction = false;
   String? _inlineError;
-  bool _showSwitchToCommitteeHint = false;
 
+  String _resolvedRoutePhone = '';
   String _verifiedPhone = '';
   String _verifiedHouseNumber = '';
   bool _canUseSecurityQuestions = false;
@@ -99,7 +95,6 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
   @override
   void initState() {
     super.initState();
-    _selectedTabIndex = widget.startOnCommitteeTab ? 1 : 0;
     final rawPhone = widget.initialPhone?.trim() ?? '';
     _phoneController = TextEditingController(text: rawPhone);
     final normalizedInitial = _normalizePhone(rawPhone);
@@ -108,10 +103,14 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
             RegExp(r'^[6-9]\d{9}$').hasMatch(normalizedInitial)
         ? normalizedInitial
         : '';
+    _resolvedRoutePhone = validInitial;
     _staffPhoneController = TextEditingController(text: validInitial);
     _houseNumberController = TextEditingController(
       text: widget.initialHouseNumber?.trim().toUpperCase() ?? '',
     );
+    _stage = widget.startOnCommitteeTab
+        ? _RecoveryStage.committeeReset
+        : _RecoveryStage.phoneLookup;
   }
 
   @override
@@ -165,7 +164,7 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
         final msg = data is Map && data['error'] is String
             ? data['error'] as String
             : 'Request could not be completed. Please try again.';
-        throw _RecoveryApiException(msg, statusCode: response.status);
+        throw Exception(msg);
       }
       if (data is Map) {
         return Map<String, dynamic>.from(data);
@@ -174,25 +173,12 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
     } on FunctionException catch (e) {
       final details = e.details;
       if (details is Map && details['error'] is String) {
-        throw _RecoveryApiException(
-          details['error'] as String,
-          statusCode: e.status,
-        );
+        throw Exception(details['error'] as String);
       }
-      throw _RecoveryApiException(
+      throw Exception(
         'Request failed. Please check your details and try again.',
-        statusCode: e.status,
       );
     }
-  }
-
-  bool _isStaffCeilingError(Object error, String message) {
-    if (error is _RecoveryApiException && error.statusCode == 403) {
-      return true;
-    }
-    final lower = message.toLowerCase();
-    return lower.contains('committee and admin accounts') ||
-        lower.contains('cannot use household password recovery');
   }
 
   String _formatExpiry(String? rawIso) {
@@ -227,8 +213,56 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
     );
   }
 
+  Future<void> _handleResolveRecoveryRoute() async {
+    final normalizedPhone = _normalizePhone(_phoneController.text.trim());
+    if (normalizedPhone == null ||
+        !RegExp(r'^[6-9]\d{9}$').hasMatch(normalizedPhone)) {
+      setState(() {
+        _inlineError = 'Please enter a valid 10-digit Indian mobile number.';
+      });
+      return;
+    }
+
+    setState(() {
+      _loading = true;
+      _inlineError = null;
+    });
+
+    try {
+      final result = await _invokeRecoveryApi('resolve_recovery_route', {
+        'phone_number': normalizedPhone,
+      });
+      if (!mounted) return;
+      final route = result['route']?.toString().trim().toLowerCase();
+      setState(() {
+        _resolvedRoutePhone = normalizedPhone;
+        _phoneController.text = normalizedPhone;
+        if (route == 'committee') {
+          _staffPhoneController.text = normalizedPhone;
+          _staffRequestSubmitted = false;
+          _showStaffCodeEntry = false;
+          _staffConfirmationMessage = null;
+          _stage = _RecoveryStage.committeeReset;
+        } else {
+          _stage = _RecoveryStage.residentHouse;
+        }
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _inlineError = e.toString().replaceFirst('Exception: ', '');
+      });
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
   Future<void> _handleCheckAccount({bool isRefresh = false}) async {
-    final phoneInput = isRefresh ? _verifiedPhone : _phoneController.text.trim();
+    final phoneInput = isRefresh
+        ? _verifiedPhone
+        : (_resolvedRoutePhone.isNotEmpty
+              ? _resolvedRoutePhone
+              : _phoneController.text.trim());
     final houseInput = isRefresh
         ? _verifiedHouseNumber
         : _houseNumberController.text.trim().toUpperCase();
@@ -251,7 +285,6 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
     setState(() {
       _loading = true;
       _inlineError = null;
-      _showSwitchToCommitteeHint = false;
     });
 
     try {
@@ -273,14 +306,12 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
         } else if (isRefresh && !_hasActiveRequest) {
           _showManualCodeEntry = false;
         }
-        _step = 2;
+        _stage = _RecoveryStage.residentOptions;
       });
     } catch (e) {
       if (!mounted) return;
-      final msg = e.toString().replaceFirst('Exception: ', '');
       setState(() {
-        _inlineError = msg;
-        _showSwitchToCommitteeHint = _isStaffCeilingError(e, msg);
+        _inlineError = e.toString().replaceFirst('Exception: ', '');
       });
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -329,10 +360,8 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
       await _completePasswordResetNavigation();
     } catch (e) {
       if (!mounted) return;
-      final msg = e.toString().replaceFirst('Exception: ', '');
       setState(() {
-        _inlineError = msg;
-        _showSwitchToCommitteeHint = _isStaffCeilingError(e, msg);
+        _inlineError = e.toString().replaceFirst('Exception: ', '');
       });
     } finally {
       if (mounted) setState(() => _submittingSecurityReset = false);
@@ -343,7 +372,6 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
     setState(() {
       _submittingCommitteeAction = true;
       _inlineError = null;
-      _showSwitchToCommitteeHint = false;
     });
 
     try {
@@ -364,10 +392,8 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
       _showSnack('Password reset request sent to the Mahall Committee.');
     } catch (e) {
       if (!mounted) return;
-      final msg = e.toString().replaceFirst('Exception: ', '');
       setState(() {
-        _inlineError = msg;
-        _showSwitchToCommitteeHint = _isStaffCeilingError(e, msg);
+        _inlineError = e.toString().replaceFirst('Exception: ', '');
       });
     } finally {
       if (mounted) setState(() => _submittingCommitteeAction = false);
@@ -401,7 +427,6 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
     setState(() {
       _submittingCommitteeAction = true;
       _inlineError = null;
-      _showSwitchToCommitteeHint = false;
     });
 
     try {
@@ -414,37 +439,23 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
       await _completePasswordResetNavigation();
     } catch (e) {
       if (!mounted) return;
-      final msg = e.toString().replaceFirst('Exception: ', '');
       setState(() {
-        _inlineError = msg;
-        _showSwitchToCommitteeHint = _isStaffCeilingError(e, msg);
+        _inlineError = e.toString().replaceFirst('Exception: ', '');
       });
     } finally {
       if (mounted) setState(() => _submittingCommitteeAction = false);
     }
   }
 
-  void _switchToTab(int index, {bool carryPhone = false}) {
-    setState(() {
-      _selectedTabIndex = index;
-      _inlineError = null;
-      _showSwitchToCommitteeHint = false;
-      if (index == 1 && carryPhone && _staffPhoneController.text.trim().isEmpty) {
-        final candidate = _normalizePhone(_phoneController.text.trim());
-        if (candidate != null && RegExp(r'^[6-9]\d{9}$').hasMatch(candidate)) {
-          _staffPhoneController.text = candidate;
-        }
-      }
-    });
-  }
-
   Future<void> _handleRequestStaffReset() async {
-    final normalizedPhone = _normalizePhone(_staffPhoneController.text.trim());
+    final rawPhone = _staffPhoneController.text.trim().isNotEmpty
+        ? _staffPhoneController.text.trim()
+        : _resolvedRoutePhone;
+    final normalizedPhone = _normalizePhone(rawPhone);
     if (normalizedPhone == null ||
         !RegExp(r'^[6-9]\d{9}$').hasMatch(normalizedPhone)) {
       setState(() {
         _inlineError = 'Please enter a valid 10-digit Indian mobile number.';
-        _showSwitchToCommitteeHint = false;
       });
       return;
     }
@@ -452,7 +463,6 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
     setState(() {
       _submittingStaffRequest = true;
       _inlineError = null;
-      _showSwitchToCommitteeHint = false;
     });
 
     try {
@@ -479,7 +489,10 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
   }
 
   Future<void> _handleSubmitStaffReset() async {
-    final normalizedPhone = _normalizePhone(_staffPhoneController.text.trim());
+    final rawPhone = _staffPhoneController.text.trim().isNotEmpty
+        ? _staffPhoneController.text.trim()
+        : _resolvedRoutePhone;
+    final normalizedPhone = _normalizePhone(rawPhone);
     final code = _staffCodeController.text.trim();
     final newPassword = _staffNewPasswordController.text;
     final confirmPassword = _staffConfirmPasswordController.text;
@@ -488,7 +501,6 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
         !RegExp(r'^[6-9]\d{9}$').hasMatch(normalizedPhone)) {
       setState(() {
         _inlineError = 'Please enter a valid 10-digit Indian mobile number.';
-        _showSwitchToCommitteeHint = false;
       });
       return;
     }
@@ -514,7 +526,6 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
     setState(() {
       _submittingStaffReset = true;
       _inlineError = null;
-      _showSwitchToCommitteeHint = false;
     });
 
     try {
@@ -597,7 +608,12 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
         _submittingCommitteeAction ||
         _submittingStaffRequest ||
         _submittingStaffReset;
-    final isCommitteeTab = _selectedTabIndex == 1;
+    final appBarTitle = switch (_stage) {
+      _RecoveryStage.phoneLookup => 'Reset Password',
+      _RecoveryStage.residentHouse ||
+      _RecoveryStage.residentOptions => 'Reset Resident Password',
+      _RecoveryStage.committeeReset => 'Committee Password Reset',
+    };
 
     return Scaffold(
       backgroundColor: const Color(0xFFF9FAFB),
@@ -605,11 +621,7 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
         toolbarHeight: 64,
         backgroundColor: _green,
         foregroundColor: Colors.white,
-        title: Text(
-          isCommitteeTab
-              ? 'Reset Committee Password'
-              : 'Reset Resident Password',
-        ),
+        title: Text(appBarTitle),
       ),
       body: Center(
         child: SingleChildScrollView(
@@ -619,8 +631,6 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _buildTabSelector(busy),
-                const SizedBox(height: 16),
                 if (_inlineError != null)
                   Container(
                     key: const ValueKey('forgot_pw_error_banner'),
@@ -633,72 +643,35 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
                         color: const Color(0xFFE53935).withValues(alpha: 0.4),
                       ),
                     ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Icon(
-                              Icons.error_outline_rounded,
-                              color: Color(0xFFC62828),
-                              size: 20,
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Text(
-                                _inlineError!,
-                                style: const TextStyle(
-                                  fontSize: 13,
-                                  color: Color(0xFFC62828),
-                                  fontWeight: FontWeight.w500,
-                                ),
-                              ),
-                            ),
-                          ],
+                        const Icon(
+                          Icons.error_outline_rounded,
+                          color: Color(0xFFC62828),
+                          size: 20,
                         ),
-                        if (_showSwitchToCommitteeHint && !isCommitteeTab) ...[
-                          const SizedBox(height: 10),
-                          Align(
-                            alignment: Alignment.centerLeft,
-                            child: TextButton.icon(
-                              key: const ValueKey(
-                                'forgot_switch_to_committee_button',
-                              ),
-                              onPressed: busy
-                                  ? null
-                                  : () => _switchToTab(1, carryPhone: true),
-                              icon: const Icon(
-                                Icons.admin_panel_settings_outlined,
-                                size: 18,
-                              ),
-                              label: const Text(
-                                'Switch to Committee Member Recovery',
-                              ),
-                              style: TextButton.styleFrom(
-                                foregroundColor: _darkGreen,
-                                backgroundColor: Colors.white,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 8,
-                                ),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                              ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            _inlineError!,
+                            style: const TextStyle(
+                              fontSize: 13,
+                              color: Color(0xFFC62828),
+                              fontWeight: FontWeight.w500,
                             ),
                           ),
-                        ],
+                        ),
                       ],
                     ),
                   ),
 
-                if (isCommitteeTab)
-                  _buildCommitteeTabCard(busy)
-                else if (_step == 1)
-                  _buildStep1Card(busy)
-                else
-                  _buildStep2Section(busy),
+                switch (_stage) {
+                  _RecoveryStage.phoneLookup => _buildPhoneLookupCard(busy),
+                  _RecoveryStage.residentHouse => _buildHouseNumberCard(busy),
+                  _RecoveryStage.residentOptions => _buildStep2Section(busy),
+                  _RecoveryStage.committeeReset => _buildCommitteeRecoveryCard(busy),
+                },
               ],
             ),
           ),
@@ -707,82 +680,239 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
     );
   }
 
-  Widget _buildTabSelector(bool busy) {
-    Widget tabButton({
-      required Key key,
-      required String label,
-      required IconData icon,
-      required bool selected,
-      required VoidCallback onTap,
-    }) {
-      return Expanded(
-        child: InkWell(
-          key: key,
-          borderRadius: BorderRadius.circular(12),
-          onTap: busy || selected ? null : onTap,
-          child: Container(
-            padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 10),
-            decoration: BoxDecoration(
-              color: selected ? _green : Colors.transparent,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
+  Widget _buildPhoneLookupCard(bool busy) {
+    return Card(
+      elevation: 1,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      child: Padding(
+        padding: const EdgeInsets.all(22),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Row(
               children: [
-                Icon(
-                  icon,
-                  size: 17,
-                  color: selected ? Colors.white : const Color(0xFF4B5563),
+                CircleAvatar(
+                  backgroundColor: Color(0xFFE8F5E9),
+                  child: Icon(Icons.lock_reset_rounded, color: _green),
                 ),
-                const SizedBox(width: 6),
-                Flexible(
-                  child: Text(
-                    label,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                      color: selected ? Colors.white : const Color(0xFF4B5563),
-                    ),
+                SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Find Your Account',
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w700,
+                          color: _darkGreen,
+                        ),
+                      ),
+                      Text(
+                        'Enter your registered 10-digit mobile number to continue.',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: Color(0xFF6B7280),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ],
             ),
-          ),
+            const SizedBox(height: 20),
+            TextFormField(
+              key: const ValueKey('forgot_pw_phone_field'),
+              controller: _phoneController,
+              keyboardType: TextInputType.phone,
+              enabled: !busy,
+              decoration: _inputDecoration(
+                label: 'Registered Mobile Number',
+                hint: '10-digit mobile number',
+                icon: Icons.phone_rounded,
+              ),
+              onFieldSubmitted: (_) =>
+                  busy ? null : _handleResolveRecoveryRoute(),
+            ),
+            const SizedBox(height: 20),
+            SizedBox(
+              height: 48,
+              child: ElevatedButton(
+                key: const ValueKey('forgot_phone_continue_button'),
+                onPressed: busy ? null : _handleResolveRecoveryRoute,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: _green,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                child: _loading
+                    ? const SizedBox(
+                        height: 20,
+                        width: 20,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Text(
+                        'Continue',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+              ),
+            ),
+          ],
         ),
-      );
-    }
-
-    return Container(
-      padding: const EdgeInsets.all(4),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFFE5E7EB)),
-      ),
-      child: Row(
-        children: [
-          tabButton(
-            key: const ValueKey('forgot_tab_resident'),
-            label: 'Household Resident',
-            icon: Icons.home_outlined,
-            selected: _selectedTabIndex == 0,
-            onTap: () => _switchToTab(0),
-          ),
-          tabButton(
-            key: const ValueKey('forgot_tab_committee'),
-            label: 'Committee Member',
-            icon: Icons.badge_outlined,
-            selected: _selectedTabIndex == 1,
-            onTap: () => _switchToTab(1, carryPhone: true),
-          ),
-        ],
       ),
     );
   }
 
-  Widget _buildCommitteeTabCard(bool busy) {
+  Widget _buildHouseNumberCard(bool busy) {
+    final phoneDisplay = _resolvedRoutePhone.isNotEmpty
+        ? _resolvedRoutePhone
+        : _phoneController.text.trim();
+    return Card(
+      elevation: 1,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      child: Padding(
+        padding: const EdgeInsets.all(22),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Row(
+              children: [
+                CircleAvatar(
+                  backgroundColor: Color(0xFFE8F5E9),
+                  child: Icon(Icons.home_outlined, color: _green),
+                ),
+                SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Verify House Number',
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w700,
+                          color: _darkGreen,
+                        ),
+                      ),
+                      Text(
+                        'Enter your official Mahall house number to check recovery options.',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: Color(0xFF6B7280),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                color: const Color(0xFFE8F5E9),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: _green.withValues(alpha: 0.25)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.phone_rounded, color: _green, size: 18),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      phoneDisplay,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: _darkGreen,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    key: const ValueKey('forgot_change_phone_button'),
+                    onPressed: busy
+                        ? null
+                        : () => setState(() {
+                            _stage = _RecoveryStage.phoneLookup;
+                            _inlineError = null;
+                          }),
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    child: const Text('Change'),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+            TextFormField(
+              key: const ValueKey('forgot_pw_house_number_field'),
+              controller: _houseNumberController,
+              textCapitalization: TextCapitalization.characters,
+              enabled: !busy,
+              decoration: _inputDecoration(
+                label: 'House Number',
+                hint: 'e.g. M-104',
+                icon: Icons.home_outlined,
+              ),
+              onFieldSubmitted: (_) => busy ? null : _handleCheckAccount(),
+            ),
+            const SizedBox(height: 20),
+            SizedBox(
+              height: 48,
+              child: ElevatedButton(
+                key: const ValueKey('forgot_pw_continue_button'),
+                onPressed: busy ? null : _handleCheckAccount,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: _green,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                child: _loading
+                    ? const SizedBox(
+                        height: 20,
+                        width: 20,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Text(
+                        'Continue',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCommitteeRecoveryCard(bool busy) {
     final showCodeFields = _staffRequestSubmitted || _showStaffCodeEntry;
+    final staffPhoneDisplay = _staffPhoneController.text.trim().isNotEmpty
+        ? _staffPhoneController.text.trim()
+        : _resolvedRoutePhone;
+
     return Card(
       elevation: 1,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
@@ -845,18 +975,67 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
                 ],
               ),
             ),
-            const SizedBox(height: 18),
-            TextFormField(
-              key: const ValueKey('staff_forgot_phone_field'),
-              controller: _staffPhoneController,
-              keyboardType: TextInputType.phone,
-              enabled: !busy,
-              decoration: _inputDecoration(
-                label: 'Registered Mobile Number',
-                hint: '10-digit mobile number',
-                icon: Icons.phone_rounded,
+            const SizedBox(height: 16),
+            if (staffPhoneDisplay.isNotEmpty)
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFE8F5E9),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: _green.withValues(alpha: 0.25)),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.phone_rounded, color: _green, size: 18),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        staffPhoneDisplay,
+                        key: const ValueKey('staff_forgot_phone_display'),
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: _darkGreen,
+                        ),
+                      ),
+                    ),
+                    if (!widget.openedFromSignedInAccount)
+                      TextButton(
+                        key: const ValueKey('staff_change_phone_button'),
+                        onPressed: busy
+                            ? null
+                            : () => setState(() {
+                                _stage = _RecoveryStage.phoneLookup;
+                                _inlineError = null;
+                              }),
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        child: const Text('Change'),
+                      ),
+                  ],
+                ),
+              )
+            else
+              TextFormField(
+                key: const ValueKey('staff_forgot_phone_field'),
+                controller: _staffPhoneController,
+                keyboardType: TextInputType.phone,
+                enabled: !busy,
+                decoration: _inputDecoration(
+                  label: 'Registered Mobile Number',
+                  hint: '10-digit mobile number',
+                  icon: Icons.phone_rounded,
+                ),
               ),
-            ),
             const SizedBox(height: 14),
             SizedBox(
               height: 48,
@@ -1042,102 +1221,6 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
     );
   }
 
-  Widget _buildStep1Card(bool busy) {
-    return Card(
-      elevation: 1,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-      child: Padding(
-        padding: const EdgeInsets.all(22),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Row(
-              children: [
-                CircleAvatar(
-                  backgroundColor: Color(0xFFE8F5E9),
-                  child: Icon(Icons.lock_reset_rounded, color: _green),
-                ),
-                SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Find Your Account',
-                        style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w700,
-                          color: _darkGreen,
-                        ),
-                      ),
-                      Text(
-                        'Enter your registered mobile number and Mahall house number.',
-                        style: TextStyle(fontSize: 12.5, color: Color(0xFF6B7280)),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 20),
-            TextFormField(
-              key: const ValueKey('forgot_pw_phone_field'),
-              controller: _phoneController,
-              keyboardType: TextInputType.phone,
-              enabled: !busy,
-              decoration: _inputDecoration(
-                label: 'Registered Mobile Number',
-                hint: '10-digit mobile number',
-                icon: Icons.phone_rounded,
-              ),
-            ),
-            const SizedBox(height: 14),
-            TextFormField(
-              key: const ValueKey('forgot_pw_house_number_field'),
-              controller: _houseNumberController,
-              textCapitalization: TextCapitalization.characters,
-              enabled: !busy,
-              decoration: _inputDecoration(
-                label: 'House Number',
-                hint: 'e.g. M-104',
-                icon: Icons.home_outlined,
-              ),
-              onFieldSubmitted: (_) => busy ? null : _handleCheckAccount(),
-            ),
-            const SizedBox(height: 20),
-            SizedBox(
-              height: 48,
-              child: ElevatedButton(
-                key: const ValueKey('forgot_pw_continue_button'),
-                onPressed: busy ? null : _handleCheckAccount,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: _green,
-                  foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-                child: _loading
-                    ? const SizedBox(
-                        height: 20,
-                        width: 20,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Colors.white,
-                        ),
-                      )
-                    : const Text(
-                        'Continue',
-                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
-                      ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   Widget _buildStep2Section(bool busy) {
     final codeEntryVisible =
         _activeRequestStatus == 'code_issued' || _showManualCodeEntry;
@@ -1172,7 +1255,7 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
                 onPressed: busy
                     ? null
                     : () => setState(() {
-                        _step = 1;
+                        _stage = _RecoveryStage.residentHouse;
                         _inlineError = null;
                       }),
                 style: TextButton.styleFrom(

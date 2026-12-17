@@ -19978,8 +19978,14 @@ void main() {
       await tester.tap(forgotBtn);
       await tester.pumpAndSettle();
 
-      expect(find.text('Reset Resident Password'), findsOneWidget);
+      expect(find.text('Reset Password'), findsOneWidget);
       expect(find.text('9876543210'), findsOneWidget);
+      expect(find.text('Household Resident'), findsNothing);
+      expect(find.text('Committee Member'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('forgot_phone_continue_button')),
+        findsOneWidget,
+      );
     },
   );
 
@@ -19995,6 +20001,9 @@ void main() {
       final calls = <Map<String, dynamic>>[];
       ForgotPasswordPage.testApiHandler = (action, body) async {
         calls.add({'action': action, 'body': Map<String, dynamic>.from(body)});
+        if (action == 'resolve_recovery_route') {
+          return {'route': 'resident'};
+        }
         if (action == 'check_account_recovery') {
           return {
             'can_use_security_questions': true,
@@ -20027,10 +20036,26 @@ void main() {
       await tester.tap(find.text('Open'));
       await tester.pumpAndSettle();
 
+      expect(find.text('Household Resident'), findsNothing);
+      expect(find.text('Committee Member'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('forgot_pw_house_number_field')),
+        findsNothing,
+      );
+
       await tester.enterText(
         find.byKey(const ValueKey('forgot_pw_phone_field')),
         '9876543210',
       );
+      await tester.tap(
+        find.byKey(const ValueKey('forgot_phone_continue_button')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(calls.single['action'], 'resolve_recovery_route');
+      expect(calls.single['body']['phone_number'], '9876543210');
+      expect(find.text('Reset Resident Password'), findsOneWidget);
+
       await tester.enterText(
         find.byKey(const ValueKey('forgot_pw_house_number_field')),
         'mh-104',
@@ -20038,9 +20063,9 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('forgot_pw_continue_button')));
       await tester.pumpAndSettle();
 
-      expect(calls.single['action'], 'check_account_recovery');
-      expect(calls.single['body']['phone_number'], '9876543210');
-      expect(calls.single['body']['house_number'], 'MH-104');
+      expect(calls.last['action'], 'check_account_recovery');
+      expect(calls.last['body']['phone_number'], '9876543210');
+      expect(calls.last['body']['house_number'], 'MH-104');
 
       expect(find.text('What is your favourite car?'), findsOneWidget);
       expect(find.text('What is your favourite food?'), findsOneWidget);
@@ -20068,7 +20093,7 @@ void main() {
         find.text('New password must be between 6 and 72 characters long.'),
         findsOneWidget,
       );
-      expect(calls, hasLength(1));
+      expect(calls, hasLength(2));
 
       // Valid submission
       await tester.enterText(
@@ -20082,7 +20107,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('forgot_pw_sq_submit_button')));
       await tester.pumpAndSettle();
 
-      expect(calls, hasLength(2));
+      expect(calls, hasLength(3));
       expect(calls.last['action'], 'reset_with_security_questions');
       expect(calls.last['body']['answer_1'], 'Innova');
       expect(calls.last['body']['answer_2'], 'Biriyani');
@@ -20105,6 +20130,9 @@ void main() {
       final calls = <Map<String, dynamic>>[];
       ForgotPasswordPage.testApiHandler = (action, body) async {
         calls.add({'action': action, 'body': Map<String, dynamic>.from(body)});
+        if (action == 'resolve_recovery_route') {
+          return {'route': 'resident'};
+        }
         if (action == 'check_account_recovery') {
           checkCount += 1;
           if (checkCount == 1) {
@@ -20157,6 +20185,11 @@ void main() {
         find.byKey(const ValueKey('forgot_pw_phone_field')),
         '9876500001',
       );
+      await tester.tap(
+        find.byKey(const ValueKey('forgot_phone_continue_button')),
+      );
+      await tester.pumpAndSettle();
+
       await tester.enterText(
         find.byKey(const ValueKey('forgot_pw_house_number_field')),
         'M-202',
@@ -20814,6 +20847,9 @@ void main() {
         loggedOutFromButton = true;
       };
       ForgotPasswordPage.testApiHandler = (action, body) async {
+        if (action == 'resolve_recovery_route') {
+          return {'route': 'resident'};
+        }
         if (action == 'check_account_recovery') {
           return {
             'can_use_security_questions': true,
@@ -20871,8 +20907,14 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Reset Resident Password'), findsOneWidget);
+      expect(find.text('Reset Password'), findsOneWidget);
       expect(find.text('9876543210'), findsOneWidget);
+      await tester.tap(
+        find.byKey(const ValueKey('forgot_phone_continue_button')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Reset Resident Password'), findsOneWidget);
       expect(find.text('MH-101'), findsOneWidget);
 
       await tester.tap(find.byKey(const ValueKey('forgot_pw_continue_button')));
@@ -20926,7 +20968,7 @@ void main() {
   );
 
   testWidgets(
-    'ForgotPasswordPage handles resident 403 -> switch to Committee tab, request_staff_reset, and reset_staff_with_admin_code',
+    'ForgotPasswordPage silently routes active committee members via resolve_recovery_route and completes Admin-code reset without exposing tabs',
     (tester) async {
       tester.view.physicalSize = const Size(900, 1800);
       tester.view.devicePixelRatio = 1;
@@ -20937,16 +20979,14 @@ void main() {
       final calls = <Map<String, dynamic>>[];
       ForgotPasswordPage.testApiHandler = (action, body) async {
         calls.add({'action': action, 'body': Map<String, dynamic>.from(body)});
-        if (action == 'check_account_recovery') {
-          throw Exception(
-            'Committee and admin accounts cannot use household password recovery. Committee members must request a reset code from an Admin.',
-          );
+        if (action == 'resolve_recovery_route') {
+          return {'route': 'committee'};
         }
         if (action == 'request_staff_reset') {
           return {
             'success': true,
             'message':
-                'If an active committee member account matches that mobile number, a reset request has been submitted for Admin approval.',
+                'If an active committee account matches this mobile number, your reset request has been sent to the Admin.',
           };
         }
         return {'success': true};
@@ -20975,29 +21015,36 @@ void main() {
       await tester.tap(find.text('Open'));
       await tester.pumpAndSettle();
 
-      // Resident tab receives staff role-ceiling error and displays switch action
+      // Step 1 shows no tabs, no Committee/Admin labels, and only phone field
+      expect(find.text('Reset Password'), findsOneWidget);
+      expect(find.text('Household Resident'), findsNothing);
+      expect(find.text('Committee Member'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('forgot_pw_house_number_field')),
+        findsNothing,
+      );
+
       await tester.enterText(
         find.byKey(const ValueKey('forgot_pw_phone_field')),
         '9876500001',
       );
-      await tester.enterText(
-        find.byKey(const ValueKey('forgot_pw_house_number_field')),
-        'M-101',
+      await tester.tap(
+        find.byKey(const ValueKey('forgot_phone_continue_button')),
       );
-      await tester.tap(find.byKey(const ValueKey('forgot_pw_continue_button')));
       await tester.pumpAndSettle();
 
-      final switchBtn = find.byKey(
-        const ValueKey('forgot_switch_to_committee_button'),
+      // Silently routed to Committee Member Recovery view (no tabs, shows entered mobile)
+      expect(find.text('Committee Password Reset'), findsOneWidget);
+      expect(find.text('Household Resident'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('staff_forgot_phone_display')),
+        findsOneWidget,
       );
-      expect(switchBtn, findsOneWidget);
-      await tester.tap(switchBtn);
-      await tester.pumpAndSettle();
-
-      // Switched to Committee Member tab with phone carried over & no house field
-      expect(find.byKey(const ValueKey('staff_forgot_phone_field')), findsOneWidget);
       expect(find.text('9876500001'), findsOneWidget);
-      expect(find.byKey(const ValueKey('forgot_pw_house_number_field')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('forgot_pw_house_number_field')),
+        findsNothing,
+      );
 
       // Submit request_staff_reset -> shows neutral confirmation and opens 6-digit code fields
       await tester.tap(find.byKey(const ValueKey('staff_request_reset_button')));
@@ -21047,7 +21094,7 @@ void main() {
   );
 
   testWidgets(
-    'ResidentAccountPage hides security questions for dual-role staff and opens ForgotPasswordPage on Committee tab',
+    'ResidentAccountPage differentiates dual-role committee member vs admin cleanly',
     (tester) async {
       tester.view.physicalSize = const Size(900, 1800);
       tester.view.devicePixelRatio = 1;
@@ -21055,12 +21102,14 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
       addTearDown(() => ResidentAccountPage.testApiHandler = null);
 
+      // 1. Dual-role committee member: notice shown, Forgot Password opens Committee Password Reset directly
       ResidentAccountPage.testApiHandler = (action, body) async {
         if (action == 'get_recovery_status') {
           return {
             'has_security_questions': false,
             'updated_at': null,
             'is_staff_account': true,
+            'staff_role': 'committee',
           };
         }
         return {'success': true};
@@ -21085,6 +21134,10 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('Change Password'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('account_forgot_password_button')),
+        findsOneWidget,
+      );
       expect(find.byKey(const ValueKey('account_logout_button')), findsOneWidget);
 
       await tester.tap(
@@ -21092,10 +21145,51 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Opens ForgotPasswordPage directly on Committee Member tab with phone prefilled
-      expect(find.text('Reset Committee Password'), findsOneWidget);
-      expect(find.byKey(const ValueKey('staff_forgot_phone_field')), findsOneWidget);
+      expect(find.text('Committee Password Reset'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('staff_forgot_phone_display')),
+        findsOneWidget,
+      );
       expect(find.text('9876500001'), findsOneWidget);
+
+      // 2. Dual-role Admin: notice shown, Forgot Password? hidden, Change Password & Log Out intact
+      ResidentAccountPage.testApiHandler = (action, body) async {
+        if (action == 'get_recovery_status') {
+          return {
+            'has_security_questions': false,
+            'updated_at': null,
+            'is_staff_account': true,
+            'staff_role': 'admin',
+          };
+        }
+        return {'success': true};
+      };
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('resident-account-admin-test'),
+          home: ResidentAccountPage(
+            initialPhone: '9876500002',
+            initialHouseNumber: 'M-102',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('account_password_recovery_card')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('account_staff_recovery_notice')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('account_forgot_password_button')),
+        findsNothing,
+      );
+      expect(find.text('Change Password'), findsOneWidget);
+      expect(find.byKey(const ValueKey('account_logout_button')), findsOneWidget);
     },
   );
 
