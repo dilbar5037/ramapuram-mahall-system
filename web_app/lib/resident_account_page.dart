@@ -44,16 +44,6 @@ class _ResidentAccountPageState extends State<ResidentAccountPage> {
   bool _changingPassword = false;
   String? _changePasswordError;
 
-  bool? _hasSecurityQuestions;
-  bool _isStaffAccount = false;
-  String? _staffRole;
-
-  @override
-  void initState() {
-    super.initState();
-    _fetchRecoveryStatus();
-  }
-
   @override
   void dispose() {
     _currentPasswordController.dispose();
@@ -89,26 +79,6 @@ class _ResidentAccountPageState extends State<ResidentAccountPage> {
         throw Exception(details['error'] as String);
       }
       throw Exception('Request failed. Please check your details and try again.');
-    }
-  }
-
-  Future<void> _fetchRecoveryStatus() async {
-    try {
-      final res = await _invokeRecoveryApi('get_recovery_status', const {});
-      if (!mounted) return;
-      final isStaff = res['is_staff_account'] == true;
-      final rawRole = res['staff_role']?.toString().trim().toLowerCase();
-      setState(() {
-        _isStaffAccount = isStaff;
-        _staffRole = (rawRole == 'committee' || rawRole == 'admin')
-            ? rawRole
-            : null;
-        if (res['has_security_questions'] is bool) {
-          _hasSecurityQuestions = res['has_security_questions'] as bool;
-        }
-      });
-    } catch (_) {
-      // Fail silently on transient/offline errors so recovery checks never block Account.
     }
   }
 
@@ -185,30 +155,6 @@ class _ResidentAccountPageState extends State<ResidentAccountPage> {
       });
     } finally {
       if (mounted) setState(() => _changingPassword = false);
-    }
-  }
-
-  Future<void> _showSecurityQuestionsDialog() async {
-    final saved = await showDialog<bool>(
-      context: context,
-      builder: (_) => _AccountSecurityQuestionsDialog(
-        hasExistingQuestions: _hasSecurityQuestions == true,
-        onSave: (answer1, answer2) => _invokeRecoveryApi(
-          'save_security_questions',
-          {'answer_1': answer1, 'answer_2': answer2},
-        ),
-      ),
-    );
-
-    if (saved == true && mounted) {
-      setState(() => _hasSecurityQuestions = true);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Password recovery questions saved.'),
-          backgroundColor: _green,
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
     }
   }
 
@@ -298,18 +244,6 @@ class _ResidentAccountPageState extends State<ResidentAccountPage> {
 
   @override
   Widget build(BuildContext context) {
-    final hasQuestions = _hasSecurityQuestions;
-    final badgeLabel = hasQuestions == null
-        ? null
-        : (hasQuestions ? 'Active' : 'Not Set');
-    final badgeBg = hasQuestions == true
-        ? const Color(0xFFE8F5E9)
-        : const Color(0xFFFFFBEB);
-    final badgeFg = hasQuestions == true ? _darkGreen : const Color(0xFF92400E);
-    final sqSubtitle = hasQuestions == true
-        ? 'Update your 2 security answers for instant password resets'
-        : 'Set 2 security answers so you can reset your password anytime';
-
     return Scaffold(
       backgroundColor: const Color(0xFFF9FAFB),
       appBar: AppBar(
@@ -471,227 +405,64 @@ class _ResidentAccountPageState extends State<ResidentAccountPage> {
                                   ),
                           ),
                         ),
-                        if (_staffRole != 'admin') ...[
-                          const SizedBox(height: 10),
-                          Wrap(
-                            alignment: WrapAlignment.center,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            spacing: 4,
-                            children: [
-                              const Text(
-                                "Don't remember your current password?",
+                        const SizedBox(height: 10),
+                        Wrap(
+                          alignment: WrapAlignment.center,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 4,
+                          children: [
+                            const Text(
+                              "Don't remember your current password?",
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: Color(0xFF6B7280),
+                              ),
+                            ),
+                            TextButton(
+                              key: const ValueKey(
+                                'account_forgot_password_button',
+                              ),
+                              onPressed: _changingPassword
+                                  ? null
+                                  : () {
+                                      Navigator.of(context).push(
+                                        MaterialPageRoute(
+                                          builder: (_) => ForgotPasswordPage(
+                                            initialPhone: widget.initialPhone,
+                                            initialHouseNumber:
+                                                widget.initialHouseNumber,
+                                            openedFromSignedInAccount: true,
+                                          ),
+                                        ),
+                                      );
+                                    },
+                              style: TextButton.styleFrom(
+                                foregroundColor: _green,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
+                                ),
+                                minimumSize: Size.zero,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              child: const Text(
+                                'Forgot Password?',
                                 style: TextStyle(
                                   fontSize: 12.5,
-                                  color: Color(0xFF6B7280),
+                                  fontWeight: FontWeight.w700,
                                 ),
                               ),
-                              TextButton(
-                                key: const ValueKey(
-                                  'account_forgot_password_button',
-                                ),
-                                onPressed: _changingPassword
-                                    ? null
-                                    : () {
-                                        final openCommitteeView =
-                                            _staffRole == 'committee' ||
-                                            (_isStaffAccount &&
-                                                _staffRole == null);
-                                        Navigator.of(context).push(
-                                          MaterialPageRoute(
-                                            builder: (_) => ForgotPasswordPage(
-                                              initialPhone: widget.initialPhone,
-                                              initialHouseNumber:
-                                                  widget.initialHouseNumber,
-                                              openedFromSignedInAccount: true,
-                                              startOnCommitteeTab:
-                                                  openCommitteeView,
-                                            ),
-                                          ),
-                                        );
-                                      },
-                                style: TextButton.styleFrom(
-                                  foregroundColor: _green,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 2,
-                                  ),
-                                  minimumSize: Size.zero,
-                                  tapTargetSize:
-                                      MaterialTapTargetSize.shrinkWrap,
-                                ),
-                                child: const Text(
-                                  'Forgot Password?',
-                                  style: TextStyle(
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
+                            ),
+                          ],
+                        ),
                       ],
-                    ),
-                  ),
-                ),
-
-                const SizedBox(height: 14),
-
-                // 2. Password Recovery Questions Card (or Staff Recovery Notice for dual-role staff)
-                if (_isStaffAccount)
-                  Card(
-                    key: const ValueKey('account_staff_recovery_notice'),
-                    elevation: 0,
-                    color: Colors.white,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16),
-                      side: const BorderSide(color: Color(0xFFE5E7EB)),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.all(14),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Container(
-                            width: 40,
-                            height: 40,
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFF3F4F6),
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: const Icon(
-                              Icons.admin_panel_settings_outlined,
-                              color: Color(0xFF4B5563),
-                              size: 20,
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          const Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Staff Account Password Recovery',
-                                  style: TextStyle(
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w700,
-                                    color: Color(0xFF111827),
-                                  ),
-                                ),
-                                SizedBox(height: 3),
-                                Text(
-                                  'Security questions are disabled for Committee and Admin accounts. Active Committee Members can recover a forgotten password using a 6-digit Admin reset code.',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: Color(0xFF6B7280),
-                                    height: 1.35,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  )
-                else
-                  Card(
-                    key: const ValueKey('account_password_recovery_card'),
-                  elevation: 0,
-                  color: Colors.white,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                    side: const BorderSide(color: Color(0xFFE5E7EB)),
-                  ),
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(16),
-                    onTap: _showSecurityQuestionsDialog,
-                    child: Padding(
-                      padding: const EdgeInsets.all(14),
-                      child: Row(
-                        children: [
-                          Container(
-                            width: 40,
-                            height: 40,
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFE8F5E9),
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: const Icon(
-                              Icons.security_rounded,
-                              color: _green,
-                              size: 20,
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    const Flexible(
-                                      child: Text(
-                                        'Password Recovery Questions',
-                                        style: TextStyle(
-                                          fontSize: 14,
-                                          fontWeight: FontWeight.w700,
-                                          color: Color(0xFF111827),
-                                        ),
-                                      ),
-                                    ),
-                                    if (badgeLabel != null) ...[
-                                      const SizedBox(width: 8),
-                                      Container(
-                                        key: const ValueKey(
-                                          'account_recovery_status_badge',
-                                        ),
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 8,
-                                          vertical: 2,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: badgeBg,
-                                          borderRadius: BorderRadius.circular(
-                                            12,
-                                          ),
-                                        ),
-                                        child: Text(
-                                          badgeLabel,
-                                          style: TextStyle(
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.w700,
-                                            color: badgeFg,
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ],
-                                ),
-                                const SizedBox(height: 3),
-                                Text(
-                                  sqSubtitle,
-                                  style: const TextStyle(
-                                    fontSize: 12,
-                                    color: Color(0xFF6B7280),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const Icon(
-                            Icons.chevron_right_rounded,
-                            color: Color(0xFF9CA3AF),
-                          ),
-                        ],
-                      ),
                     ),
                   ),
                 ),
 
                 const SizedBox(height: 20),
 
-                // 3. Log Out Button
+                // 2. Log Out Button
                 SizedBox(
                   height: 50,
                   child: OutlinedButton.icon(
@@ -723,143 +494,6 @@ class _ResidentAccountPageState extends State<ResidentAccountPage> {
           ),
         ),
       ),
-    );
-  }
-}
-
-class _AccountSecurityQuestionsDialog extends StatefulWidget {
-  final bool hasExistingQuestions;
-  final Future<void> Function(String answer1, String answer2) onSave;
-
-  const _AccountSecurityQuestionsDialog({
-    required this.hasExistingQuestions,
-    required this.onSave,
-  });
-
-  @override
-  State<_AccountSecurityQuestionsDialog> createState() =>
-      _AccountSecurityQuestionsDialogState();
-}
-
-class _AccountSecurityQuestionsDialogState
-    extends State<_AccountSecurityQuestionsDialog> {
-  final _ans1Controller = TextEditingController();
-  final _ans2Controller = TextEditingController();
-  String? _inlineError;
-  bool _saving = false;
-
-  @override
-  void dispose() {
-    _ans1Controller.dispose();
-    _ans2Controller.dispose();
-    super.dispose();
-  }
-
-  Future<void> _submit() async {
-    final a1 = _ans1Controller.text.trim();
-    final a2 = _ans2Controller.text.trim();
-    if (a1.length < 2 || a1.length > 100 || a2.length < 2 || a2.length > 100) {
-      setState(() {
-        _inlineError =
-            'Please answer both questions (2 to 100 characters each).';
-      });
-      return;
-    }
-    setState(() {
-      _saving = true;
-      _inlineError = null;
-    });
-    try {
-      await widget.onSave(a1, a2);
-      if (!mounted) return;
-      Navigator.of(context).pop(true);
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _saving = false;
-        _inlineError = e.toString().replaceFirst('Exception: ', '');
-      });
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      key: const ValueKey('account_security_questions_dialog'),
-      title: const Text('Password Recovery Questions'),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(
-              widget.hasExistingQuestions
-                  ? 'Enter new answers for both questions to update your recovery settings. Existing answers are never displayed.'
-                  : 'Set answers to both questions so you can reset your password anytime without waiting for committee approval.',
-              style: const TextStyle(fontSize: 13, color: Color(0xFF4B5563)),
-            ),
-            const SizedBox(height: 14),
-            TextField(
-              key: const ValueKey('account_sq_answer_1_field'),
-              controller: _ans1Controller,
-              enabled: !_saving,
-              maxLength: 100,
-              decoration: const InputDecoration(
-                labelText: 'What is your favourite car?',
-                counterText: '',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              key: const ValueKey('account_sq_answer_2_field'),
-              controller: _ans2Controller,
-              enabled: !_saving,
-              maxLength: 100,
-              decoration: const InputDecoration(
-                labelText: 'What is your favourite food?',
-                counterText: '',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            if (_inlineError != null) ...[
-              const SizedBox(height: 10),
-              Text(
-                _inlineError!,
-                style: const TextStyle(
-                  fontSize: 12.5,
-                  color: Color(0xFFC62828),
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: _saving ? null : () => Navigator.of(context).pop(false),
-          child: const Text('Cancel'),
-        ),
-        ElevatedButton(
-          key: const ValueKey('account_sq_save_button'),
-          style: ElevatedButton.styleFrom(
-            backgroundColor: const Color(0xFF2E7D32),
-            foregroundColor: Colors.white,
-          ),
-          onPressed: _saving ? null : _submit,
-          child: _saving
-              ? const SizedBox(
-                  height: 16,
-                  width: 16,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: Colors.white,
-                  ),
-                )
-              : const Text('Save Answers'),
-        ),
-      ],
     );
   }
 }

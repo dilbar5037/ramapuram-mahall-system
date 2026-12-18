@@ -20373,7 +20373,9 @@ void main() {
 
       expect(find.text('Account'), findsOneWidget);
       expect(find.byKey(const ValueKey('account_change_password_button')), findsOneWidget);
-      expect(find.byKey(const ValueKey('account_password_recovery_card')), findsOneWidget);
+      expect(find.byKey(const ValueKey('account_forgot_password_button')), findsOneWidget);
+      expect(find.byKey(const ValueKey('account_password_recovery_card')), findsNothing);
+      expect(find.text('Password Recovery Questions'), findsNothing);
       expect(find.byKey(const ValueKey('account_logout_button')), findsOneWidget);
     },
   );
@@ -20721,7 +20723,7 @@ void main() {
   );
 
   testWidgets(
-    'ResidentAccountPage renders only Change Password, Password Recovery Questions, and Log Out; validates & updates password cleanly',
+    'ResidentAccountPage renders only Change Password, Forgot Password? link, and Log Out; validates & updates password cleanly',
     (tester) async {
       tester.view.physicalSize = const Size(900, 1800);
       tester.view.devicePixelRatio = 1;
@@ -20733,9 +20735,6 @@ void main() {
       var failWithRateLimit = false;
       ResidentAccountPage.testApiHandler = (action, body) async {
         calls.add({'action': action, 'body': Map<String, dynamic>.from(body)});
-        if (action == 'get_recovery_status') {
-          return {'has_security_questions': false, 'updated_at': null};
-        }
         if (action == 'change_password') {
           if (failWithRateLimit) {
             throw Exception(
@@ -20760,12 +20759,15 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Contains only the 3 sections (no summary/house-info header card)
+      // Contains only Change Password (with Forgot Password?) and Log Out (no recovery questions edit card)
       expect(find.text('Change Password'), findsOneWidget);
-      expect(find.text('Password Recovery Questions'), findsOneWidget);
+      expect(find.byKey(const ValueKey('account_forgot_password_button')), findsOneWidget);
+      expect(find.text('Password Recovery Questions'), findsNothing);
+      expect(find.byKey(const ValueKey('account_password_recovery_card')), findsNothing);
       expect(find.byKey(const ValueKey('account_logout_button')), findsOneWidget);
       expect(find.text('M-101'), findsNothing);
       expect(find.text('9876543210'), findsNothing);
+      expect(calls, isEmpty);
 
       // Client-side validation: same-as-current rejected
       await tester.enterText(
@@ -20868,7 +20870,7 @@ void main() {
   );
 
   testWidgets(
-    'ResidentAccountPage handles recovery questions, Log Out confirmation, and Forgot Password? with signed-in reset logout',
+    'ResidentAccountPage hides recovery questions, confirms Log Out, and opens Forgot Password? with signed-in reset logout',
     (tester) async {
       tester.view.physicalSize = const Size(900, 1800);
       tester.view.devicePixelRatio = 1;
@@ -20890,10 +20892,7 @@ void main() {
           'action': action,
           'body': Map<String, dynamic>.from(body),
         });
-        if (action == 'get_recovery_status') {
-          return {'has_security_questions': false, 'updated_at': null};
-        }
-        return {'success': true, 'has_security_questions': true};
+        return {'success': true};
       };
       ResidentAccountPage.testLogoutHandler = () async {
         loggedOutFromButton = true;
@@ -20926,32 +20925,13 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // 1. Security questions badge + dialog save
-      expect(find.text('Not Set'), findsOneWidget);
-      await tester.tap(
+      // 1. Recovery questions editing UI is completely removed and never fetched
+      expect(find.text('Password Recovery Questions'), findsNothing);
+      expect(
         find.byKey(const ValueKey('account_password_recovery_card')),
+        findsNothing,
       );
-      await tester.pumpAndSettle();
-
-      expect(
-        find.byKey(const ValueKey('account_security_questions_dialog')),
-        findsOneWidget,
-      );
-      await tester.enterText(
-        find.byKey(const ValueKey('account_sq_answer_1_field')),
-        'Swift',
-      );
-      await tester.enterText(
-        find.byKey(const ValueKey('account_sq_answer_2_field')),
-        'Dosa',
-      );
-      await tester.tap(find.byKey(const ValueKey('account_sq_save_button')));
-      await tester.pumpAndSettle();
-      expect(find.text('Active'), findsOneWidget);
-      expect(
-        accountCalls.any((c) => c['action'] == 'save_security_questions'),
-        isTrue,
-      );
+      expect(accountCalls, isEmpty);
 
       // 2. Forgot Password? navigates pre-filled and logs out on completion
       await tester.tap(
@@ -21146,7 +21126,7 @@ void main() {
   );
 
   testWidgets(
-    'ResidentAccountPage differentiates dual-role committee member vs admin cleanly',
+    'ResidentAccountPage omits recovery questions and keeps Change Password, Forgot Password?, and Log Out without calling get_recovery_status',
     (tester) async {
       tester.view.physicalSize = const Size(900, 1800);
       tester.view.devicePixelRatio = 1;
@@ -21154,16 +21134,9 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
       addTearDown(() => ResidentAccountPage.testApiHandler = null);
 
-      // 1. Dual-role committee member: notice shown, Forgot Password opens Committee Password Reset directly
+      final calls = <String>[];
       ResidentAccountPage.testApiHandler = (action, body) async {
-        if (action == 'get_recovery_status') {
-          return {
-            'has_security_questions': false,
-            'updated_at': null,
-            'is_staff_account': true,
-            'staff_role': 'committee',
-          };
-        }
+        calls.add(action);
         return {'success': true};
       };
 
@@ -21177,13 +21150,15 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      expect(calls, isEmpty);
+      expect(find.text('Password Recovery Questions'), findsNothing);
       expect(
         find.byKey(const ValueKey('account_password_recovery_card')),
         findsNothing,
       );
       expect(
         find.byKey(const ValueKey('account_staff_recovery_notice')),
-        findsOneWidget,
+        findsNothing,
       );
       expect(find.text('Change Password'), findsOneWidget);
       expect(
@@ -21197,51 +21172,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Committee Password Reset'), findsOneWidget);
-      expect(
-        find.byKey(const ValueKey('staff_forgot_phone_display')),
-        findsOneWidget,
-      );
+      expect(find.text('Reset Password'), findsOneWidget);
       expect(find.text('9876500001'), findsOneWidget);
-
-      // 2. Dual-role Admin: notice shown, Forgot Password? hidden, Change Password & Log Out intact
-      ResidentAccountPage.testApiHandler = (action, body) async {
-        if (action == 'get_recovery_status') {
-          return {
-            'has_security_questions': false,
-            'updated_at': null,
-            'is_staff_account': true,
-            'staff_role': 'admin',
-          };
-        }
-        return {'success': true};
-      };
-
-      await tester.pumpWidget(
-        const MaterialApp(
-          key: ValueKey('resident-account-admin-test'),
-          home: ResidentAccountPage(
-            initialPhone: '9876500002',
-            initialHouseNumber: 'M-102',
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(
-        find.byKey(const ValueKey('account_password_recovery_card')),
-        findsNothing,
-      );
-      expect(
-        find.byKey(const ValueKey('account_staff_recovery_notice')),
-        findsOneWidget,
-      );
-      expect(
-        find.byKey(const ValueKey('account_forgot_password_button')),
-        findsNothing,
-      );
-      expect(find.text('Change Password'), findsOneWidget);
-      expect(find.byKey(const ValueKey('account_logout_button')), findsOneWidget);
     },
   );
 

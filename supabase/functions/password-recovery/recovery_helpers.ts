@@ -774,67 +774,10 @@ export async function handlePasswordRecoveryRequest(
   }
 
   if (action === "save_security_questions") {
-    const authRes = await resolveAuthenticatedResident(adminClient, req);
-    if (!authRes.ok) return authRes.response;
-
-    const staffRes = await resolveActiveStaffMembership(
-      adminClient,
-      authRes.userId,
+    return jsonErr(
+      "Recovery questions can only be set during registration and cannot be modified later. Use a committee reset code if you forgot your answers.",
+      403,
     );
-    if (!staffRes.ok) {
-      return jsonErr("Failed to verify account recovery permissions", 500);
-    }
-    if (staffRes.staff !== null) {
-      return jsonErr(
-        "Security questions are disabled for committee and admin accounts.",
-        403,
-      );
-    }
-
-    const ans1 = validateSecurityAnswer(
-      body.answer_1,
-      `Security question 1 (${SECURITY_QUESTION_1})`,
-    );
-    if (!ans1.ok) return jsonErr(ans1.error, 400);
-
-    const ans2 = validateSecurityAnswer(
-      body.answer_2,
-      `Security question 2 (${SECURITY_QUESTION_2})`,
-    );
-    if (!ans2.ok) return jsonErr(ans2.error, 400);
-
-    const salt = generateSaltHex();
-    const [answer1Hash, answer2Hash] = await Promise.all([
-      hashSecret(ans1.normalized, salt),
-      hashSecret(ans2.normalized, salt),
-    ]);
-
-    const { error: upsertErr } = await adminClient
-      .from("household_security_questions")
-      .upsert(
-        {
-          user_id: authRes.userId,
-          house_id: authRes.houseId,
-          answer_1_hash: answer1Hash,
-          answer_2_hash: answer2Hash,
-          salt,
-          failed_attempts: 0,
-          locked_until: null,
-          updated_at: nowIso,
-        },
-        { onConflict: "user_id" },
-      );
-
-    if (upsertErr) {
-      console.error("save_security_questions upsert error:", upsertErr.code);
-      return jsonErr("Failed to save security questions", 500);
-    }
-
-    return jsonOk({
-      success: true,
-      has_security_questions: true,
-      updated_at: nowIso,
-    });
   }
 
   if (action === "change_password") {

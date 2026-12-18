@@ -306,8 +306,13 @@ function createMockRecoveryAdminClient(state: {
   };
 }
 
-Deno.test("save_security_questions & reset_with_security_questions end-to-end with lockout and reset", async () => {
+Deno.test("save_security_questions is disabled (403) while reset_with_security_questions still works", async () => {
   const updatedPasswords: Array<{ uid: string; password: string }> = [];
+  const salt = generateSaltHex();
+  const [answer1Hash, answer2Hash] = await Promise.all([
+    hashSecret(normalizeSecurityAnswer("Maruti Swift"), salt),
+    hashSecret(normalizeSecurityAnswer("Biriyani"), salt),
+  ]);
   const state = {
     house: {
       id: "house-1",
@@ -321,7 +326,16 @@ Deno.test("save_security_questions & reset_with_security_questions end-to-end wi
       id: "user-1",
       email: "9876543210@accounts.ramapuram-mahall.local",
     },
-    securityQuestions: null as Record<string, unknown> | null,
+    securityQuestions: {
+      user_id: "user-1",
+      house_id: "house-1",
+      answer_1_hash: answer1Hash,
+      answer_2_hash: answer2Hash,
+      salt,
+      failed_attempts: 0,
+      locked_until: null,
+      updated_at: "2026-12-01T00:00:00.000Z",
+    } as Record<string, unknown> | null,
     resetRequests: [
       {
         id: "req-active-1",
@@ -335,7 +349,7 @@ Deno.test("save_security_questions & reset_with_security_questions end-to-end wi
   };
   const client = createMockRecoveryAdminClient(state);
 
-  // 1. Authenticated resident saves security questions
+  // 1. Authenticated resident cannot overwrite security questions after registration
   const saveRes = await handlePasswordRecoveryRequest(
     new Request("https://example.test/password-recovery", {
       method: "POST",
@@ -345,15 +359,19 @@ Deno.test("save_security_questions & reset_with_security_questions end-to-end wi
       },
       body: JSON.stringify({
         action: "save_security_questions",
-        answer_1: "  Maruti Swift  ",
-        answer_2: "  Biriyani  ",
+        answer_1: "  Honda City  ",
+        answer_2: "  Mandhi  ",
       }),
     }),
     client,
   );
-  assertEquals(saveRes.status, 200);
-  assertNotEquals(state.securityQuestions?.answer_1_hash, "Maruti Swift");
-  assertNotEquals(state.securityQuestions?.answer_2_hash, "Biriyani");
+  assertEquals(saveRes.status, 403);
+  assertEquals(
+    (await saveRes.json()).error,
+    "Recovery questions can only be set during registration and cannot be modified later. Use a committee reset code if you forgot your answers.",
+  );
+  assertEquals(state.securityQuestions?.answer_1_hash, answer1Hash);
+  assertEquals(state.securityQuestions?.answer_2_hash, answer2Hash);
 
   // 2. Unauthenticated status check never leaks hashes/salt
   const statusRes = await handlePasswordRecoveryRequest(
@@ -820,7 +838,7 @@ Deno.test("role-ceiling guard blocks active staff from resident recovery while k
     assertEquals(saveSqRes.status, 403);
     assertEquals(
       (await saveSqRes.json()).error,
-      "Security questions are disabled for committee and admin accounts.",
+      "Recovery questions can only be set during registration and cannot be modified later. Use a committee reset code if you forgot your answers.",
     );
 
     for (const payload of [

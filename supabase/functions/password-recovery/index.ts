@@ -1,8 +1,10 @@
 // password-recovery/index.ts
 // Supabase Edge Function — Household & Committee Password Recovery
 //
-// Authenticated actions (get_recovery_status, save_security_questions, change_password) validate
+// Authenticated actions (get_recovery_status, change_password) validate
 // the caller's Bearer JWT via auth.getUser and verify an active household_users link.
+// Post-login security question updates (save_security_questions) are disabled (403);
+// recovery questions can only be set during registration.
 // Unauthenticated household recovery enforces a strict role-ceiling guard blocking active staff.
 // Unauthenticated committee recovery (request_staff_reset, reset_staff_with_admin_code) applies
 // strictly to active non-Admin committee members and enforces rate limits and code attempt limits.
