@@ -20493,6 +20493,11 @@ void main() {
       expect(find.text('House MH-101'), findsOneWidget);
       expect(find.text('Pending Approval'), findsOneWidget);
       expect(find.text('Completed'), findsOneWidget);
+      expect(find.byKey(const ValueKey('reset_filter_all')), findsNothing);
+      expect(
+        apiCalls.any((c) => c['action'] == 'list_staff_password_reset_requests'),
+        isFalse,
+      );
 
       // Generate 6-digit code
       await tester.tap(find.byKey(const ValueKey('issue_reset_code_btn_req-pending-1')));
@@ -20596,12 +20601,28 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      expect(find.text('Issue 6-digit resident reset codes'), findsOneWidget);
       final navTile = find.byKey(const ValueKey('staff_password_reset_requests_nav'));
       expect(navTile, findsOneWidget);
       await tester.tap(navTile);
       await tester.pumpAndSettle();
 
       expect(find.text('No password reset requests'), findsOneWidget);
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          key: ValueKey('staff-dashboard-admin-reset-nav'),
+          home: StaffDashboardPage(
+            profile: StaffProfile(name: 'Admin User', role: 'admin'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Issue 6-digit resident & committee codes'),
+        findsOneWidget,
+      );
     },
   );
 
@@ -21279,14 +21300,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Issue Reset Code'), findsNothing);
 
-      // Now test Admin view
+      // Now test Admin view: StaffCommitteeAccountsPage keeps ONLY proactive Issue Reset Code
       final adminCalls = <Map<String, dynamic>>[];
       Uri? launchedShareUri;
       StaffPasswordResetRequestsPage.debugWhatsAppLauncher = (uri) {
         launchedShareUri = uri;
         return true;
       };
-      var requestStatus = 'pending';
       StaffCommitteeAccountsPage.testApiHandler = (action, values) async {
         adminCalls.add({'action': action, 'values': Map.from(values)});
         if (action == 'list') {
@@ -21323,27 +21343,7 @@ void main() {
             'total': 3,
           };
         }
-        if (action == 'list_staff_password_reset_requests') {
-          return {
-            'requests': [
-              {
-                'id': 'staff-req-1',
-                'committee_member_id': 'cm-1',
-                'user_id': 'user-cm-1',
-                'member_name': 'Active Committee User',
-                'phone': '9876500001',
-                'is_active': true,
-                'status': requestStatus,
-                'requested_at': '2026-12-15T10:00:00Z',
-                'code_expires_at': requestStatus == 'code_issued'
-                    ? '2026-12-15T10:30:00Z'
-                    : null,
-              },
-            ],
-          };
-        }
         if (action == 'issue_staff_password_reset_code') {
-          requestStatus = 'code_issued';
           return {
             'request_id': 'staff-req-1',
             'committee_member_id': 'cm-1',
@@ -21353,10 +21353,6 @@ void main() {
             'reset_code': '789012',
             'code_expires_at': '2026-12-15T10:30:00Z',
           };
-        }
-        if (action == 'cancel_staff_password_reset_request') {
-          requestStatus = 'cancelled';
-          return {'success': true, 'status': 'cancelled'};
         }
         return {};
       };
@@ -21369,21 +21365,40 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      // Staff reset requests section has moved to StaffPasswordResetRequestsPage
       expect(
         find.byKey(const ValueKey('admin_staff_reset_requests_section')),
-        findsOneWidget,
+        findsNothing,
       );
       expect(
-        find.byKey(const ValueKey('issue_staff_reset_code_btn_staff-req-1')),
-        findsOneWidget,
+        adminCalls.any(
+          (c) => c['action'] == 'list_staff_password_reset_requests',
+        ),
+        isFalse,
       );
 
-      // Issue code from request row -> shows Committee Reset Code Generated dialog & WhatsApp share
-      await tester.tap(
-        find.byKey(const ValueKey('issue_staff_reset_code_btn_staff-req-1')),
+      // Proactive button exists only for active non-Admin committee member
+      await tester.tap(find.text('Active Committee User'));
+      await tester.pumpAndSettle();
+      final proactiveBtn = find.byKey(
+        const ValueKey('admin_issue_staff_reset_code_button_cm-1'),
       );
+      expect(proactiveBtn, findsOneWidget);
+
+      await tester.tap(proactiveBtn);
+      await tester.pumpAndSettle();
+      expect(find.text('Issue Committee Reset Code?'), findsOneWidget);
+      await tester.tap(find.widgetWithText(FilledButton, 'Issue Reset Code'));
       await tester.pumpAndSettle();
 
+      expect(
+        adminCalls.any(
+          (c) =>
+              c['action'] == 'issue_staff_password_reset_code' &&
+              c['values']['committee_member_id'] == 'cm-1',
+        ),
+        isTrue,
+      );
       expect(find.text('Committee Reset Code Generated'), findsOneWidget);
       expect(find.text('789012'), findsOneWidget);
 
@@ -21402,49 +21417,10 @@ void main() {
       expect(launchedShareUri!.queryParameters['text'], isNot(contains('House ')));
       expect(find.text('Opening WhatsApp...'), findsOneWidget);
 
-      // Verify fallback to clipboard in Committee Reset Code dialog when launcher returns false
-      String? staffCopiedText;
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
-            if (call.method == 'Clipboard.setData') {
-              staffCopiedText = (call.arguments as Map)['text']?.toString();
-            }
-            return null;
-          });
-      addTearDown(() {
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(SystemChannels.platform, null);
-      });
-      StaffPasswordResetRequestsPage.debugWhatsAppLauncher = (_) => false;
-      await tester.tap(
-        find.byKey(const ValueKey('reset_code_whatsapp_button')),
-      );
-      await tester.pumpAndSettle();
-      expect(
-        staffCopiedText,
-        contains('Ramapuram Mahall Committee password reset code is 789012'),
-      );
-      expect(
-        find.text(
-          'WhatsApp could not open automatically. Share message copied to clipboard.',
-        ),
-        findsOneWidget,
-      );
-
       await tester.tap(
         find.byKey(const ValueKey('reset_code_dialog_close_button')),
       );
       await tester.pumpAndSettle();
-
-      // Proactive button exists only for active non-Admin committee member
-      await tester.tap(find.text('Active Committee User').last);
-      await tester.pumpAndSettle();
-      expect(
-        find.byKey(
-          const ValueKey('admin_issue_staff_reset_code_button_cm-1'),
-        ),
-        findsOneWidget,
-      );
 
       await tester.tap(find.text('Inactive Committee User'));
       await tester.pumpAndSettle();
@@ -21463,24 +21439,181 @@ void main() {
         ),
         findsNothing,
       );
+    },
+  );
 
-      // Cancel active request
+  testWidgets(
+    'StaffPasswordResetRequestsPage(isAdmin: true) displays All/Residents/Committee filters, issues committee reset code with WhatsApp share + fallback, and cancels committee requests',
+    (tester) async {
+      tester.view.physicalSize = const Size(1100, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        StaffPasswordResetRequestsPage.testApiHandler = null;
+        StaffPasswordResetRequestsPage.debugWhatsAppLauncher = null;
+      });
+
+      final apiCalls = <Map<String, dynamic>>[];
+      Uri? launchedShareUri;
+      StaffPasswordResetRequestsPage.debugWhatsAppLauncher = (uri) {
+        launchedShareUri = uri;
+        return true;
+      };
+      var staffStatus = 'pending';
+
+      StaffPasswordResetRequestsPage.testApiHandler = (action, values) async {
+        apiCalls.add({'action': action, 'values': Map<String, dynamic>.from(values)});
+        if (action == 'list_password_reset_requests') {
+          return {
+            'requests': [
+              {
+                'id': 'res-req-1',
+                'house_id': 'house-1',
+                'house_number': 'MH-101',
+                'head_name': 'Abdul Rahman',
+                'house_name': 'Green Villa',
+                'phone': '9876543210',
+                'status': 'pending',
+                'requested_at': '2026-12-15T09:00:00Z',
+              },
+            ],
+          };
+        }
+        if (action == 'list_staff_password_reset_requests') {
+          return {
+            'requests': [
+              {
+                'id': 'staff-req-1',
+                'committee_member_id': 'cm-1',
+                'user_id': 'user-cm-1',
+                'member_name': 'Active Committee User',
+                'phone': '9876500001',
+                'is_active': true,
+                'status': staffStatus,
+                'requested_at': '2026-12-15T10:00:00Z',
+                'code_expires_at': staffStatus == 'code_issued'
+                    ? '2026-12-15T10:30:00Z'
+                    : null,
+              },
+            ],
+          };
+        }
+        if (action == 'issue_staff_password_reset_code') {
+          staffStatus = 'code_issued';
+          return {
+            'request_id': values['request_id'],
+            'committee_member_id': 'cm-1',
+            'user_id': 'user-cm-1',
+            'member_name': 'Active Committee User',
+            'phone': '9876500001',
+            'reset_code': '789012',
+            'code_expires_at': '2026-12-15T10:30:00Z',
+          };
+        }
+        if (action == 'cancel_staff_password_reset_request') {
+          staffStatus = 'cancelled';
+          return {'success': true, 'status': 'cancelled'};
+        }
+        return {};
+      };
+
+      await tester.pumpWidget(
+        const MaterialApp(home: StaffPasswordResetRequestsPage(isAdmin: true)),
+      );
+      await tester.pumpAndSettle();
+
+      // Default All shows both Committee and Resident requests + active filter counts
+      expect(find.byKey(const ValueKey('reset_filter_all')), findsOneWidget);
+      expect(find.text('Residents (1)'), findsOneWidget);
+      expect(find.text('Committee (1)'), findsOneWidget);
+      expect(find.text('Committee Password Reset Requests'), findsOneWidget);
+      expect(find.text('Resident Password Reset Requests'), findsOneWidget);
+      expect(find.text('Active Committee User'), findsOneWidget);
+      expect(find.text('House MH-101'), findsOneWidget);
+
+      // Filter Residents -> hides Committee
+      await tester.tap(find.byKey(const ValueKey('reset_filter_residents')));
+      await tester.pumpAndSettle();
+      expect(find.text('House MH-101'), findsOneWidget);
+      expect(find.text('Active Committee User'), findsNothing);
+
+      // Filter Committee -> hides Residents
+      await tester.tap(find.byKey(const ValueKey('reset_filter_committee')));
+      await tester.pumpAndSettle();
+      expect(find.text('Active Committee User'), findsOneWidget);
+      expect(find.text('House MH-101'), findsNothing);
+
+      // Issue committee reset code + WhatsApp share + clipboard fallback
+      await tester.tap(
+        find.byKey(const ValueKey('issue_staff_reset_code_btn_staff-req-1')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Committee Reset Code Generated'), findsOneWidget);
+      expect(find.text('789012'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const ValueKey('reset_code_whatsapp_button')),
+      );
+      await tester.pumpAndSettle();
+      expect(launchedShareUri, isNotNull);
+      expect(launchedShareUri!.host, 'wa.me');
+      expect(launchedShareUri!.path, '/919876500001');
+      expect(find.text('Opening WhatsApp...'), findsOneWidget);
+
+      String? copiedText;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+            if (call.method == 'Clipboard.setData') {
+              copiedText = (call.arguments as Map)['text']?.toString();
+            }
+            return null;
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null);
+      });
+      StaffPasswordResetRequestsPage.debugWhatsAppLauncher = (_) => false;
+      await tester.tap(
+        find.byKey(const ValueKey('reset_code_whatsapp_button')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        copiedText,
+        contains('Ramapuram Mahall Committee password reset code is 789012'),
+      );
+      expect(
+        find.text(
+          'WhatsApp could not open automatically. Share message copied to clipboard.',
+        ),
+        findsOneWidget,
+      );
+
+      await tester.tap(
+        find.byKey(const ValueKey('reset_code_dialog_close_button')),
+      );
+      await tester.pumpAndSettle();
+
+      // Cancel committee request
       await tester.tap(
         find.byKey(const ValueKey('cancel_staff_reset_request_btn_staff-req-1')),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Cancel Committee Reset Request?'), findsOneWidget);
-      await tester.tap(find.widgetWithText(FilledButton, 'Cancel Request'));
+      await tester.tap(
+        find.byKey(const ValueKey('confirm_cancel_staff_reset_request_button')),
+      );
       await tester.pumpAndSettle();
 
       expect(
-        adminCalls.any(
+        apiCalls.any(
           (c) =>
               c['action'] == 'cancel_staff_password_reset_request' &&
               c['values']['request_id'] == 'staff-req-1',
         ),
         isTrue,
       );
+      expect(find.text('Cancelled'), findsOneWidget);
     },
   );
 }

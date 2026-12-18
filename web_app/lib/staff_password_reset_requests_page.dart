@@ -302,8 +302,13 @@ Future<void> showResetCodeGeneratedDialog(
 }
 
 class StaffPasswordResetRequestsPage extends StatefulWidget {
-  const StaffPasswordResetRequestsPage({super.key, this.onBack});
+  const StaffPasswordResetRequestsPage({
+    super.key,
+    this.isAdmin = false,
+    this.onBack,
+  });
 
+  final bool isAdmin;
   final VoidCallback? onBack;
 
   /// Visible for testing: mock handler for `manage-committee-members` actions.
@@ -328,9 +333,12 @@ class _StaffPasswordResetRequestsPageState
   static const _darkGreen = Color(0xFF1B5E20);
 
   List<Map<String, dynamic>> _requests = const [];
+  List<Map<String, dynamic>> _staffRequests = const [];
   bool _loading = true;
   bool _mutating = false;
   String? _error;
+  String? _staffError;
+  String _filter = 'all';
 
   @override
   void initState() {
@@ -374,24 +382,57 @@ class _StaffPasswordResetRequestsPageState
     setState(() {
       _loading = true;
       _error = null;
+      _staffError = null;
     });
-    try {
-      final res = await _callStaffApi('list_password_reset_requests');
-      final rawList = res['requests'];
-      final parsed = rawList is List
-          ? rawList
-                .whereType<Map>()
-                .map((m) => Map<String, dynamic>.from(m))
-                .toList()
-          : <Map<String, dynamic>>[];
-      if (!mounted) return;
-      setState(() => _requests = parsed);
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
-    } finally {
-      if (mounted) setState(() => _loading = false);
+
+    List<Map<String, dynamic>> parsedResidents = _requests;
+    String? residentErr;
+    Future<void> fetchResidents() async {
+      try {
+        final res = await _callStaffApi('list_password_reset_requests');
+        final rawList = res['requests'];
+        parsedResidents = rawList is List
+            ? rawList
+                  .whereType<Map>()
+                  .map((m) => Map<String, dynamic>.from(m))
+                  .toList()
+            : <Map<String, dynamic>>[];
+      } catch (e) {
+        residentErr = e.toString().replaceFirst('Exception: ', '');
+      }
     }
+
+    List<Map<String, dynamic>> parsedStaff = const [];
+    String? staffErr;
+    Future<void> fetchStaff() async {
+      if (!widget.isAdmin) return;
+      try {
+        final res = await _callStaffApi('list_staff_password_reset_requests');
+        final rawList = res['requests'];
+        parsedStaff = rawList is List
+            ? rawList
+                  .whereType<Map>()
+                  .map((m) => Map<String, dynamic>.from(m))
+                  .toList()
+            : <Map<String, dynamic>>[];
+      } catch (e) {
+        staffErr = e.toString().replaceFirst('Exception: ', '');
+      }
+    }
+
+    await Future.wait([fetchResidents(), fetchStaff()]);
+    if (!mounted) return;
+    setState(() {
+      if (residentErr == null) {
+        _requests = parsedResidents;
+      }
+      if (widget.isAdmin && staffErr == null) {
+        _staffRequests = parsedStaff;
+      }
+      _error = residentErr;
+      _staffError = widget.isAdmin ? staffErr : null;
+      _loading = false;
+    });
   }
 
   Future<void> _issueCode(Map<String, dynamic> request) async {
@@ -422,13 +463,125 @@ class _StaffPasswordResetRequestsPageState
       if (mounted) await _loadRequests();
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(e.toString().replaceFirst('Exception: ', '')),
-          backgroundColor: const Color(0xFFE53935),
-          behavior: SnackBarBehavior.floating,
-        ),
+      final messenger = ScaffoldMessenger.of(context);
+      messenger
+        ..clearSnackBars()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(e.toString().replaceFirst('Exception: ', '')),
+            backgroundColor: const Color(0xFFE53935),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+    } finally {
+      if (mounted) setState(() => _mutating = false);
+    }
+  }
+
+  Future<void> _issueStaffCode(Map<String, dynamic> request) async {
+    if (!widget.isAdmin) return;
+    final requestId = request['id']?.toString() ?? '';
+    if (requestId.isEmpty || _mutating) return;
+
+    setState(() => _mutating = true);
+    try {
+      final result = await _callStaffApi(
+        'issue_staff_password_reset_code',
+        values: {'request_id': requestId},
       );
+      if (!mounted) return;
+      setState(() => _mutating = false);
+      await showResetCodeGeneratedDialog(
+        context,
+        isStaffReset: true,
+        resetCode: result['reset_code']?.toString() ?? '',
+        residentName:
+            result['member_name']?.toString() ??
+            request['member_name']?.toString(),
+        phone: result['phone']?.toString() ?? request['phone']?.toString(),
+        codeExpiresAt: result['code_expires_at']?.toString(),
+      );
+      if (mounted) await _loadRequests();
+    } catch (e) {
+      if (!mounted) return;
+      final messenger = ScaffoldMessenger.of(context);
+      messenger
+        ..clearSnackBars()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(e.toString().replaceFirst('Exception: ', '')),
+            backgroundColor: const Color(0xFFE53935),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+    } finally {
+      if (mounted) setState(() => _mutating = false);
+    }
+  }
+
+  Future<void> _cancelStaffRequest(Map<String, dynamic> request) async {
+    if (!widget.isAdmin) return;
+    final requestId = request['id']?.toString() ?? '';
+    if (requestId.isEmpty || _mutating) return;
+
+    final memberName = request['member_name']?.toString().trim() ?? 'this member';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Cancel Committee Reset Request?'),
+        content: Text(
+          'Cancel the password reset request for $memberName? Any issued 6-digit code will immediately become invalid.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Keep Request'),
+          ),
+          ElevatedButton(
+            key: const ValueKey('confirm_cancel_staff_reset_request_button'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFC62828),
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Cancel Request'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _mutating = true);
+    try {
+      await _callStaffApi(
+        'cancel_staff_password_reset_request',
+        values: {'request_id': requestId},
+      );
+      if (!mounted) return;
+      final messenger = ScaffoldMessenger.of(context);
+      messenger
+        ..clearSnackBars()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('Committee password reset request cancelled.'),
+            backgroundColor: _green,
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      await _loadRequests();
+    } catch (e) {
+      if (!mounted) return;
+      final messenger = ScaffoldMessenger.of(context);
+      messenger
+        ..clearSnackBars()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(e.toString().replaceFirst('Exception: ', '')),
+            backgroundColor: const Color(0xFFE53935),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
     } finally {
       if (mounted) setState(() => _mutating = false);
     }
@@ -640,6 +793,335 @@ class _StaffPasswordResetRequestsPageState
     );
   }
 
+  Widget _buildStaffRequestCard(Map<String, dynamic> req, {required bool isActive}) {
+    final id = req['id']?.toString() ?? '';
+    final name = req['member_name']?.toString().trim() ?? 'Committee Member';
+    final phone = req['phone']?.toString().trim() ?? '';
+    final status = req['status']?.toString() ?? 'pending';
+    final requestedAt = _formatLocalDateTime(req['requested_at']?.toString());
+    final codeExpiresAt = req['code_expires_at']?.toString();
+
+    return Card(
+      key: ValueKey('staff_committee_reset_request_card_$id'),
+      margin: const EdgeInsets.only(bottom: 12),
+      elevation: 0,
+      color: Colors.white,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: const BorderSide(color: Color(0xFFE5E7EB)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  name,
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                    color: Color(0xFF111827),
+                  ),
+                ),
+                _statusChip(status, codeExpiresAt),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Committee Member · Mobile: ${phone.isNotEmpty ? phone : 'Not available'} · Requested: $requestedAt',
+              style: const TextStyle(fontSize: 12.5, color: Color(0xFF6B7280)),
+            ),
+            if (isActive) ...[
+              const SizedBox(height: 14),
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                children: [
+                  if (status == 'pending')
+                    FilledButton.icon(
+                      key: ValueKey('issue_staff_reset_code_btn_$id'),
+                      onPressed: _mutating ? null : () => _issueStaffCode(req),
+                      icon: const Icon(Icons.key_rounded, size: 17),
+                      label: const Text('Generate 6-Digit Code'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: _green,
+                        foregroundColor: Colors.white,
+                      ),
+                    )
+                  else
+                    OutlinedButton.icon(
+                      key: ValueKey('issue_staff_reset_code_btn_$id'),
+                      onPressed: _mutating ? null : () => _issueStaffCode(req),
+                      icon: const Icon(Icons.refresh_rounded, size: 17),
+                      label: const Text('Generate New Code'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: _green,
+                        side: const BorderSide(color: _green),
+                      ),
+                    ),
+                  TextButton.icon(
+                    key: ValueKey('cancel_staff_reset_request_btn_$id'),
+                    onPressed: _mutating
+                        ? null
+                        : () => _cancelStaffRequest(req),
+                    icon: const Icon(Icons.close_rounded, size: 17),
+                    label: const Text('Cancel Request'),
+                    style: TextButton.styleFrom(
+                      foregroundColor: const Color(0xFFC62828),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFilterBar({
+    required int residentActiveCount,
+    required int committeeActiveCount,
+  }) {
+    Widget chip({
+      required Key key,
+      required String value,
+      required String label,
+    }) {
+      final selected = _filter == value;
+      return Expanded(
+        child: InkWell(
+          key: key,
+          borderRadius: BorderRadius.circular(10),
+          onTap: () => setState(() => _filter = value),
+          child: Container(
+            padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+            decoration: BoxDecoration(
+              color: selected ? _green : Colors.transparent,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Center(
+              child: Text(
+                label,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: selected ? Colors.white : const Color(0xFF4B5563),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 16),
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFE5E7EB)),
+      ),
+      child: Row(
+        children: [
+          chip(
+            key: const ValueKey('reset_filter_all'),
+            value: 'all',
+            label: 'All',
+          ),
+          chip(
+            key: const ValueKey('reset_filter_residents'),
+            value: 'residents',
+            label: residentActiveCount > 0
+                ? 'Residents ($residentActiveCount)'
+                : 'Residents',
+          ),
+          chip(
+            key: const ValueKey('reset_filter_committee'),
+            value: 'committee',
+            label: committeeActiveCount > 0
+                ? 'Committee ($committeeActiveCount)'
+                : 'Committee',
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildEmptyState({
+    required String title,
+    required String subtitle,
+  }) {
+    return Card(
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: const BorderSide(color: Color(0xFFE5E7EB)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(28),
+        child: Column(
+          children: [
+            const Icon(
+              Icons.mark_email_read_outlined,
+              size: 40,
+              color: _green,
+            ),
+            const SizedBox(height: 10),
+            Text(
+              title,
+              style: const TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              subtitle,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontSize: 13,
+                color: Color(0xFF6B7280),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildInlineErrorBanner(String message) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFEBEE),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: const Color(0xFFE53935).withValues(alpha: 0.4),
+        ),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.error_outline_rounded, color: Color(0xFFC62828)),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              message,
+              style: const TextStyle(fontSize: 13, color: Color(0xFFC62828)),
+            ),
+          ),
+          TextButton(
+            onPressed: _loadRequests,
+            child: const Text('Retry'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  List<Widget> _buildResidentSectionWidgets({
+    required List<Map<String, dynamic>> activeRequests,
+    required List<Map<String, dynamic>> recentRequests,
+    required bool showSectionHeader,
+  }) {
+    return [
+      if (showSectionHeader) ...[
+        const Text(
+          'Resident Password Reset Requests',
+          style: TextStyle(
+            fontSize: 16,
+            fontWeight: FontWeight.w800,
+            color: _darkGreen,
+          ),
+        ),
+        const SizedBox(height: 10),
+      ],
+      if (activeRequests.isNotEmpty) ...[
+        Text(
+          'Active Requests (${activeRequests.length})',
+          style: const TextStyle(
+            fontSize: 15,
+            fontWeight: FontWeight.w700,
+            color: _darkGreen,
+          ),
+        ),
+        const SizedBox(height: 10),
+        for (final req in activeRequests)
+          _buildRequestCard(req, isActive: true),
+      ],
+      if (recentRequests.isNotEmpty) ...[
+        const SizedBox(height: 8),
+        Text(
+          'Recent History (Last 7 Days · ${recentRequests.length})',
+          style: const TextStyle(
+            fontSize: 15,
+            fontWeight: FontWeight.w700,
+            color: Color(0xFF374151),
+          ),
+        ),
+        const SizedBox(height: 10),
+        for (final req in recentRequests)
+          _buildRequestCard(req, isActive: false),
+      ],
+    ];
+  }
+
+  List<Widget> _buildStaffSectionWidgets({
+    required List<Map<String, dynamic>> activeStaffRequests,
+    required List<Map<String, dynamic>> recentStaffRequests,
+    required bool showSectionHeader,
+  }) {
+    return [
+      if (showSectionHeader) ...[
+        const Text(
+          'Committee Password Reset Requests',
+          style: TextStyle(
+            fontSize: 16,
+            fontWeight: FontWeight.w800,
+            color: _darkGreen,
+          ),
+        ),
+        const SizedBox(height: 10),
+      ],
+      if (activeStaffRequests.isNotEmpty) ...[
+        Text(
+          'Active Committee Requests (${activeStaffRequests.length})',
+          style: const TextStyle(
+            fontSize: 15,
+            fontWeight: FontWeight.w700,
+            color: _darkGreen,
+          ),
+        ),
+        const SizedBox(height: 10),
+        for (final req in activeStaffRequests)
+          _buildStaffRequestCard(req, isActive: true),
+      ],
+      if (recentStaffRequests.isNotEmpty) ...[
+        const SizedBox(height: 8),
+        Text(
+          'Committee Recent History (Last 7 Days · ${recentStaffRequests.length})',
+          style: const TextStyle(
+            fontSize: 15,
+            fontWeight: FontWeight.w700,
+            color: Color(0xFF374151),
+          ),
+        ),
+        const SizedBox(height: 10),
+        for (final req in recentStaffRequests)
+          _buildStaffRequestCard(req, isActive: false),
+      ],
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final activeRequests = _requests
@@ -648,6 +1130,17 @@ class _StaffPasswordResetRequestsPageState
     final recentRequests = _requests
         .where((r) => !const {'pending', 'code_issued'}.contains(r['status']))
         .toList();
+
+    final activeStaffRequests = _staffRequests
+        .where((r) => const {'pending', 'code_issued'}.contains(r['status']))
+        .toList();
+    final recentStaffRequests = _staffRequests
+        .where((r) => !const {'pending', 'code_issued'}.contains(r['status']))
+        .toList();
+
+    final bothFailed = widget.isAdmin
+        ? (_error != null && _staffError != null)
+        : _error != null;
 
     return Scaffold(
       backgroundColor: const Color(0xFFF9FAFB),
@@ -677,7 +1170,7 @@ class _StaffPasswordResetRequestsPageState
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator(color: _green))
-          : _error != null
+          : bothFailed
           ? Center(
               child: Padding(
                 padding: const EdgeInsets.all(24),
@@ -690,7 +1183,10 @@ class _StaffPasswordResetRequestsPageState
                       color: Color(0xFFC62828),
                     ),
                     const SizedBox(height: 12),
-                    Text(_error!, textAlign: TextAlign.center),
+                    Text(
+                      _error ?? _staffError ?? 'Failed to load requests.',
+                      textAlign: TextAlign.center,
+                    ),
                     const SizedBox(height: 14),
                     ElevatedButton(
                       onPressed: _loadRequests,
@@ -714,70 +1210,84 @@ class _StaffPasswordResetRequestsPageState
                     padding: const EdgeInsets.all(16),
                     children: [
                       if (_mutating) const LinearProgressIndicator(),
-                      if (_requests.isEmpty)
-                        Card(
-                          elevation: 0,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(16),
-                            side: const BorderSide(color: Color(0xFFE5E7EB)),
+                      if (widget.isAdmin)
+                        _buildFilterBar(
+                          residentActiveCount: activeRequests.length,
+                          committeeActiveCount: activeStaffRequests.length,
+                        ),
+                      if (!widget.isAdmin) ...[
+                        if (_requests.isEmpty)
+                          _buildEmptyState(
+                            title: 'No password reset requests',
+                            subtitle:
+                                'Resident reset requests and recent 7-day history will appear here.',
+                          )
+                        else
+                          ..._buildResidentSectionWidgets(
+                            activeRequests: activeRequests,
+                            recentRequests: recentRequests,
+                            showSectionHeader: false,
                           ),
-                          child: const Padding(
-                            padding: EdgeInsets.all(28),
-                            child: Column(
-                              children: [
-                                Icon(
-                                  Icons.mark_email_read_outlined,
-                                  size: 40,
-                                  color: _green,
-                                ),
-                                SizedBox(height: 10),
-                                Text(
-                                  'No password reset requests',
-                                  style: TextStyle(
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                                SizedBox(height: 4),
-                                Text(
-                                  'Resident reset requests and recent 7-day history will appear here.',
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    color: Color(0xFF6B7280),
-                                  ),
-                                ),
-                              ],
+                      ] else if (_filter == 'committee') ...[
+                        if (_staffError != null)
+                          _buildInlineErrorBanner(_staffError!)
+                        else if (_staffRequests.isEmpty)
+                          _buildEmptyState(
+                            title: 'No committee password reset requests',
+                            subtitle:
+                                'Committee reset requests and recent 7-day history will appear here.',
+                          )
+                        else
+                          ..._buildStaffSectionWidgets(
+                            activeStaffRequests: activeStaffRequests,
+                            recentStaffRequests: recentStaffRequests,
+                            showSectionHeader: false,
+                          ),
+                      ] else if (_filter == 'residents') ...[
+                        if (_error != null)
+                          _buildInlineErrorBanner(_error!)
+                        else if (_requests.isEmpty)
+                          _buildEmptyState(
+                            title: 'No resident password reset requests',
+                            subtitle:
+                                'Resident reset requests and recent 7-day history will appear here.',
+                          )
+                        else
+                          ..._buildResidentSectionWidgets(
+                            activeRequests: activeRequests,
+                            recentRequests: recentRequests,
+                            showSectionHeader: false,
+                          ),
+                      ] else ...[
+                        if (_error == null &&
+                            _staffError == null &&
+                            _requests.isEmpty &&
+                            _staffRequests.isEmpty)
+                          _buildEmptyState(
+                            title: 'No password reset requests',
+                            subtitle:
+                                'Resident and committee reset requests and recent 7-day history will appear here.',
+                          )
+                        else ...[
+                          if (_staffError != null)
+                            _buildInlineErrorBanner(_staffError!)
+                          else if (_staffRequests.isNotEmpty) ...[
+                            ..._buildStaffSectionWidgets(
+                              activeStaffRequests: activeStaffRequests,
+                              recentStaffRequests: recentStaffRequests,
+                              showSectionHeader: true,
                             ),
-                          ),
-                        )
-                      else ...[
-                        if (activeRequests.isNotEmpty) ...[
-                          Text(
-                            'Active Requests (${activeRequests.length})',
-                            style: const TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w700,
-                              color: _darkGreen,
+                            if (_requests.isNotEmpty || _error != null)
+                              const SizedBox(height: 16),
+                          ],
+                          if (_error != null)
+                            _buildInlineErrorBanner(_error!)
+                          else if (_requests.isNotEmpty)
+                            ..._buildResidentSectionWidgets(
+                              activeRequests: activeRequests,
+                              recentRequests: recentRequests,
+                              showSectionHeader: true,
                             ),
-                          ),
-                          const SizedBox(height: 10),
-                          for (final req in activeRequests)
-                            _buildRequestCard(req, isActive: true),
-                        ],
-                        if (recentRequests.isNotEmpty) ...[
-                          const SizedBox(height: 12),
-                          Text(
-                            'Recent History (Last 7 Days · ${recentRequests.length})',
-                            style: const TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w700,
-                              color: Color(0xFF374151),
-                            ),
-                          ),
-                          const SizedBox(height: 10),
-                          for (final req in recentRequests)
-                            _buildRequestCard(req, isActive: false),
                         ],
                       ],
                     ],

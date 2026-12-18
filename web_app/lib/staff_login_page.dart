@@ -366,10 +366,12 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
       description: 'Browse household records',
       icon: Icons.groups_outlined,
     ),
-    const _StaffNavigationItem(
+    _StaffNavigationItem(
       section: _StaffSection.passwordResetRequests,
       label: 'Password Reset Requests',
-      description: 'Issue 6-digit resident reset codes',
+      description: _isAdmin
+          ? 'Issue 6-digit resident & committee codes'
+          : 'Issue 6-digit resident reset codes',
       icon: Icons.lock_reset_rounded,
     ),
     const _StaffNavigationItem(
@@ -1094,7 +1096,10 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
       );
     }
     if (item.section == _StaffSection.passwordResetRequests) {
-      return StaffPasswordResetRequestsPage(onBack: _returnToOverview);
+      return StaffPasswordResetRequestsPage(
+        isAdmin: _isAdmin,
+        onBack: _returnToOverview,
+      );
     }
     if (item.section == _StaffSection.committeeAccounts) {
       return StaffCommitteeAccountsPage(
