@@ -3,6 +3,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'home_page.dart';
 import 'login_page.dart';
+import 'main.dart';
 import 'session.dart' as app_session;
 import 'staff_committee_accounts_page.dart';
 import 'staff_household_management_page.dart';
@@ -120,10 +121,14 @@ class _StaffSessionGateState extends State<StaffSessionGate> {
     try {
       await _StaffAuthService.signOut();
       if (!mounted) return;
-      Navigator.of(context).pushAndRemoveUntil(
-        MaterialPageRoute(builder: (_) => widget.fallback),
-        (_) => false,
-      );
+      if (AppSessionGate.isActive) {
+        Navigator.of(context).popUntil((route) => route.isFirst);
+      } else {
+        Navigator.of(context).pushAndRemoveUntil(
+          MaterialPageRoute(builder: (_) => widget.fallback),
+          (_) => false,
+        );
+      }
     } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(
@@ -392,15 +397,19 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
     try {
       await _StaffAuthService.signOut();
       if (!context.mounted) return;
-      final houseId = app_session.Session.instance.houseId;
-      final houseNumber = app_session.Session.instance.houseNumber;
-      final fallback = houseId != null && houseNumber != null
-          ? HomePage(houseId: houseId, houseNumber: houseNumber)
-          : const LoginPage();
-      Navigator.of(context).pushAndRemoveUntil(
-        MaterialPageRoute(builder: (_) => fallback),
-        (_) => false,
-      );
+      if (AppSessionGate.isActive) {
+        Navigator.of(context).popUntil((route) => route.isFirst);
+      } else {
+        final houseId = app_session.Session.instance.houseId;
+        final houseNumber = app_session.Session.instance.houseNumber;
+        final fallback = houseId != null && houseNumber != null
+            ? HomePage(houseId: houseId, houseNumber: houseNumber)
+            : const LoginPage();
+        Navigator.of(context).pushAndRemoveUntil(
+          MaterialPageRoute(builder: (_) => fallback),
+          (_) => false,
+        );
+      }
     } catch (error) {
       if (!context.mounted) return;
       ScaffoldMessenger.of(

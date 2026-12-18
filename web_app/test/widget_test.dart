@@ -21616,4 +21616,200 @@ void main() {
       expect(find.text('Cancelled'), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'LoginPage wraps credentials in AutofillGroup, stays stationary without SlideTransition, guards concurrent submissions, and clears activeModule before signInWithPassword',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 1200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() {
+        AppSessionGate.testHasSession = null;
+        LoginPage.testSignInWithPasswordHandler = null;
+        LoginPage.testClearActiveModuleHandler = null;
+      });
+
+      final events = <String>[];
+      final signInCompleter = Completer<bool>();
+      AppSessionGate.testHasSession = () => false;
+      LoginPage.testClearActiveModuleHandler = () async {
+        events.add('clearActiveModule');
+      };
+      LoginPage.testSignInWithPasswordHandler = (email, password) async {
+        events.add('signIn:$email');
+        return signInCompleter.future;
+      };
+
+      await tester.pumpWidget(const MaterialApp(home: AppSessionGate()));
+      await tester.pump();
+
+      expect(find.byType(AutofillGroup), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(AutofillGroup),
+          matching: find.byType(TextFormField),
+        ),
+        findsNWidgets(2),
+      );
+      expect(
+        find.descendant(
+          of: find.byType(LoginPage),
+          matching: find.byType(SlideTransition),
+        ),
+        findsNothing,
+      );
+
+      final signInButton = find.widgetWithText(ElevatedButton, 'Sign In');
+      final initialTopLeft = tester.getTopLeft(signInButton);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(tester.getTopLeft(signInButton), initialTopLeft);
+
+      await tester.enterText(find.byType(TextFormField).at(0), '9876543210');
+      await tester.enterText(find.byType(TextFormField).at(1), 'secret123');
+      await tester.tap(signInButton);
+      await tester.pump();
+
+      expect(events, [
+        'clearActiveModule',
+        'signIn:9876543210@accounts.ramapuram-mahall.local',
+      ]);
+
+      // Concurrent button tap & Enter key submit are ignored while _loading == true
+      await tester.tap(find.byType(ElevatedButton));
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pump();
+      expect(events, hasLength(2));
+
+      signInCompleter.complete(true);
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'Signing out inside AppSessionGate pops back to live AppSessionGate rendering LoginPage so re-login works on first click',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 1400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final authController = StreamController<AuthState>.broadcast();
+      addTearDown(() async {
+        AppSessionGate.testAuthStateStream = null;
+        AppSessionGate.testHasSession = null;
+        AppSessionGate.testFetchModulesHandler = null;
+        LoginPage.testSignInWithPasswordHandler = null;
+        LoginPage.testClearActiveModuleHandler = null;
+        HomePage.testFetchStatusHandler = null;
+        HomePage.testFetchHouseDetailsHandler = null;
+        HomePage.testFetchMemberCountHandler = null;
+        HomePage.testFetchCompletionStatusHandler = null;
+        ResidentAccountPage.testApiHandler = null;
+        ResidentAccountPage.testLogoutHandler = null;
+        app_session.Session.instance.houseId = null;
+        app_session.Session.instance.houseNumber = null;
+        app_session.Session.instance.activeModule = null;
+        await authController.close();
+      });
+
+      var signedIn = true;
+      await app_session.Session.instance.saveSession(
+        houseId: 'house-acct-1',
+        houseNumber: 'M-101',
+        activeModule: 'household',
+      );
+      AppSessionGate.testAuthStateStream = authController.stream;
+      AppSessionGate.testHasSession = () => signedIn;
+      AppSessionGate.testFetchModulesHandler = () async {
+        await app_session.Session.instance.saveSession(
+          houseId: 'house-acct-1',
+          houseNumber: 'M-101',
+          activeModule: 'household',
+        );
+        return ['household'];
+      };
+
+      HomePage.testFetchStatusHandler = (_) async => 'draft';
+      HomePage.testFetchHouseDetailsHandler = (_) async => {
+        'id': 'details-acct-1',
+        'house_id': 'house-acct-1',
+        'head_name': 'Kareem',
+        'house_name': 'Rose Villa',
+        'phone_number': '9876543210',
+        'mahall_ward_number': '1',
+        'locality': 'Konganpara',
+        'expected_member_count': 2,
+      };
+      HomePage.testFetchMemberCountHandler = (_) async => 1;
+      HomePage.testFetchCompletionStatusHandler = (_) async => {
+        'household_status': 'draft',
+        'expected_member_count': 2,
+        'actual_member_count': 1,
+        'all_members_entered': false,
+        'incomplete_member_count': 0,
+        'members_valid': true,
+        'head_member_count': 1,
+        'has_head_member': true,
+        'head_member_valid': true,
+        'head_name_matches': true,
+        'household_complete': false,
+        'is_complete': false,
+      };
+      ResidentAccountPage.testApiHandler = (action, body) async {
+        if (action == 'get_recovery_status') {
+          return {'has_security_questions': false, 'updated_at': null};
+        }
+        return {'success': true};
+      };
+      ResidentAccountPage.testLogoutHandler = () async {
+        signedIn = false;
+        app_session.Session.instance.houseId = null;
+        app_session.Session.instance.houseNumber = null;
+        app_session.Session.instance.activeModule = null;
+        authController.add(AuthState(AuthChangeEvent.signedOut, null));
+      };
+
+      var signInAttempts = 0;
+      LoginPage.testClearActiveModuleHandler = () async {
+        app_session.Session.instance.activeModule = null;
+      };
+      LoginPage.testSignInWithPasswordHandler = (email, password) async {
+        signInAttempts += 1;
+        signedIn = true;
+        authController.add(AuthState(AuthChangeEvent.signedIn, null));
+        return true;
+      };
+
+      await tester.pumpWidget(const MaterialApp(home: AppSessionGate()));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(AppSessionGate), findsOneWidget);
+      expect(find.byType(HomePage), findsOneWidget);
+
+      // Navigate into Account and Log Out
+      await tester.tap(find.byKey(const ValueKey('home_account_button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('account_logout_button')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('confirm_account_logout_button')),
+      );
+      await tester.pumpAndSettle();
+
+      // AppSessionGate stays alive and shows LoginPage
+      expect(find.byType(AppSessionGate), findsOneWidget);
+      expect(find.byType(LoginPage), findsOneWidget);
+
+      // Sign back in with 1 single click
+      await tester.enterText(find.byType(TextFormField).at(0), '9876543210');
+      await tester.enterText(find.byType(TextFormField).at(1), 'secret123');
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Sign In'));
+      await tester.pumpAndSettle();
+
+      expect(signInAttempts, 1);
+      expect(find.byType(HomePage), findsOneWidget);
+      expect(find.byType(LoginPage), findsNothing);
+    },
+  );
 }

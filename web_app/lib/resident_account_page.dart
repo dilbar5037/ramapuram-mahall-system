@@ -3,6 +3,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'forgot_password_page.dart';
 import 'login_page.dart';
+import 'main.dart';
 import 'session.dart' as app_session;
 
 class ResidentAccountPage extends StatefulWidget {
@@ -245,14 +246,18 @@ class _ResidentAccountPageState extends State<ResidentAccountPage> {
       await app_session.Session.instance.clearSession();
     }
     if (!mounted) return;
-    Navigator.of(context).pushAndRemoveUntil(
-      PageRouteBuilder(
-        pageBuilder: (_, __, ___) => const LoginPage(),
-        transitionDuration: Duration.zero,
-        reverseTransitionDuration: Duration.zero,
-      ),
-      (route) => false,
-    );
+    if (AppSessionGate.isActive) {
+      Navigator.of(context).popUntil((route) => route.isFirst);
+    } else {
+      Navigator.of(context).pushAndRemoveUntil(
+        PageRouteBuilder(
+          pageBuilder: (_, __, ___) => const LoginPage(),
+          transitionDuration: Duration.zero,
+          reverseTransitionDuration: Duration.zero,
+        ),
+        (route) => false,
+      );
+    }
   }
 
   InputDecoration _passwordDecoration({

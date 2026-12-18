@@ -1,11 +1,20 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'forgot_password_page.dart';
+import 'main.dart';
 import 'register_page.dart';
 import 'session.dart' as app_session;
 
 class LoginPage extends StatefulWidget {
   const LoginPage({super.key});
+
+  @visibleForTesting
+  static Future<bool> Function(String email, String password)?
+  testSignInWithPasswordHandler;
+
+  @visibleForTesting
+  static Future<void> Function()? testClearActiveModuleHandler;
 
   @override
   State<LoginPage> createState() => _LoginPageState();
@@ -19,20 +28,15 @@ class _LoginPageState extends State<LoginPage>
   bool _obscurePassword = true;
   late AnimationController _animController;
   late Animation<double> _fadeAnim;
-  late Animation<Offset> _slideAnim;
 
   @override
   void initState() {
     super.initState();
     _animController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 800),
+      duration: const Duration(milliseconds: 220),
     );
     _fadeAnim = CurvedAnimation(parent: _animController, curve: Curves.easeOut);
-    _slideAnim = Tween<Offset>(
-      begin: const Offset(0, 0.12),
-      end: Offset.zero,
-    ).animate(CurvedAnimation(parent: _animController, curve: Curves.easeOut));
     _animController.forward();
   }
 
@@ -60,6 +64,8 @@ class _LoginPageState extends State<LoginPage>
   }
 
   Future<void> _handleLogin() async {
+    if (_loading) return;
+
     final rawPhone = _phoneController.text.trim();
     final password = _passwordController.text;
 
@@ -77,28 +83,43 @@ class _LoginPageState extends State<LoginPage>
       return;
     }
 
+    FocusManager.instance.primaryFocus?.unfocus();
     setState(() => _loading = true);
 
     try {
+      // Clear previous active-module selection BEFORE signInWithPassword so
+      // AppSessionGate's onAuthStateChange listener routes freshly without stale state.
+      if (LoginPage.testClearActiveModuleHandler != null) {
+        await LoginPage.testClearActiveModuleHandler!();
+      } else {
+        await app_session.Session.instance.clearActiveModule();
+      }
+      if (!mounted) return;
+
       final client = Supabase.instance.client;
       final canonicalEmail = '$phone@accounts.ramapuram-mahall.local';
       final legacyStaffEmail = '$phone@staff.ramapuram-mahall.local';
 
-      AuthResponse? authRes;
-      try {
-        // Attempt login with canonical account alias
-        authRes = await client.auth.signInWithPassword(
-          email: canonicalEmail,
+      Future<bool> signInEmail(String email) async {
+        if (LoginPage.testSignInWithPasswordHandler != null) {
+          return await LoginPage.testSignInWithPasswordHandler!(email, password);
+        }
+        final authRes = await client.auth.signInWithPassword(
+          email: email,
           password: password,
         );
+        return authRes.session != null;
+      }
+
+      var hasSession = false;
+      try {
+        // Attempt login with canonical account alias
+        hasSession = await signInEmail(canonicalEmail);
       } on AuthException catch (e) {
         // Fallback for unmigrated staff accounts
         if (e.message.toLowerCase().contains('invalid login credentials')) {
           try {
-            authRes = await client.auth.signInWithPassword(
-              email: legacyStaffEmail,
-              password: password,
-            );
+            hasSession = await signInEmail(legacyStaffEmail);
           } catch (_) {
             rethrow; // Throw original invalid credentials error
           }
@@ -109,7 +130,7 @@ class _LoginPageState extends State<LoginPage>
 
       if (!mounted) return;
 
-      if (authRes.session == null) {
+      if (!hasSession) {
         _showSnack(
           'Invalid mobile number or password. Please try again.',
           isError: true,
@@ -117,9 +138,13 @@ class _LoginPageState extends State<LoginPage>
         return;
       }
 
-      // Clear previous active-module selection so AppSessionGate can perform
-      // fresh post-login routing via its onAuthStateChange subscription.
-      await app_session.Session.instance.clearActiveModule();
+      TextInput.finishAutofillContext();
+      if (!AppSessionGate.isActive) {
+        Navigator.of(context).pushAndRemoveUntil(
+          MaterialPageRoute(builder: (_) => const AppSessionGate()),
+          (_) => false,
+        );
+      }
     } on AuthException catch (e) {
       debugPrint('Auth error: ${e.message}');
       if (!mounted) return;
@@ -139,27 +164,29 @@ class _LoginPageState extends State<LoginPage>
   }
 
   void _showSnack(String message, {bool isError = false}) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Row(
-          children: [
-            Icon(
-              isError ? Icons.error_outline : Icons.check_circle_outline,
-              color: Colors.white,
-              size: 20,
-            ),
-            const SizedBox(width: 8),
-            Expanded(child: Text(message)),
-          ],
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(
+        SnackBar(
+          content: Row(
+            children: [
+              Icon(
+                isError ? Icons.error_outline : Icons.check_circle_outline,
+                color: Colors.white,
+                size: 20,
+              ),
+              const SizedBox(width: 8),
+              Expanded(child: Text(message)),
+            ],
+          ),
+          backgroundColor: isError
+              ? const Color(0xFFE53935)
+              : const Color(0xFF2E7D32),
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          margin: const EdgeInsets.all(16),
         ),
-        backgroundColor: isError
-            ? const Color(0xFFE53935)
-            : const Color(0xFF2E7D32),
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-        margin: const EdgeInsets.all(16),
-      ),
-    );
+      );
   }
 
   @override
@@ -204,10 +231,8 @@ class _LoginPageState extends State<LoginPage>
                 ),
                 child: FadeTransition(
                   opacity: _fadeAnim,
-                  child: SlideTransition(
-                    position: _slideAnim,
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 420),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 420),
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
@@ -304,140 +329,165 @@ class _LoginPageState extends State<LoginPage>
                                   ),
                                   const SizedBox(height: 24),
 
-                                  // Mobile label + input
-                                  const Padding(
-                                    padding: EdgeInsets.only(bottom: 6),
-                                    child: Text(
-                                      'Mobile Number',
-                                      style: TextStyle(
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w600,
-                                        color: Color(0xFF374151),
-                                      ),
-                                    ),
-                                  ),
-                                  TextFormField(
-                                    controller: _phoneController,
-                                    keyboardType: TextInputType.phone,
-                                    style: const TextStyle(
-                                      fontSize: 14,
-                                      color: Color(0xFF111827),
-                                    ),
-                                    decoration: InputDecoration(
-                                      hintText: '10-digit mobile number',
-                                      hintStyle: const TextStyle(
-                                        color: Color(0xFFBBBBBB),
-                                        fontSize: 13,
-                                      ),
-                                      prefixIcon: const Icon(
-                                        Icons.phone_rounded,
-                                        color: green,
-                                        size: 19,
-                                      ),
-                                      filled: true,
-                                      fillColor: const Color(0xFFF9FAFB),
-                                      contentPadding:
-                                          const EdgeInsets.symmetric(
-                                        horizontal: 16,
-                                        vertical: 16,
-                                      ),
-                                      border: OutlineInputBorder(
-                                        borderRadius: BorderRadius.circular(14),
-                                        borderSide: const BorderSide(
-                                          color: Color(0xFFE5E7EB),
+                                  AutofillGroup(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        // Mobile label + input
+                                        const Padding(
+                                          padding: EdgeInsets.only(bottom: 6),
+                                          child: Text(
+                                            'Mobile Number',
+                                            style: TextStyle(
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.w600,
+                                              color: Color(0xFF374151),
+                                            ),
+                                          ),
                                         ),
-                                      ),
-                                      enabledBorder: OutlineInputBorder(
-                                        borderRadius: BorderRadius.circular(14),
-                                        borderSide: const BorderSide(
-                                          color: Color(0xFFE5E7EB),
+                                        TextFormField(
+                                          controller: _phoneController,
+                                          keyboardType: TextInputType.phone,
+                                          textInputAction: TextInputAction.next,
+                                          autofillHints: const [
+                                            AutofillHints.username,
+                                            AutofillHints.telephoneNumber,
+                                          ],
+                                          style: const TextStyle(
+                                            fontSize: 14,
+                                            color: Color(0xFF111827),
+                                          ),
+                                          decoration: InputDecoration(
+                                            hintText: '10-digit mobile number',
+                                            hintStyle: const TextStyle(
+                                              color: Color(0xFFBBBBBB),
+                                              fontSize: 13,
+                                            ),
+                                            prefixIcon: const Icon(
+                                              Icons.phone_rounded,
+                                              color: green,
+                                              size: 19,
+                                            ),
+                                            filled: true,
+                                            fillColor: const Color(0xFFF9FAFB),
+                                            contentPadding:
+                                                const EdgeInsets.symmetric(
+                                              horizontal: 16,
+                                              vertical: 16,
+                                            ),
+                                            border: OutlineInputBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(14),
+                                              borderSide: const BorderSide(
+                                                color: Color(0xFFE5E7EB),
+                                              ),
+                                            ),
+                                            enabledBorder: OutlineInputBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(14),
+                                              borderSide: const BorderSide(
+                                                color: Color(0xFFE5E7EB),
+                                              ),
+                                            ),
+                                            focusedBorder: OutlineInputBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(14),
+                                              borderSide: const BorderSide(
+                                                color: green,
+                                                width: 1.8,
+                                              ),
+                                            ),
+                                          ),
                                         ),
-                                      ),
-                                      focusedBorder: OutlineInputBorder(
-                                        borderRadius: BorderRadius.circular(14),
-                                        borderSide: const BorderSide(
-                                          color: green,
-                                          width: 1.8,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
 
-                                  const SizedBox(height: 18),
+                                        const SizedBox(height: 18),
 
-                                  // Password label + input
-                                  const Padding(
-                                    padding: EdgeInsets.only(bottom: 6),
-                                    child: Text(
-                                      'Password',
-                                      style: TextStyle(
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w600,
-                                        color: Color(0xFF374151),
-                                      ),
+                                        // Password label + input
+                                        const Padding(
+                                          padding: EdgeInsets.only(bottom: 6),
+                                          child: Text(
+                                            'Password',
+                                            style: TextStyle(
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.w600,
+                                              color: Color(0xFF374151),
+                                            ),
+                                          ),
+                                        ),
+                                        TextFormField(
+                                          controller: _passwordController,
+                                          obscureText: _obscurePassword,
+                                          textInputAction: TextInputAction.done,
+                                          autofillHints: const [
+                                            AutofillHints.password,
+                                          ],
+                                          style: const TextStyle(
+                                            fontSize: 14,
+                                            color: Color(0xFF111827),
+                                          ),
+                                          decoration: InputDecoration(
+                                            hintText: 'Enter your password',
+                                            hintStyle: const TextStyle(
+                                              color: Color(0xFFBBBBBB),
+                                              fontSize: 13,
+                                            ),
+                                            prefixIcon: const Icon(
+                                              Icons.lock_rounded,
+                                              color: green,
+                                              size: 19,
+                                            ),
+                                            suffixIcon: IconButton(
+                                              icon: Icon(
+                                                _obscurePassword
+                                                    ? Icons.visibility_off_rounded
+                                                    : Icons.visibility_rounded,
+                                                color: const Color(0xFF9CA3AF),
+                                                size: 20,
+                                              ),
+                                              onPressed: () {
+                                                setState(() {
+                                                  _obscurePassword =
+                                                      !_obscurePassword;
+                                                });
+                                              },
+                                            ),
+                                            filled: true,
+                                            fillColor: const Color(0xFFF9FAFB),
+                                            contentPadding:
+                                                const EdgeInsets.symmetric(
+                                              horizontal: 16,
+                                              vertical: 16,
+                                            ),
+                                            border: OutlineInputBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(14),
+                                              borderSide: const BorderSide(
+                                                color: Color(0xFFE5E7EB),
+                                              ),
+                                            ),
+                                            enabledBorder: OutlineInputBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(14),
+                                              borderSide: const BorderSide(
+                                                color: Color(0xFFE5E7EB),
+                                              ),
+                                            ),
+                                            focusedBorder: OutlineInputBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(14),
+                                              borderSide: const BorderSide(
+                                                color: green,
+                                                width: 1.8,
+                                              ),
+                                            ),
+                                          ),
+                                          onFieldSubmitted: (_) {
+                                            if (!_loading) _handleLogin();
+                                          },
+                                        ),
+                                      ],
                                     ),
-                                  ),
-                                  TextFormField(
-                                    controller: _passwordController,
-                                    obscureText: _obscurePassword,
-                                    style: const TextStyle(
-                                      fontSize: 14,
-                                      color: Color(0xFF111827),
-                                    ),
-                                    decoration: InputDecoration(
-                                      hintText: 'Enter your password',
-                                      hintStyle: const TextStyle(
-                                        color: Color(0xFFBBBBBB),
-                                        fontSize: 13,
-                                      ),
-                                      prefixIcon: const Icon(
-                                        Icons.lock_rounded,
-                                        color: green,
-                                        size: 19,
-                                      ),
-                                      suffixIcon: IconButton(
-                                        icon: Icon(
-                                          _obscurePassword
-                                              ? Icons.visibility_off_rounded
-                                              : Icons.visibility_rounded,
-                                          color: const Color(0xFF9CA3AF),
-                                          size: 20,
-                                        ),
-                                        onPressed: () {
-                                          setState(() {
-                                            _obscurePassword =
-                                                !_obscurePassword;
-                                          });
-                                        },
-                                      ),
-                                      filled: true,
-                                      fillColor: const Color(0xFFF9FAFB),
-                                      contentPadding:
-                                          const EdgeInsets.symmetric(
-                                        horizontal: 16,
-                                        vertical: 16,
-                                      ),
-                                      border: OutlineInputBorder(
-                                        borderRadius: BorderRadius.circular(14),
-                                        borderSide: const BorderSide(
-                                          color: Color(0xFFE5E7EB),
-                                        ),
-                                      ),
-                                      enabledBorder: OutlineInputBorder(
-                                        borderRadius: BorderRadius.circular(14),
-                                        borderSide: const BorderSide(
-                                          color: Color(0xFFE5E7EB),
-                                        ),
-                                      ),
-                                      focusedBorder: OutlineInputBorder(
-                                        borderRadius: BorderRadius.circular(14),
-                                        borderSide: const BorderSide(
-                                          color: green,
-                                          width: 1.8,
-                                        ),
-                                      ),
-                                    ),
-                                    onFieldSubmitted: (_) => _handleLogin(),
                                   ),
 
                                   Align(
@@ -575,7 +625,6 @@ class _LoginPageState extends State<LoginPage>
                         ],
                       ),
                     ),
-                  ),
                 ),
               ),
             ),

@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'login_page.dart';
+import 'main.dart';
 import 'session.dart' as app_session;
 
 class ForgotPasswordPage extends StatefulWidget {
@@ -556,10 +557,14 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
       }
       if (!mounted) return;
       _showSnack('Password reset successful. Please sign in with your new password.');
-      Navigator.of(context).pushAndRemoveUntil(
-        MaterialPageRoute(builder: (_) => const LoginPage()),
-        (_) => false,
-      );
+      if (AppSessionGate.isActive) {
+        Navigator.of(context).popUntil((route) => route.isFirst);
+      } else {
+        Navigator.of(context).pushAndRemoveUntil(
+          MaterialPageRoute(builder: (_) => const LoginPage()),
+          (_) => false,
+        );
+      }
       return;
     }
 

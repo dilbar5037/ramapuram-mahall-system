@@ -50,6 +50,19 @@ class MyApp extends StatelessWidget {
 class AppSessionGate extends StatefulWidget {
   const AppSessionGate({super.key});
 
+  static int _activeInstances = 0;
+
+  static bool get isActive => _activeInstances > 0;
+
+  @visibleForTesting
+  static Stream<AuthState>? testAuthStateStream;
+
+  @visibleForTesting
+  static bool Function()? testHasSession;
+
+  @visibleForTesting
+  static Future<List<String>> Function()? testFetchModulesHandler;
+
   @override
   State<AppSessionGate> createState() => _AppSessionGateState();
 }
@@ -61,8 +74,12 @@ class _AppSessionGateState extends State<AppSessionGate> {
   @override
   void initState() {
     super.initState();
+    AppSessionGate._activeInstances += 1;
     _modulesFuture = _fetchModules();
-    _authSubscription = Supabase.instance.client.auth.onAuthStateChange.listen((data) {
+    final authStream =
+        AppSessionGate.testAuthStateStream ??
+        Supabase.instance.client.auth.onAuthStateChange;
+    _authSubscription = authStream.listen((data) {
       if (!mounted) return;
       if (data.event != AuthChangeEvent.initialSession) {
         setState(() {
@@ -74,14 +91,22 @@ class _AppSessionGateState extends State<AppSessionGate> {
 
   @override
   void dispose() {
+    if (AppSessionGate._activeInstances > 0) {
+      AppSessionGate._activeInstances -= 1;
+    }
     _authSubscription?.cancel();
     super.dispose();
   }
 
   Future<List<String>> _fetchModules() async {
-    final session = Supabase.instance.client.auth.currentSession;
-    if (session == null) {
+    final hasSession =
+        AppSessionGate.testHasSession?.call() ??
+        (Supabase.instance.client.auth.currentSession != null);
+    if (!hasSession) {
       return [];
+    }
+    if (AppSessionGate.testFetchModulesHandler != null) {
+      return AppSessionGate.testFetchModulesHandler!();
     }
     return app_session.Session.instance.fetchAuthorizedModules();
   }
@@ -121,10 +146,12 @@ class _AppSessionGateState extends State<AppSessionGate> {
 
   @override
   Widget build(BuildContext context) {
-    final currentSession = Supabase.instance.client.auth.currentSession;
+    final hasSession =
+        AppSessionGate.testHasSession?.call() ??
+        (Supabase.instance.client.auth.currentSession != null);
 
     // State 1: Unauthenticated
-    if (currentSession == null) {
+    if (!hasSession) {
       return const LoginPage();
     }
 
