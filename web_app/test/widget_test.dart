@@ -1,10 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 import 'package:csv/csv.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -20422,14 +20422,14 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
       addTearDown(() {
         StaffPasswordResetRequestsPage.testApiHandler = null;
-        StaffPasswordResetRequestsPage.testLaunchUriHandler = null;
+        StaffPasswordResetRequestsPage.debugWhatsAppLauncher = null;
       });
 
       final apiCalls = <Map<String, dynamic>>[];
       final launchedUris = <Uri>[];
       var pendingStatus = 'pending';
 
-      StaffPasswordResetRequestsPage.testLaunchUriHandler = (uri) async {
+      StaffPasswordResetRequestsPage.debugWhatsAppLauncher = (uri) {
         launchedUris.add(uri);
         return true;
       };
@@ -20505,9 +20505,40 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('reset_code_whatsapp_button')));
       await tester.pumpAndSettle();
       expect(launchedUris, hasLength(1));
+      expect(launchedUris.single.scheme, 'https');
       expect(launchedUris.single.host, 'wa.me');
       expect(launchedUris.single.path, '/919876543210');
       expect(launchedUris.single.queryParameters['text'], contains('789456'));
+      expect(find.text('Opening WhatsApp...'), findsOneWidget);
+
+      // Verify fallback to clipboard when launcher returns false
+      String? copiedText;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+            if (call.method == 'Clipboard.setData') {
+              copiedText = (call.arguments as Map)['text']?.toString();
+            }
+            return null;
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null);
+      });
+      StaffPasswordResetRequestsPage.debugWhatsAppLauncher = (uri) {
+        launchedUris.add(uri);
+        return false;
+      };
+      await tester.tap(find.byKey(const ValueKey('reset_code_whatsapp_button')));
+      await tester.pumpAndSettle();
+      expect(launchedUris, hasLength(2));
+      expect(copiedText, contains('789456'));
+      expect(copiedText, contains('House MH-101'));
+      expect(
+        find.text(
+          'WhatsApp could not open automatically. Share message copied to clipboard.',
+        ),
+        findsOneWidget,
+      );
 
       await tester.tap(find.byKey(const ValueKey('reset_code_dialog_close_button')));
       await tester.pumpAndSettle();
@@ -21203,7 +21234,7 @@ void main() {
       addTearDown(() {
         StaffCommitteeAccountsPage.testApiHandler = null;
         StaffCommitteeAccountsPage.testCurrentUserId = null;
-        StaffPasswordResetRequestsPage.testLaunchUriHandler = null;
+        StaffPasswordResetRequestsPage.debugWhatsAppLauncher = null;
       });
 
       final committeeOnlyCalls = <String>[];
@@ -21251,7 +21282,7 @@ void main() {
       // Now test Admin view
       final adminCalls = <Map<String, dynamic>>[];
       Uri? launchedShareUri;
-      StaffPasswordResetRequestsPage.testLaunchUriHandler = (uri) async {
+      StaffPasswordResetRequestsPage.debugWhatsAppLauncher = (uri) {
         launchedShareUri = uri;
         return true;
       };
@@ -21361,11 +21392,44 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(launchedShareUri, isNotNull);
+      expect(launchedShareUri!.scheme, 'https');
+      expect(launchedShareUri!.host, 'wa.me');
+      expect(launchedShareUri!.path, '/919876500001');
       expect(
         launchedShareUri!.queryParameters['text'],
         contains('Ramapuram Mahall Committee password reset code is 789012'),
       );
       expect(launchedShareUri!.queryParameters['text'], isNot(contains('House ')));
+      expect(find.text('Opening WhatsApp...'), findsOneWidget);
+
+      // Verify fallback to clipboard in Committee Reset Code dialog when launcher returns false
+      String? staffCopiedText;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+            if (call.method == 'Clipboard.setData') {
+              staffCopiedText = (call.arguments as Map)['text']?.toString();
+            }
+            return null;
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null);
+      });
+      StaffPasswordResetRequestsPage.debugWhatsAppLauncher = (_) => false;
+      await tester.tap(
+        find.byKey(const ValueKey('reset_code_whatsapp_button')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        staffCopiedText,
+        contains('Ramapuram Mahall Committee password reset code is 789012'),
+      );
+      expect(
+        find.text(
+          'WhatsApp could not open automatically. Share message copied to clipboard.',
+        ),
+        findsOneWidget,
+      );
 
       await tester.tap(
         find.byKey(const ValueKey('reset_code_dialog_close_button')),

@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'whatsapp_launcher.dart';
+
 String? normalizeIndianWhatsAppPhone(String? rawPhone) {
   if (rawPhone == null) return null;
   final digits = rawPhone.replaceAll(RegExp(r'\D'), '');
@@ -96,6 +98,7 @@ Future<void> showResetCodeGeneratedDialog(
   String? phone,
   String? codeExpiresAt,
   bool isStaffReset = false,
+  bool Function(Uri uri)? onOpenWhatsApp,
 }) async {
   const green = Color(0xFF2E7D32);
   const darkGreen = Color(0xFF1B5E20);
@@ -204,15 +207,18 @@ Future<void> showResetCodeGeneratedDialog(
               ElevatedButton.icon(
                 key: const ValueKey('reset_code_copy_button'),
                 onPressed: () async {
+                  final messenger = ScaffoldMessenger.of(context);
                   await Clipboard.setData(ClipboardData(text: resetCode));
-                  if (!context.mounted) return;
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Reset code copied to clipboard.'),
-                      backgroundColor: green,
-                      behavior: SnackBarBehavior.floating,
-                    ),
-                  );
+                  if (!messenger.mounted) return;
+                  messenger
+                    ..clearSnackBars()
+                    ..showSnackBar(
+                      const SnackBar(
+                        content: Text('Reset code copied to clipboard.'),
+                        backgroundColor: green,
+                        behavior: SnackBarBehavior.floating,
+                      ),
+                    );
                 },
                 icon: const Icon(Icons.copy_rounded, size: 18),
                 label: const Text('Copy Code'),
@@ -229,6 +235,7 @@ Future<void> showResetCodeGeneratedDialog(
               OutlinedButton.icon(
                 key: const ValueKey('reset_code_whatsapp_button'),
                 onPressed: () async {
+                  final messenger = ScaffoldMessenger.of(context);
                   final shareUri = buildWhatsAppResetShareUri(
                     phone: cleanPhone,
                     houseNumber: houseNumber,
@@ -237,39 +244,36 @@ Future<void> showResetCodeGeneratedDialog(
                     isStaffReset: isStaffReset,
                     recipientName: cleanName,
                   );
-                  final message = buildWhatsAppResetMessage(
-                    houseNumber: houseNumber,
-                    resetCode: resetCode,
-                    expiresAtLabel: expiryTimeLabel,
-                    isStaffReset: isStaffReset,
-                    recipientName: cleanName,
-                  );
-                  var launched = false;
-                  if (shareUri != null &&
-                      StaffPasswordResetRequestsPage.testLaunchUriHandler !=
-                          null) {
-                    launched = await StaffPasswordResetRequestsPage
-                        .testLaunchUriHandler!(shareUri);
-                  }
+                  final launcher =
+                      onOpenWhatsApp ??
+                      StaffPasswordResetRequestsPage.debugWhatsAppLauncher ??
+                      openWhatsAppUri;
+                  // Invoke synchronously before any await so browser popup blockers preserve the user gesture.
+                  final launched = shareUri != null && launcher(shareUri);
                   if (!launched) {
+                    final message = buildWhatsAppResetMessage(
+                      houseNumber: houseNumber,
+                      resetCode: resetCode,
+                      expiresAtLabel: expiryTimeLabel,
+                      isStaffReset: isStaffReset,
+                      recipientName: cleanName,
+                    );
                     await Clipboard.setData(ClipboardData(text: message));
                   }
-                  if (!context.mounted) return;
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(
-                        launched
-                            ? 'Opening WhatsApp share...'
-                            : (shareUri == null
-                                  ? (isStaffReset
-                                        ? 'Committee member phone unavailable; WhatsApp message copied to clipboard.'
-                                        : 'Resident phone unavailable; WhatsApp message copied to clipboard.')
-                                  : 'WhatsApp share message copied to clipboard.'),
+                  if (!messenger.mounted) return;
+                  messenger
+                    ..clearSnackBars()
+                    ..showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          launched
+                              ? 'Opening WhatsApp...'
+                              : 'WhatsApp could not open automatically. Share message copied to clipboard.',
+                        ),
+                        backgroundColor: green,
+                        behavior: SnackBarBehavior.floating,
                       ),
-                      backgroundColor: green,
-                      behavior: SnackBarBehavior.floating,
-                    ),
-                  );
+                    );
                 },
                 icon: const Icon(Icons.chat_outlined, size: 18),
                 label: const Text('Share on WhatsApp'),
@@ -309,9 +313,9 @@ class StaffPasswordResetRequestsPage extends StatefulWidget {
     Map<String, dynamic> values,
   )? testApiHandler;
 
-  /// Visible for testing: intercepts WhatsApp URI launches cleanly in tests.
+  /// Visible for testing: intercepts WhatsApp URI launches synchronously in tests.
   @visibleForTesting
-  static Future<bool> Function(Uri uri)? testLaunchUriHandler;
+  static bool Function(Uri uri)? debugWhatsAppLauncher;
 
   @override
   State<StaffPasswordResetRequestsPage> createState() =>
