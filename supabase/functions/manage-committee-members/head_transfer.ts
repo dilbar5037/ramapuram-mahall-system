@@ -422,7 +422,6 @@ export const HEALTH_BOOLEAN_FIELDS = [
   "is_bedridden",
   "has_cancer",
   "has_kidney_disease",
-  "has_serious_illness",
   "has_disability_over_40_percent",
   "has_other_health_condition",
 ] as const;
@@ -486,7 +485,6 @@ const LEGACY_HEAD_ALLOWED_KEYS = new Set<string>([
   "is_bedridden",
   "has_cancer",
   "has_kidney_disease",
-  "has_serious_illness",
   "has_disability_over_40_percent",
   "has_other_health_condition",
   "other_health_condition_details",

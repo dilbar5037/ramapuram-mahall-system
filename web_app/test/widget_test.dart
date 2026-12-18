@@ -1341,7 +1341,7 @@ void main() {
       expect(find.text('Bedridden person'), findsOneWidget);
       expect(find.text('Cancer'), findsOneWidget);
       expect(find.text('Kidney disease'), findsOneWidget);
-      expect(find.text('Serious illness'), findsOneWidget);
+      expect(find.text('Serious illness'), findsNothing);
       expect(find.text('Disability above 40%'), findsOneWidget);
       expect(find.text('Other health condition'), findsOneWidget);
       expect(find.text('None of these'), findsOneWidget);
@@ -1389,7 +1389,6 @@ void main() {
                 'is_bedridden': false,
                 'has_cancer': false,
                 'has_kidney_disease': false,
-                'has_serious_illness': false,
                 'has_disability_over_40_percent': false,
                 'has_other_health_condition': false,
                 'remarks': 'Needs follow-up',
@@ -3334,12 +3333,12 @@ void main() {
 
       await openPushedForm(tester, const MemberFormPage(houseId: 'house-123'));
 
-      // All 6 conditions start unselected (no semantics selected) and Please specify hidden
+      // All 5 conditions start unselected (no semantics selected) and Please specify hidden
+      expect(find.text('Serious illness'), findsNothing);
       for (final label in const [
         'Bedridden person',
         'Cancer',
         'Kidney disease',
-        'Serious illness',
         'Disability above 40%',
         'Other health condition',
       ]) {
@@ -3352,13 +3351,13 @@ void main() {
           isSemantics(isSelected: false),
         );
       }
-      // Verify ordering: Disability above 40% is after Serious illness and before Other health condition
-      final seriousY = tester.getTopLeft(find.text('Serious illness')).dy;
+      // Verify ordering: Disability above 40% is after Kidney disease and before Other health condition
+      final kidneyY = tester.getTopLeft(find.text('Kidney disease')).dy;
       final disabilityY = tester
           .getTopLeft(find.text('Disability above 40%'))
           .dy;
       final otherY = tester.getTopLeft(find.text('Other health condition')).dy;
-      expect(seriousY < disabilityY, isTrue);
+      expect(kidneyY < disabilityY, isTrue);
       expect(disabilityY < otherY, isTrue);
       expect(
         tester.getSemantics(find.bySemanticsLabel('None of these')),
@@ -3366,14 +3365,11 @@ void main() {
       );
       expect(find.text('Please specify'), findsNothing);
 
-      // Select Yes for multiple conditions, No for Bedridden, leave 3 unanswered
+      // Select Yes for Cancer, No for Bedridden, leave 3 unanswered
       await tester.ensureVisible(
         find.byKey(const ValueKey('health_has_cancer_yes')),
       );
       await tester.tap(find.byKey(const ValueKey('health_has_cancer_yes')));
-      await tester.tap(
-        find.byKey(const ValueKey('health_has_serious_illness_yes')),
-      );
       await tester.tap(find.byKey(const ValueKey('health_is_bedridden_no')));
       await tester.pumpAndSettle();
 
@@ -3405,7 +3401,7 @@ void main() {
       expect(savedPayload!['is_bedridden'], isFalse);
       expect(savedPayload!['has_cancer'], isTrue);
       expect(savedPayload!['has_kidney_disease'], isNull);
-      expect(savedPayload!['has_serious_illness'], isTrue);
+      expect(savedPayload!.containsKey('has_serious_illness'), isFalse);
       expect(savedPayload!['has_disability_over_40_percent'], isNull);
       expect(savedPayload!['has_other_health_condition'], isNull);
       expect(savedPayload!['other_health_condition_details'], isNull);
@@ -3447,7 +3443,7 @@ void main() {
       expect(savedPayload!['is_bedridden'], isNull);
       expect(savedPayload!['has_cancer'], isNull);
       expect(savedPayload!['has_kidney_disease'], isNull);
-      expect(savedPayload!['has_serious_illness'], isNull);
+      expect(savedPayload!.containsKey('has_serious_illness'), isFalse);
       expect(savedPayload!['has_disability_over_40_percent'], isNull);
       expect(savedPayload!['has_other_health_condition'], isNull);
       expect(savedPayload!['other_health_condition_details'], isNull);
@@ -3487,7 +3483,6 @@ void main() {
         'Bedridden person',
         'Cancer',
         'Kidney disease',
-        'Serious illness',
         'Disability above 40%',
         'Other health condition',
       ]) {
@@ -3516,7 +3511,7 @@ void main() {
         isSemantics(isSelected: true),
       );
 
-      // Re-select None of these, verify all six persist as false
+      // Re-select None of these, verify all five persist as false
       await tester.tap(find.byKey(const ValueKey('health_none_of_these')));
       await tester.pumpAndSettle();
 
@@ -3541,7 +3536,7 @@ void main() {
       expect(savedPayload!['is_bedridden'], isFalse);
       expect(savedPayload!['has_cancer'], isFalse);
       expect(savedPayload!['has_kidney_disease'], isFalse);
-      expect(savedPayload!['has_serious_illness'], isFalse);
+      expect(savedPayload!.containsKey('has_serious_illness'), isFalse);
       expect(savedPayload!['has_disability_over_40_percent'], isFalse);
       expect(savedPayload!['has_other_health_condition'], isFalse);
       expect(savedPayload!['other_health_condition_details'], isNull);
@@ -3690,7 +3685,6 @@ void main() {
         'is_bedridden': false,
         'has_cancer': true,
         'has_kidney_disease': null,
-        'has_serious_illness': false,
         'has_disability_over_40_percent': true,
         'has_other_health_condition': true,
         'other_health_condition_details': 'Hypertension medication',
@@ -3760,7 +3754,7 @@ void main() {
       expect(householdUpdatePayload!['is_bedridden'], isFalse);
       expect(householdUpdatePayload!['has_cancer'], isTrue);
       expect(householdUpdatePayload!['has_kidney_disease'], isNull);
-      expect(householdUpdatePayload!['has_serious_illness'], isFalse);
+      expect(householdUpdatePayload!.containsKey('has_serious_illness'), isFalse);
       expect(householdUpdatePayload!['has_disability_over_40_percent'], isTrue);
       expect(householdUpdatePayload!['has_other_health_condition'], isTrue);
       expect(
@@ -3831,7 +3825,6 @@ void main() {
                 'is_bedridden': false,
                 'has_cancer': false,
                 'has_kidney_disease': true,
-                'has_serious_illness': false,
                 'has_disability_over_40_percent': true,
                 'has_other_health_condition': true,
                 'other_health_condition_details': 'Post-surgery care',
@@ -3882,7 +3875,7 @@ void main() {
       // Desktop 3-column table header is replaced by responsive mobile cards
       expect(find.text('Health Details'), findsNothing);
       expect(find.text('Bedridden person'), findsOneWidget);
-      expect(find.text('Serious illness'), findsOneWidget);
+      expect(find.text('Serious illness'), findsNothing);
       expect(find.text('Disability above 40%'), findsOneWidget);
 
       await tester.ensureVisible(
@@ -4725,7 +4718,6 @@ void main() {
         'is_bedridden': false,
         'has_cancer': false,
         'has_kidney_disease': false,
-        'has_serious_illness': false,
         'has_disability_over_40_percent': false,
         'has_other_health_condition': false,
         'is_orphan_under_18': false,
@@ -5055,7 +5047,6 @@ void main() {
             'is_bedridden': i == 0 ? true : false,
             'has_cancer': false,
             'has_kidney_disease': i == 1 ? true : null,
-            'has_serious_illness': false,
             'has_disability_over_40_percent': i == 0,
             'has_other_health_condition': i == 0,
             'other_health_condition_details': i == 0
@@ -5314,7 +5305,6 @@ void main() {
           'is_bedridden',
           'has_cancer',
           'has_kidney_disease',
-          'has_serious_illness',
           'has_disability_over_40_percent',
           'has_other_health_condition',
           'other_health_condition_details',
@@ -5326,19 +5316,20 @@ void main() {
           'remarks',
         ]),
       );
+      expect(membersCsv.first.contains('has_serious_illness'), isFalse);
       expect(
         BackupExportService.decodeCsvCell(membersCsv[1][2]),
         'മുഹമ്മദ് "അലി", ജൂനിയർ\nലൈൻ 2',
       );
       expect(
-        BackupExportService.decodeCsvCell(membersCsv[1][18]),
+        BackupExportService.decodeCsvCell(membersCsv[1][17]),
         'പരിചരണം ആവശ്യമുണ്ട്, 2x',
       );
-      expect(membersCsv[1][19], 'false'); // is_orphan_under_18
-      expect(membersCsv[1][20], 'AB+'); // blood_group
-      expect(membersCsv[1][21], 'true'); // interested_in_blood_donation
+      expect(membersCsv[1][18], 'false'); // is_orphan_under_18
+      expect(membersCsv[1][19], 'AB+'); // blood_group
+      expect(membersCsv[1][20], 'true'); // interested_in_blood_donation
       expect(
-        BackupExportService.decodeCsvCell(membersCsv[1][22]),
+        BackupExportService.decodeCsvCell(membersCsv[1][21]),
         '=TEXT("test")',
       );
       expect(
@@ -6297,7 +6288,6 @@ void main() {
         'is_bedridden': false,
         'has_cancer': false,
         'has_kidney_disease': false,
-        'has_serious_illness': false,
         'has_disability_over_40_percent': false,
         'has_other_health_condition': false,
       });
@@ -14860,20 +14850,21 @@ void main() {
 
         expect(find.text('Add Household Head'), findsWidgets);
         expect(
-          find.byKey(const ValueKey('member_set_head_button_member-a')),
+          find.byKey(const ValueKey('resident_set_first_head_button')),
           findsOneWidget,
         );
         expect(
+          find.byKey(const ValueKey('member_set_head_button_member-a')),
+          findsNothing,
+        );
+        expect(
           find.byKey(const ValueKey('member_set_head_button_member-b')),
-          findsOneWidget,
+          findsNothing,
         );
 
-        // Open first-Head dialog for member-a and cancel first
-        await tester.ensureVisible(
-          find.byKey(const ValueKey('member_set_head_button_member-a')),
-        );
+        // Open first-Head dialog from top button and cancel first
         await tester.tap(
-          find.byKey(const ValueKey('member_set_head_button_member-a')),
+          find.byKey(const ValueKey('resident_set_first_head_button')),
         );
         await tester.pumpAndSettle();
 
@@ -14892,7 +14883,14 @@ void main() {
 
         // Confirm designation without previous Head relationship
         await tester.tap(
-          find.byKey(const ValueKey('member_set_head_button_member-a')),
+          find.byKey(const ValueKey('resident_set_first_head_button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.text('Hamsa'),
+          ),
         );
         await tester.pumpAndSettle();
         await tester.enterText(
@@ -14911,15 +14909,23 @@ void main() {
         expect(transferCalls.single['expected_new_head_row_version'], 2);
         expect(transferCalls.single['transfer_reason'], 'Initial setup');
 
-        // Refreshed UI shows only member-a as Household Head, preserves member-b & deletion, and keeps expectedCount unchanged
+        // Refreshed UI shows only member-a as Household Head, hides per-card buttons, shows top Change Household Head button
         expect(find.text('Household Head updated to Hamsa'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('resident_set_first_head_button')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('resident_change_head_button')),
+          findsOneWidget,
+        );
         expect(
           find.byKey(const ValueKey('member_set_head_button_member-a')),
           findsNothing,
         );
         expect(
           find.byKey(const ValueKey('member_set_head_button_member-b')),
-          findsOneWidget,
+          findsNothing,
         );
         expect(find.byIcon(Icons.delete_outline_rounded), findsNWidgets(2));
       }
@@ -15112,7 +15118,20 @@ void main() {
         find.byKey(const ValueKey('legacy_head_notice_banner')),
         findsOneWidget,
       );
-      await tester.tap(find.byKey(const ValueKey('member_set_head_button_hea-1')));
+      expect(
+        find.byKey(const ValueKey('member_set_head_button_hea-1')),
+        findsNothing,
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('resident_set_first_head_button')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('Kunjumon'),
+        ),
+      );
       await tester.pumpAndSettle();
       expect(
         find.byKey(const ValueKey('first_head_confirm_button')),
@@ -15154,7 +15173,18 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const ValueKey('member_set_head_button_son-1')));
+      await tester.tap(
+        find.byKey(const ValueKey('resident_set_first_head_button')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('Rashid'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('first_head_confirm_button')));
       await tester.pumpAndSettle();
       expect(find.text('Incomplete Legacy Head ("hea") Record'), findsOneWidget);
       await tester.tap(
@@ -15355,6 +15385,10 @@ void main() {
         expect(find.byKey(const ValueKey('legacy_head_notice_banner')), findsOneWidget);
         expect(find.text('Add Household Head'), findsNothing);
         expect(find.byKey(const ValueKey('resident_change_head_button')), findsNothing);
+        expect(
+          find.byKey(const ValueKey('resident_set_first_head_button')),
+          findsNothing,
+        );
         expect(find.text('Set as Household Head'), findsNothing);
       }
 
@@ -15496,11 +15530,22 @@ void main() {
           find.byKey(const ValueKey('staff_set_first_head_button')),
           findsOneWidget,
         );
-        final perMemberBtn = find.byKey(
-          const ValueKey('staff_member_set_head_button_$memberA'),
+        expect(
+          find.byKey(const ValueKey('staff_member_set_head_button_$memberA')),
+          findsNothing,
         );
-        await tester.ensureVisible(perMemberBtn);
-        await tester.tap(perMemberBtn);
+        final topSetHeadBtn = find.byKey(
+          const ValueKey('staff_set_first_head_button'),
+        );
+        await tester.ensureVisible(topSetHeadBtn);
+        await tester.tap(topSetHeadBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.text('Kareem'),
+          ),
+        );
         await tester.pumpAndSettle();
 
         expect(
@@ -15590,11 +15635,19 @@ void main() {
         find.byKey(const ValueKey('staff_legacy_head_notice_banner')),
         findsOneWidget,
       );
-      await tester.ensureVisible(
+      expect(
         find.byKey(const ValueKey('staff_member_set_head_button_$memberB')),
+        findsNothing,
+      );
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('staff_set_first_head_button')),
       );
       await tester.tap(
-        find.byKey(const ValueKey('staff_member_set_head_button_$memberB')),
+        find.byKey(const ValueKey('staff_set_first_head_button')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('transfer_head_candidate_$memberB')),
       );
       await tester.pumpAndSettle();
       await tester.tap(
@@ -15953,6 +16006,10 @@ void main() {
       );
       expect(find.text('Change Household Head'), findsNothing);
       expect(
+        find.byKey(const ValueKey('resident_set_first_head_button')),
+        findsNothing,
+      );
+      expect(
         find.byKey(const ValueKey('member_set_head_button_$sonId')),
         findsNothing,
       );
@@ -15962,7 +16019,7 @@ void main() {
       );
       expect(
         find.text(
-          'Incomplete "hea" relationship — tap Edit to fix or Set as Household Head',
+          'Incomplete "hea" relationship — tap Edit to fix or use Set Household Head',
         ),
         findsOneWidget,
       );

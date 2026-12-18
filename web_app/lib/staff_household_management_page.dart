@@ -3791,7 +3791,7 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
                         HouseholdHeadRecordState.ambiguousLegacyHea =>
                           'Multiple members have incomplete "hea" relationships; update them before setting the Household Head.',
                         HouseholdHeadRecordState.singleLegacyHea =>
-                          'Legacy "hea" relationship detected on an existing member. Use "Set as Household Head" on any eligible member to resolve safely.',
+                          'Legacy "hea" relationship detected on an existing member. Use "Set Household Head" above to resolve safely.',
                         HouseholdHeadRecordState.singleHead ||
                         HouseholdHeadRecordState.headless => '',
                       },
@@ -4035,84 +4035,6 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
                                             member,
                                             house: house,
                                           ),
-                                  ),
-                                ),
-                              ),
-                            ] else if (!isHead &&
-                                !analyzeHouseholdHeadRecords(members)
-                                    .isAmbiguous &&
-                                ((((house['status']
-                                                    ?.toString()
-                                                    .trim()
-                                                    .toLowerCase() ??
-                                                '') ==
-                                            'approved' &&
-                                        house['is_approved'] == true) ||
-                                    (const {'draft', 'pending'}.contains(
-                                          house['status']
-                                                  ?.toString()
-                                                  .trim()
-                                                  .toLowerCase() ??
-                                              '',
-                                        ) &&
-                                        house['is_approved'] != true))) &&
-                                successorEligibilityIssue(
-                                      member,
-                                      currentHeadId:
-                                          analyzeHouseholdHeadRecords(
-                                            members,
-                                          ).singleHead?['id']?.toString().trim() ??
-                                          '',
-                                    ) ==
-                                    null) ...[
-                              const Divider(
-                                height: 1,
-                                color: Color(0xFFF3F4F6),
-                              ),
-                              Padding(
-                                padding: const EdgeInsets.fromLTRB(
-                                  16,
-                                  10,
-                                  16,
-                                  12,
-                                ),
-                                child: Align(
-                                  alignment: Alignment.centerLeft,
-                                  child: OutlinedButton.icon(
-                                    key: ValueKey(
-                                      'staff_member_set_head_button_$memberId',
-                                    ),
-                                    onPressed: _loading || _anyMutationBusy
-                                        ? null
-                                        : () => _setOrTransferHeadForStaff(
-                                            house: house,
-                                            details: details,
-                                            members: members,
-                                            preselectedMember: member,
-                                          ),
-                                    icon: const Icon(
-                                      Icons.verified_user_outlined,
-                                      size: 16,
-                                    ),
-                                    label: const Text(
-                                      'Set as Household Head',
-                                      style: TextStyle(
-                                        fontSize: 12.5,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                    style: OutlinedButton.styleFrom(
-                                      foregroundColor: const Color(0xFF2E7D32),
-                                      side: BorderSide(
-                                        color: const Color(
-                                          0xFF2E7D32,
-                                        ).withValues(alpha: 0.45),
-                                      ),
-                                      visualDensity: VisualDensity.compact,
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(20),
-                                      ),
-                                    ),
                                   ),
                                 ),
                               ),

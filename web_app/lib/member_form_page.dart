@@ -122,7 +122,7 @@ class _MemberFormPageState extends State<MemberFormPage> {
   static const String _memberSelectColumns =
       'id, house_id, full_name, gender, date_of_birth, age, relation, '
       'marital_status, unmarried_after_30, education, education_details, education_status, occupation, occupation_details, madrasa_education, disease, '
-      'is_bedridden, has_cancer, has_kidney_disease, has_serious_illness, '
+      'is_bedridden, has_cancer, has_kidney_disease, '
       'has_disability_over_40_percent, has_other_health_condition, '
       'other_health_condition_details, is_orphan_under_18, blood_group, '
       'interested_in_blood_donation, wants_competitive_exam_training, '
@@ -145,7 +145,6 @@ class _MemberFormPageState extends State<MemberFormPage> {
     'is_bedridden',
     'has_cancer',
     'has_kidney_disease',
-    'has_serious_illness',
     'has_disability_over_40_percent',
     'has_other_health_condition',
     'other_health_condition_details',
@@ -1709,7 +1708,6 @@ class _MemberFormPageState extends State<MemberFormPage> {
         'is_bedridden' ||
         'has_cancer' ||
         'has_kidney_disease' ||
-        'has_serious_illness' ||
         'has_disability_over_40_percent' ||
         'has_other_health_condition' ||
         'is_orphan_under_18' ||

@@ -1823,3 +1823,36 @@ Deno.test("staff password recovery and role-ceiling: manage-committee-members an
   const removeBlock = indexSource.slice(removeIdx, createIdx > -1 ? createIdx : undefined);
   assert.equal(removeBlock.includes('"staff_password_reset_requests"'), true);
 });
+
+Deno.test("remove has_serious_illness: manage-committee-members and 20261219000000 migration contracts", () => {
+  const indexSource = Deno.readTextFileSync(
+    new URL("./index.ts", import.meta.url),
+  );
+  const headTransferSource = Deno.readTextFileSync(
+    new URL("./head_transfer.ts", import.meta.url),
+  );
+  const migrationSql = Deno.readTextFileSync(
+    new URL(
+      "../../migrations/20261219000000_remove_serious_illness.sql",
+      import.meta.url,
+    ),
+  );
+
+  assert.equal(indexSource.includes("has_serious_illness"), false);
+  assert.equal(headTransferSource.includes("has_serious_illness"), false);
+  assert.equal(
+    migrationSql.includes("drop column if exists has_serious_illness;"),
+    true,
+  );
+  const functionsStartIdx = migrationSql.indexOf(
+    "create or replace function public.create_backup_export_snapshot",
+  );
+  const dropSectionIdx = migrationSql.indexOf("alter table public.members");
+  assert.equal(functionsStartIdx > -1 && dropSectionIdx > functionsStartIdx, true);
+  const functionsSection = migrationSql.slice(functionsStartIdx, dropSectionIdx);
+  assert.equal(functionsSection.includes("has_serious_illness"), false);
+  assert.equal(migrationSql.includes("unmarried_after_30"), true);
+  assert.equal(migrationSql.includes("has_disability_over_40_percent"), true);
+  assert.equal(migrationSql.includes("has_other_health_condition"), true);
+  assert.equal(migrationSql.includes("other_health_condition_details"), true);
+});

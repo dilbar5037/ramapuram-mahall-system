@@ -15,10 +15,6 @@ const List<HealthConditionSpec> healthConditionSpecs = [
   HealthConditionSpec(key: 'has_cancer', label: 'Cancer'),
   HealthConditionSpec(key: 'has_kidney_disease', label: 'Kidney disease'),
   HealthConditionSpec(
-    key: 'has_serious_illness',
-    label: 'Serious illness',
-  ),
-  HealthConditionSpec(
     key: 'has_disability_over_40_percent',
     label: 'Disability above 40%',
   ),

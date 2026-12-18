@@ -552,10 +552,15 @@ class _MembersListPageState extends State<MembersListPage> {
       _singleHeadMember != null &&
       _members.any((m) => !_isHeadMemberMap(m));
 
-  bool _canShowSetAsHeadForMember(Map<String, dynamic> member) =>
+  bool get _canSetFirstHouseholdHead =>
       _isTransferEligibleStatus &&
-      !_hasAmbiguousHeadRecords &&
-      !_isHeadMemberMap(member);
+      (_headAnalysis.state == HouseholdHeadRecordState.headless ||
+          _headAnalysis.state == HouseholdHeadRecordState.singleLegacyHea) &&
+      _members.any(
+        (m) =>
+            !_isHeadMemberMap(m) &&
+            successorEligibilityIssue(m, currentHeadId: '') == null,
+      );
 
   Future<int?> _resolveDetailsVersionForHeadAction() async {
     if (_houseDetails == null) return null;
@@ -649,7 +654,7 @@ class _MembersListPageState extends State<MembersListPage> {
     }
   }
 
-  Future<void> _setMemberAsHouseholdHead(Map<String, dynamic> targetMember) async {
+  Future<void> _setFirstHouseholdHead() async {
     if (_loading || _deleting || _transferringHead) return;
     if (!_isTransferEligibleStatus) {
       _showSnack(
@@ -680,69 +685,28 @@ class _MembersListPageState extends State<MembersListPage> {
       return;
     }
 
-    final targetId = targetMember['id']?.toString().trim() ?? '';
-    final targetIssue = successorEligibilityIssue(
-      targetMember,
-      currentHeadId: analysis.singleHead?['id']?.toString().trim() ?? '',
-    );
-    if (targetIssue != null) {
-      if (parseHeadTransferPositiveRowVersion(targetMember['row_version']) ==
-          null) {
-        await _loadAll();
-        if (!mounted) return;
-        _showSnack(
-          'Member version metadata was refreshed. Please try again.',
-          isError: true,
-        );
-        return;
-      }
-      _showSnack(targetIssue, isError: true);
-      return;
-    }
-    final targetVersion = parseHeadTransferPositiveRowVersion(
-      targetMember['row_version'],
-    )!;
-
     final detailsVersion = await _resolveDetailsVersionForHeadAction();
     if (detailsVersion == -1 || !mounted) return;
 
-    final singleHead = analysis.singleHead;
     final singleHea = analysis.singleLegacyHea;
-    final priorMember =
-        singleHead ??
-        (singleHea != null &&
-                (singleHea['id']?.toString().trim() ?? '') != targetId
-            ? singleHea
-            : null);
-
-    if (priorMember == null) {
-      final input = await showFirstHouseholdHeadDialog(
-        context: context,
-        members: _members,
-        preselectedMember: targetMember,
-        detailsHeadName: _houseDetailsHeadName,
-        isNormalizingLegacyHea: singleHea != null,
-      );
-      if (input == null || !mounted) return;
-      await _executeResidentHeadAction(
-        prevHeadId: null,
-        prevHeadVersion: null,
-        prevHeadNewRelation: null,
-        newHeadId: targetId,
-        newHeadVersion: targetVersion,
-        newHeadName: input.newHeadFullName,
-        detailsVersion: detailsVersion,
-        transferReason: input.transferReason,
-        showRelationReminder: false,
-      );
-      return;
-    }
-
-    final priorId = priorMember['id']?.toString().trim() ?? '';
-    final priorVersion = parseHeadTransferPositiveRowVersion(
-      priorMember['row_version'],
+    final firstInput = await showFirstHouseholdHeadDialog(
+      context: context,
+      members: _members,
+      preselectedMember: null,
+      detailsHeadName: _houseDetailsHeadName,
+      isNormalizingLegacyHea: singleHea != null,
     );
-    if (priorId.isEmpty || priorVersion == null) {
+    if (firstInput == null || !mounted) return;
+
+    final targetId = firstInput.newHeadMemberId;
+    final targetMember = _members.firstWhere(
+      (m) => (m['id']?.toString().trim() ?? '') == targetId,
+      orElse: () => const <String, dynamic>{},
+    );
+    final targetVersion = parseHeadTransferPositiveRowVersion(
+      targetMember['row_version'],
+    );
+    if (targetVersion == null) {
       await _loadAll();
       if (!mounted) return;
       _showSnack(
@@ -751,31 +715,60 @@ class _MembersListPageState extends State<MembersListPage> {
       );
       return;
     }
+    final singleHeaId = singleHea?['id']?.toString().trim() ?? '';
 
-    final input = await showHouseholdHeadTransferDialog(
-      context: context,
-      currentHead: priorMember,
-      members: _members,
-      preselectedNewHeadMemberId: targetId,
-      isLegacyHeaReplacement: singleHead == null && singleHea != null,
-    );
-    if (input == null || !mounted) return;
+    if (singleHea != null && singleHeaId.isNotEmpty && singleHeaId != targetId) {
+      final priorVersion = parseHeadTransferPositiveRowVersion(
+        singleHea['row_version'],
+      );
+      if (priorVersion == null) {
+        await _loadAll();
+        if (!mounted) return;
+        _showSnack(
+          'Member version metadata was refreshed. Please try again.',
+          isError: true,
+        );
+        return;
+      }
 
-    final hasOtherFamilyMembers = _members.any((m) {
-      final id = m['id']?.toString().trim();
-      return id != null && id != priorId && id != targetId;
-    });
+      final transferInput = await showHouseholdHeadTransferDialog(
+        context: context,
+        currentHead: singleHea,
+        members: _members,
+        preselectedNewHeadMemberId: targetId,
+        isLegacyHeaReplacement: true,
+      );
+      if (transferInput == null || !mounted) return;
+
+      final hasOtherFamilyMembers = _members.any((m) {
+        final id = m['id']?.toString().trim();
+        return id != null && id != singleHeaId && id != targetId;
+      });
+
+      await _executeResidentHeadAction(
+        prevHeadId: singleHeaId,
+        prevHeadVersion: priorVersion,
+        prevHeadNewRelation: transferInput.previousHeadNewRelation,
+        newHeadId: targetId,
+        newHeadVersion: targetVersion,
+        newHeadName: transferInput.newHeadFullName,
+        detailsVersion: detailsVersion,
+        transferReason: transferInput.transferReason,
+        showRelationReminder: hasOtherFamilyMembers,
+      );
+      return;
+    }
 
     await _executeResidentHeadAction(
-      prevHeadId: priorId,
-      prevHeadVersion: priorVersion,
-      prevHeadNewRelation: input.previousHeadNewRelation,
+      prevHeadId: null,
+      prevHeadVersion: null,
+      prevHeadNewRelation: null,
       newHeadId: targetId,
       newHeadVersion: targetVersion,
-      newHeadName: input.newHeadFullName,
+      newHeadName: firstInput.newHeadFullName,
       detailsVersion: detailsVersion,
-      transferReason: input.transferReason,
-      showRelationReminder: hasOtherFamilyMembers,
+      transferReason: firstInput.transferReason,
+      showRelationReminder: false,
     );
   }
 
@@ -996,10 +989,10 @@ class _MembersListPageState extends State<MembersListPage> {
               '$legacyHeaCount member${legacyHeaCount == 1 ? '' : 's'} ${legacyHeaCount == 1 ? 'has' : 'have'} an incomplete "hea" relationship and $otherIncompleteCount other member${otherIncompleteCount == 1 ? '' : 's'} missing Full Name or Gender — tap Edit on the member card to complete them.';
         } else if (legacyHeaCount > 0) {
           subline =
-              '$legacyHeaCount member${legacyHeaCount == 1 ? '' : 's'} ${legacyHeaCount == 1 ? 'has' : 'have'} an incomplete "hea" relationship — tap Edit to fix or set as Household Head.';
+              '$legacyHeaCount member${legacyHeaCount == 1 ? '' : 's'} ${legacyHeaCount == 1 ? 'has' : 'have'} an incomplete "hea" relationship — tap Edit to fix or use Set Household Head.';
         } else {
           subline =
-              'One or more members have an incomplete "hea" relationship — tap Edit to fix or set as Household Head.';
+              'One or more members have an incomplete "hea" relationship — tap Edit to fix or use Set Household Head.';
         }
       } else if (_incompleteMemberCount > 0 ||
           (_members.isNotEmpty && !_membersValid)) {
@@ -1026,10 +1019,10 @@ class _MembersListPageState extends State<MembersListPage> {
               '$legacyHeaCount member${legacyHeaCount == 1 ? '' : 's'} ${legacyHeaCount == 1 ? 'has' : 'have'} an incomplete "hea" relationship and $otherIncompleteCount other member${otherIncompleteCount == 1 ? ' needs' : 's need'} Full Name and Gender — tap Edit on the highlighted card to continue.$countNote';
         } else if (legacyHeaCount > 0) {
           subline =
-              '$legacyHeaCount member${legacyHeaCount == 1 ? '' : 's'} ${legacyHeaCount == 1 ? 'has' : 'have'} an incomplete "hea" relationship — tap Edit to update their relationship or Set as Household Head.$countNote';
+              '$legacyHeaCount member${legacyHeaCount == 1 ? '' : 's'} ${legacyHeaCount == 1 ? 'has' : 'have'} an incomplete "hea" relationship — tap Edit to update their relationship or use Set Household Head.$countNote';
         } else {
           subline =
-              'Update the incomplete "hea" member relationship in Edit Member or set them as Household Head.$countNote';
+              'Update the incomplete "hea" member relationship in Edit Member or use Set Household Head.$countNote';
         }
       } else if (_incompleteMemberCount > 0) {
         headline = 'Incomplete — missing information';
@@ -1454,6 +1447,48 @@ class _MembersListPageState extends State<MembersListPage> {
                               borderRadius: BorderRadius.circular(24),
                             ),
                           ),
+                        )
+                      else if (_canSetFirstHouseholdHead)
+                        OutlinedButton.icon(
+                          key: const ValueKey('resident_set_first_head_button'),
+                          onPressed: _deleting || _transferringHead
+                              ? null
+                              : _setFirstHouseholdHead,
+                          icon: _transferringHead
+                              ? const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: _green,
+                                  ),
+                                )
+                              : const Icon(
+                                  Icons.verified_user_outlined,
+                                  size: 17,
+                                ),
+                          label: Text(
+                            _transferringHead
+                                ? 'Updating Head'
+                                : 'Set Household Head',
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: _green,
+                            side: const BorderSide(color: _green, width: 1.2),
+                            backgroundColor: Colors.white,
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 8,
+                            ),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(24),
+                            ),
+                          ),
                         ),
                     ],
                   ),
@@ -1498,7 +1533,7 @@ class _MembersListPageState extends State<MembersListPage> {
                                         HouseholdHeadRecordState.headless =>
                                       'Multiple members have incomplete "hea" relationships. Update extra member relationships via Edit Member before setting the Household Head.',
                                   }
-                                : 'Member "${_singleLegacyHeaMember!['full_name']?.toString().trim().isNotEmpty == true ? _singleLegacyHeaMember!['full_name'] : 'Unnamed Member'}" has an incomplete "hea" relationship. Tap "Set as Household Head" on that member or choose another family member.',
+                                : 'Member "${_singleLegacyHeaMember!['full_name']?.toString().trim().isNotEmpty == true ? _singleLegacyHeaMember!['full_name'] : 'Unnamed Member'}" has an incomplete "hea" relationship. Use "Set Household Head" above to resolve or choose another family member.',
                             style: const TextStyle(
                               fontSize: 12,
                               height: 1.35,
@@ -1648,7 +1683,7 @@ class _MembersListPageState extends State<MembersListPage> {
                           Text(
                             isLegacyHea
                                 ? (hasCoreFields
-                                      ? 'Incomplete "hea" relationship — tap Edit to fix or Set as Household Head'
+                                      ? 'Incomplete "hea" relationship — tap Edit to fix or use Set Household Head'
                                       : 'Incomplete "hea" relationship & Full Name/Gender missing — tap Edit to complete')
                                 : 'Full name or gender missing — tap Edit to complete',
                             style: const TextStyle(
@@ -1683,40 +1718,6 @@ class _MembersListPageState extends State<MembersListPage> {
                                 ),
                               );
                             }).toList(),
-                          ),
-                        ],
-                        if (_canShowSetAsHeadForMember(m)) ...[
-                          const SizedBox(height: 8),
-                          OutlinedButton.icon(
-                            key: ValueKey('member_set_head_button_${m['id']}'),
-                            onPressed: _deleting || _transferringHead
-                                ? null
-                                : () => _setMemberAsHouseholdHead(m),
-                            icon: const Icon(
-                              Icons.verified_user_outlined,
-                              size: 16,
-                            ),
-                            label: const Text(
-                              'Set as Household Head',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: _green,
-                              side: BorderSide(
-                                color: _green.withValues(alpha: 0.45),
-                              ),
-                              visualDensity: VisualDensity.compact,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 6,
-                              ),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(20),
-                              ),
-                            ),
                           ),
                         ],
                       ],

@@ -165,7 +165,6 @@ class BackupExportService {
         BackupFieldSpec('is_bedridden', 'boolean'),
         BackupFieldSpec('has_cancer', 'boolean'),
         BackupFieldSpec('has_kidney_disease', 'boolean'),
-        BackupFieldSpec('has_serious_illness', 'boolean'),
         BackupFieldSpec('has_disability_over_40_percent', 'boolean'),
         BackupFieldSpec('has_other_health_condition', 'boolean'),
         BackupFieldSpec('other_health_condition_details', 'text'),

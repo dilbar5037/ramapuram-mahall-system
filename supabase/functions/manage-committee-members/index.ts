@@ -877,7 +877,7 @@ function isPhoneUpdateRetryMatch(
 }
 
 const MEMBER_SELECT_COLUMNS =
-  "id, house_id, full_name, gender, age, relation, marital_status, education, education_details, education_status, occupation, occupation_details, madrasa_education, disease, is_bedridden, has_cancer, has_kidney_disease, has_serious_illness, has_disability_over_40_percent, has_other_health_condition, other_health_condition_details, is_orphan_under_18, blood_group, interested_in_blood_donation, wants_competitive_exam_training, remarks, unmarried_after_30, date_of_birth, row_version";
+  "id, house_id, full_name, gender, age, relation, marital_status, education, education_details, education_status, occupation, occupation_details, madrasa_education, disease, is_bedridden, has_cancer, has_kidney_disease, has_disability_over_40_percent, has_other_health_condition, other_health_condition_details, is_orphan_under_18, blood_group, interested_in_blood_donation, wants_competitive_exam_training, remarks, unmarried_after_30, date_of_birth, row_version";
 
 const MAX_EXPECTED_MEMBER_COUNT = 2147483647;
 
@@ -1276,7 +1276,6 @@ const BACKUP_TABLE_SCHEMA: Record<BackupTableName, readonly BackupFieldSchema[]>
     { name: "is_bedridden", type: "boolean" },
     { name: "has_cancer", type: "boolean" },
     { name: "has_kidney_disease", type: "boolean" },
-    { name: "has_serious_illness", type: "boolean" },
     { name: "has_disability_over_40_percent", type: "boolean" },
     { name: "has_other_health_condition", type: "boolean" },
     { name: "other_health_condition_details", type: "text" },

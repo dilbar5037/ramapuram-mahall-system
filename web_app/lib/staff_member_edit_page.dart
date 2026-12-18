@@ -79,7 +79,6 @@ class _StaffMemberEditPageState extends State<StaffMemberEditPage> {
     'is_bedridden',
     'has_cancer',
     'has_kidney_disease',
-    'has_serious_illness',
     'has_disability_over_40_percent',
     'has_other_health_condition',
     'other_health_condition_details',
