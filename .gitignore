@@ -7,3 +7,7 @@ pubspec.lock
 *.iml
 .DS_Store
 Thumbs.db
+.env
+**/.env
+supabase/roles.sql
+supabase/functions/**/deno.lock
