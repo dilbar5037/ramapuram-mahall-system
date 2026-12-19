@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'forgot_password_page.dart';
 import 'staff_password_reset_requests_page.dart';
 
 class _CommitteeAccountApi {
@@ -1681,9 +1682,16 @@ class _EditCommitteeAccountDialogState
 }
 
 class StaffOwnPasswordPage extends StatefulWidget {
-  const StaffOwnPasswordPage({super.key, required this.onBack});
+  const StaffOwnPasswordPage({
+    super.key,
+    required this.onBack,
+    this.isAdmin = false,
+    this.initialPhone,
+  });
 
   final VoidCallback onBack;
+  final bool isAdmin;
+  final String? initialPhone;
 
   @override
   State<StaffOwnPasswordPage> createState() => _StaffOwnPasswordPageState();
@@ -1954,6 +1962,54 @@ class _StaffOwnPasswordPageState extends State<StaffOwnPasswordPage> {
                               ),
                       ),
                     ),
+                    if (!widget.isAdmin) ...[
+                      const SizedBox(height: 14),
+                      Wrap(
+                        alignment: WrapAlignment.center,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 2,
+                        children: [
+                          const Text(
+                            "Don't remember your current password?",
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: Color(0xFF6B7280),
+                            ),
+                          ),
+                          TextButton(
+                            key: const ValueKey('staff_forgot_password_button'),
+                            onPressed: _loading
+                                ? null
+                                : () {
+                                    Navigator.of(context).push(
+                                      MaterialPageRoute(
+                                        builder: (_) => ForgotPasswordPage(
+                                          initialPhone: widget.initialPhone,
+                                          openedFromSignedInAccount: true,
+                                        ),
+                                      ),
+                                    );
+                                  },
+                            style: TextButton.styleFrom(
+                              foregroundColor: green,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            child: const Text(
+                              'Forgot Password?',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                   ],
                 ),
               ),

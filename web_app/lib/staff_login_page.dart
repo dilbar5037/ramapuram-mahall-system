@@ -1117,7 +1117,10 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
       );
     }
     if (item.section == _StaffSection.security) {
-      return StaffOwnPasswordPage(onBack: _returnToOverview);
+      return StaffOwnPasswordPage(
+        onBack: _returnToOverview,
+        isAdmin: _isAdmin,
+      );
     }
     final content = item.section == _StaffSection.overview
         ? _buildOverview(context)
