@@ -173,6 +173,11 @@ class BackupExportService {
         BackupFieldSpec('interested_in_blood_donation', 'boolean'),
         BackupFieldSpec('remarks', 'text'),
         BackupFieldSpec('created_at', 'timestamp'),
+        BackupFieldSpec('unmarried_after_30', 'text'),
+        BackupFieldSpec('education_details', 'text'),
+        BackupFieldSpec('education_status', 'text'),
+        BackupFieldSpec('occupation_details', 'text'),
+        BackupFieldSpec('wants_competitive_exam_training', 'boolean'),
       ],
     ),
     BackupTableSpec(

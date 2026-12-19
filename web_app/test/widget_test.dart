@@ -4874,7 +4874,7 @@ void main() {
   );
 
   testWidgets(
-    'Export Data button is visible for both Admin and Committee portals, handles narrow screens cleanly, and is absent for Household residents',
+    'Export Data button is visible only for Admin portal, handles narrow screens cleanly, and is absent for Committee and Household residents',
     (tester) async {
       StaffHouseholdManagementPage.testApiHandler = (action, values) async {
         if (action == 'list_households') {
@@ -4901,7 +4901,7 @@ void main() {
       expect(find.text('Export Data'), findsOneWidget);
       expect(find.byTooltip('Refresh households'), findsOneWidget);
 
-      // Committee portal also sees Export Data
+      // Committee portal does NOT see Export Data
       await tester.pumpWidget(
         MaterialApp(
           key: const ValueKey('committee-export-check'),
@@ -4915,10 +4915,11 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.byTooltip('Export Data'), findsOneWidget);
-      expect(find.text('Export Data'), findsOneWidget);
+      expect(find.byTooltip('Export Data'), findsNothing);
+      expect(find.text('Export Data'), findsNothing);
+      expect(find.byIcon(Icons.download_for_offline_outlined), findsNothing);
 
-      // Narrow screen switches cleanly to icon-only Export Data without overflow
+      // Narrow Admin screen switches cleanly to icon-only Export Data without overflow
       tester.view.physicalSize = const Size(360, 800);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
@@ -4927,7 +4928,7 @@ void main() {
         MaterialApp(
           key: const ValueKey('narrow-export-check'),
           home: StaffHouseholdManagementPage(
-            isAdmin: false,
+            isAdmin: true,
             initialStatusFilter: 'all',
             onStatusChanged: () async {},
             onBack: () {},
@@ -5057,6 +5058,11 @@ void main() {
             'interested_in_blood_donation': i == 0 ? true : null,
             'remarks': i == 0 ? '=TEXT("test")' : '',
             'created_at': '2026-10-25T09:00:00',
+            'unmarried_after_30': i == 0 ? 'No' : null,
+            'education_details': i == 0 ? 'B.Sc Computer Science' : null,
+            'education_status': i == 0 ? 'Completed / Passed Out' : null,
+            'occupation_details': i == 0 ? 'Office Clerk' : null,
+            'wants_competitive_exam_training': i == 0 ? true : false,
           },
       ];
 
@@ -5165,7 +5171,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: StaffHouseholdManagementPage(
-            isAdmin: false,
+            isAdmin: true,
             initialStatusFilter: 'pending',
             onStatusChanged: () async {},
             onBack: () {},
@@ -5294,9 +5300,10 @@ void main() {
       expect(BackupExportService.decodeCsvCell(detailsCsv[2][12]), isNull);
       expect(BackupExportService.decodeCsvCell(detailsCsv[2][14]), isNull);
 
-      // Check members.csv has all 24 columns + all 1,150 members + health/additional fields
+      // Check members.csv has all 28 columns + all 1,150 members + health/additional/new fields
       final membersCsv = parseCsv('members.csv');
       expect(membersCsv, hasLength(1151));
+      expect(membersCsv.first, hasLength(28));
       expect(
         membersCsv.first,
         containsAll([
@@ -5314,6 +5321,11 @@ void main() {
           'disease',
           'date_of_birth',
           'remarks',
+          'unmarried_after_30',
+          'education_details',
+          'education_status',
+          'occupation_details',
+          'wants_competitive_exam_training',
         ]),
       );
       expect(membersCsv.first.contains('has_serious_illness'), isFalse);
@@ -5340,6 +5352,11 @@ void main() {
         BackupExportService.decodeCsvCell(membersCsv[1][9]),
         isNull,
       ); // occupation NULL
+      expect(membersCsv[1][23], 'No'); // unmarried_after_30
+      expect(membersCsv[1][24], 'B.Sc Computer Science'); // education_details
+      expect(membersCsv[1][25], 'Completed / Passed Out'); // education_status
+      expect(membersCsv[1][26], 'Office Clerk'); // occupation_details
+      expect(membersCsv[1][27], 'true'); // wants_competitive_exam_training
 
       // Check household_users.csv & approvals.csv
       final huCsv = parseCsv('household_users.csv');

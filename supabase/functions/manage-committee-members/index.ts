@@ -1288,6 +1288,11 @@ const BACKUP_TABLE_SCHEMA: Record<BackupTableName, readonly BackupFieldSchema[]>
     { name: "interested_in_blood_donation", type: "boolean" },
     { name: "remarks", type: "text" },
     { name: "created_at", type: "timestamp" },
+    { name: "unmarried_after_30", type: "text" },
+    { name: "education_details", type: "text" },
+    { name: "education_status", type: "text" },
+    { name: "occupation_details", type: "text" },
+    { name: "wants_competitive_exam_training", type: "boolean" },
   ],
   household_users: [
     { name: "id", type: "uuid" },
@@ -4392,13 +4397,9 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
 
     case "export_backup": {
-      if (
-        !callerUser?.id ||
-        !caller.is_active ||
-        (!isAdmin && caller.role !== "committee")
-      ) {
+      if (!callerUser?.id || !caller.is_active || !isAdmin) {
         return jsonErr(
-          "Forbidden: only active Admin or Committee accounts can export backups",
+          "Forbidden: only active admin accounts can export backup data",
           403,
         );
       }
@@ -4419,7 +4420,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
           const msg = snapErr.message ?? "";
           if (snapErr.code === "42501" || msg.includes("Forbidden")) {
             return jsonErr(
-              "Forbidden: active admin or committee membership required for backup export",
+              "Forbidden: active admin membership required for backup export",
               403,
             );
           }

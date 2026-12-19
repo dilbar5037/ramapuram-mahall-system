@@ -8,6 +8,7 @@ import 'backup_export_service.dart';
 import 'health_conditions_section.dart';
 import 'household_head_transfer_dialog.dart';
 import 'household_population_progress_card.dart';
+import 'household_print_service.dart';
 import 'staff_household_details_edit_page.dart';
 import 'staff_member_edit_page.dart';
 import 'staff_password_reset_requests_page.dart';
@@ -423,6 +424,7 @@ class _HouseholdListPageState extends State<_HouseholdListPage> {
   }
 
   Future<void> _startBackupExportFlow() async {
+    if (!widget.isAdmin) return;
     if (_exporting) return;
 
     final confirmed = await showDialog<bool>(
@@ -662,40 +664,45 @@ class _HouseholdListPageState extends State<_HouseholdListPage> {
           icon: const Icon(Icons.arrow_back_rounded),
         ),
         actions: [
-          if (showExportLabel)
-            Tooltip(
-              message: 'Export Data',
-              child: TextButton.icon(
+          if (widget.isAdmin) ...[
+            if (showExportLabel)
+              Tooltip(
+                message: 'Export Data',
+                child: TextButton.icon(
+                  onPressed: _exporting ? null : _startBackupExportFlow,
+                  style: TextButton.styleFrom(foregroundColor: Colors.white),
+                  icon: _exporting
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Icon(
+                          Icons.download_for_offline_outlined,
+                          size: 20,
+                        ),
+                  label: Text(_exporting ? 'Exporting...' : 'Export Data'),
+                ),
+              )
+            else
+              IconButton(
+                tooltip: 'Export Data',
                 onPressed: _exporting ? null : _startBackupExportFlow,
-                style: TextButton.styleFrom(foregroundColor: Colors.white),
                 icon: _exporting
                     ? const SizedBox(
-                        width: 16,
-                        height: 16,
+                        width: 18,
+                        height: 18,
                         child: CircularProgressIndicator(
                           strokeWidth: 2,
                           color: Colors.white,
                         ),
                       )
-                    : const Icon(Icons.download_for_offline_outlined, size: 20),
-                label: Text(_exporting ? 'Exporting...' : 'Export Data'),
+                    : const Icon(Icons.download_for_offline_outlined),
               ),
-            )
-          else
-            IconButton(
-              tooltip: 'Export Data',
-              onPressed: _exporting ? null : _startBackupExportFlow,
-              icon: _exporting
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Colors.white,
-                      ),
-                    )
-                  : const Icon(Icons.download_for_offline_outlined),
-            ),
+          ],
           IconButton(
             tooltip: 'Refresh households',
             onPressed: _loading ? null : () => _loadHouseholds(reset: true),
@@ -2860,8 +2867,47 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
     }
   }
 
+  Future<void> _printHousehold() async {
+    if (widget.isAdmin) return;
+    final response = _householdResponse;
+    if (response == null) return;
+    final house = _map(response['household']);
+    final details = response['details'] == null
+        ? null
+        : _map(response['details']);
+    final members = (response['members'] as List? ?? const [])
+        .map(_map)
+        .toList();
+    final orderedMembers = [
+      ...members.where(_isHeadMemberMap),
+      ...members.where((m) => !_isHeadMemberMap(m)),
+    ];
+    try {
+      final ok = await HouseholdPrintService.printHousehold(
+        household: house,
+        details: details,
+        members: orderedMembers,
+        printedAt: StaffHouseholdManagementPage.testCurrentTimeProvider?.call(),
+      );
+      if (!mounted || ok) return;
+      _showFeedback(
+        'Printing is not available on this device/browser.',
+        isError: true,
+      );
+    } catch (_) {
+      if (!mounted) return;
+      _showFeedback(
+        'Could not prepare the print sheet. Please try again.',
+        isError: true,
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final showPrintButton = !widget.isAdmin && _householdResponse != null;
+    final showPrintLabel = MediaQuery.sizeOf(context).width >= 480;
+
     return Scaffold(
       backgroundColor: const Color(0xFFF9FAFB),
       appBar: AppBar(
@@ -2885,6 +2931,26 @@ class _HouseholdDetailPageState extends State<_HouseholdDetailPage> {
           onPressed: () => Navigator.of(context).pop(),
         ),
         actions: [
+          if (showPrintButton)
+            if (showPrintLabel)
+              TextButton.icon(
+                key: const ValueKey('committee_print_household_button'),
+                onPressed: _loading || _anyMutationBusy
+                    ? null
+                    : _printHousehold,
+                style: TextButton.styleFrom(foregroundColor: Colors.white),
+                icon: const Icon(Icons.print_rounded, size: 19),
+                label: const Text('Print'),
+              )
+            else
+              IconButton(
+                key: const ValueKey('committee_print_household_button'),
+                tooltip: 'Print',
+                onPressed: _loading || _anyMutationBusy
+                    ? null
+                    : _printHousehold,
+                icon: const Icon(Icons.print_rounded),
+              ),
           IconButton(
             tooltip: 'Remove household permanently',
             onPressed: _removing || _approving ? null : _removeHousehold,
