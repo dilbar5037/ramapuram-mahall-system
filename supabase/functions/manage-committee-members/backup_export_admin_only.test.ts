@@ -162,3 +162,52 @@ Deno.test("migration 20261219180000 enforces Admin-only, includes 5 new member c
     );
   }
 });
+
+Deno.test("migration 20261220020000 logs approvals atomically in staff_approve_household and backfills approved houses", async () => {
+  const approvalMigrationUrl = new URL(
+    "../../migrations/20261220020000_log_household_approvals.sql",
+    import.meta.url,
+  );
+  const sql = await Deno.readTextFile(approvalMigrationUrl);
+
+  assert.equal(
+    sql.includes("create or replace function public.staff_approve_household("),
+    true,
+    "Migration must update public.staff_approve_household",
+  );
+  assert.equal(
+    sql.includes("select cm.id, cm.name, cm.role, cm.is_active"),
+    true,
+    "staff_approve_household must select committee_members.name",
+  );
+  assert.equal(
+    sql.includes("insert into public.approvals ("),
+    true,
+    "staff_approve_household must insert into public.approvals",
+  );
+  assert.equal(
+    sql.includes("coalesce(nullif(pg_catalog.btrim(v_staff.name), ''), v_staff.role)"),
+    true,
+    "approver_name must fall back cleanly to v_staff.role",
+  );
+  assert.equal(
+    sql.includes("revoke all on function public.staff_approve_household(uuid, uuid)"),
+    true,
+    "Migration must revoke execute from public, anon, authenticated",
+  );
+  assert.equal(
+    sql.includes("grant execute on function public.staff_approve_household(uuid, uuid)"),
+    true,
+    "Migration must grant execute to service_role",
+  );
+  assert.equal(
+    sql.includes("not exists ("),
+    true,
+    "Migration must include idempotent backfill check",
+  );
+  assert.equal(
+    sql.includes("Historical Approval"),
+    true,
+    "Migration backfill must include Historical Approval fallback",
+  );
+});
