@@ -492,7 +492,7 @@ class _StaffActivityLogPageState extends State<StaffActivityLogPage> {
               ),
             ),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 14),
           Wrap(
             spacing: 8,
             runSpacing: 8,
@@ -521,109 +521,129 @@ class _StaffActivityLogPageState extends State<StaffActivityLogPage> {
                 ),
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 16),
           LayoutBuilder(
             builder: (context, constraints) {
-              final maxWidth = constraints.maxWidth;
-              final twoColumns = maxWidth >= 480;
-              final dropdownWidth = twoColumns
-                  ? ((maxWidth - 12) / 2).clamp(180.0, 320.0)
-                  : maxWidth;
-
-              Widget roleDropdown = SizedBox(
-                width: dropdownWidth,
-                child: InputDecorator(
-                  decoration: InputDecoration(
-                    labelText: 'Role',
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 4,
-                    ),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
-                    ),
-                  ),
-                  child: DropdownButtonHideUnderline(
-                    child: DropdownButton<String>(
-                      key: const ValueKey('activity_log_role_filter'),
-                      isExpanded: true,
-                      isDense: true,
-                      value: _actorRole,
-                      items: const [
-                        DropdownMenuItem(value: 'all', child: Text('All roles')),
-                        DropdownMenuItem(
-                          value: 'committee',
-                          child: Text('Committee only'),
-                        ),
-                        DropdownMenuItem(
-                          value: 'admin',
-                          child: Text('Admin only'),
-                        ),
-                      ],
-                      onChanged: _onRoleChanged,
-                    ),
-                  ),
+              final twoColumns = constraints.maxWidth >= 520;
+              const labelStyle = TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: Color(0xFF4B5563),
+              );
+              final dropdownDecoration = InputDecoration(
+                isDense: true,
+                filled: true,
+                fillColor: const Color(0xFFF9FBF9),
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 12,
+                ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: const BorderSide(color: Color(0xFFDDE3DD)),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: const BorderSide(color: Color(0xFFDDE3DD)),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: const BorderSide(color: _green, width: 1.4),
                 ),
               );
 
-              Widget actorDropdown = SizedBox(
-                width: dropdownWidth,
-                child: InputDecorator(
-                  decoration: InputDecoration(
-                    labelText: 'Staff member',
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 4,
-                    ),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: const BorderSide(color: Color(0xFFE5E7EB)),
-                    ),
+              final roleDropdown = Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('Role', style: labelStyle),
+                  const SizedBox(height: 6),
+                  DropdownButtonFormField<String>(
+                    key: const ValueKey('activity_log_role_filter'),
+                    isExpanded: true,
+                    isDense: false,
+                    value: _actorRole,
+                    decoration: dropdownDecoration,
+                    items: const [
+                      DropdownMenuItem(
+                        value: 'all',
+                        child: Text(
+                          'All roles',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      DropdownMenuItem(
+                        value: 'committee',
+                        child: Text(
+                          'Committee only',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      DropdownMenuItem(
+                        value: 'admin',
+                        child: Text(
+                          'Admin only',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                    onChanged: _onRoleChanged,
                   ),
-                  child: DropdownButtonHideUnderline(
-                    child: DropdownButton<String>(
-                      key: const ValueKey('activity_log_actor_filter'),
-                      isExpanded: true,
-                      isDense: true,
-                      value: effectiveActorValue,
-                      items: [
-                        const DropdownMenuItem(
-                          value: '',
+                ],
+              );
+
+              final actorDropdown = Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('Staff member', style: labelStyle),
+                  const SizedBox(height: 6),
+                  DropdownButtonFormField<String>(
+                    key: const ValueKey('activity_log_actor_filter'),
+                    isExpanded: true,
+                    isDense: false,
+                    value: effectiveActorValue,
+                    decoration: dropdownDecoration,
+                    items: [
+                      const DropdownMenuItem(
+                        value: '',
+                        child: Text(
+                          'All staff',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      for (final actor in _actors)
+                        DropdownMenuItem(
+                          value: actor['user_id'].toString().trim(),
                           child: Text(
-                            'All staff',
+                            _formatActorLabel(actor),
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),
-                        for (final actor in _actors)
-                          DropdownMenuItem(
-                            value: actor['user_id'].toString().trim(),
-                            child: Text(
-                              _formatActorLabel(actor),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                      ],
-                      onChanged: _onActorChanged,
-                    ),
+                    ],
+                    onChanged: _onActorChanged,
                   ),
-                ),
+                ],
               );
 
-              return Wrap(
-                spacing: 12,
-                runSpacing: 12,
-                children: [roleDropdown, actorDropdown],
+              if (twoColumns) {
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(flex: 2, child: roleDropdown),
+                    const SizedBox(width: 12),
+                    Expanded(flex: 3, child: actorDropdown),
+                  ],
+                );
+              }
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  roleDropdown,
+                  const SizedBox(height: 12),
+                  actorDropdown,
+                ],
               );
             },
           ),
