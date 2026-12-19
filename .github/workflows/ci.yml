@@ -44,5 +44,6 @@ jobs:
       - name: Run committed Edge Function unit tests
         run: |
           deno test --allow-read \
+            supabase/functions/manage-committee-members/activity_log.test.ts \
             supabase/functions/manage-committee-members/head_transfer.test.ts \
             supabase/functions/register-household/handler.test.ts

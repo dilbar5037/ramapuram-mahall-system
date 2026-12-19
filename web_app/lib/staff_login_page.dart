@@ -5,6 +5,7 @@ import 'home_page.dart';
 import 'login_page.dart';
 import 'main.dart';
 import 'session.dart' as app_session;
+import 'staff_activity_log_page.dart';
 import 'staff_committee_accounts_page.dart';
 import 'staff_household_management_page.dart';
 import 'staff_password_reset_requests_page.dart';
@@ -212,6 +213,7 @@ enum _StaffSection {
   households,
   passwordResetRequests,
   committeeAccounts,
+  activityLog,
   security,
 }
 
@@ -385,6 +387,13 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
       description: 'Manage staff access',
       icon: Icons.manage_accounts_outlined,
     ),
+    if (_isAdmin)
+      const _StaffNavigationItem(
+        section: _StaffSection.activityLog,
+        label: 'Activity Log',
+        description: 'Track committee actions',
+        icon: Icons.history_rounded,
+      ),
     _StaffNavigationItem(
       section: _StaffSection.security,
       label: _isAdmin ? 'Account & security' : 'My password',
@@ -500,6 +509,8 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
                             ? const ValueKey(
                                 'staff_password_reset_requests_nav',
                               )
+                            : item.section == _StaffSection.activityLog
+                            ? const ValueKey('staff_activity_log_nav')
                             : null,
                         dense: true,
                         visualDensity: const VisualDensity(vertical: -2),
@@ -973,6 +984,8 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
         'Password reset requests are managed directly inside the Staff portal.',
       _StaffSection.committeeAccounts =>
         'Committee account administration will be connected in a later phase.',
+      _StaffSection.activityLog =>
+        'Activity logs are available to Admin accounts only.',
       _StaffSection.security when _isAdmin =>
         'Admin account and security controls will be connected in a later phase.',
       _StaffSection.security =>
@@ -1115,6 +1128,9 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
         isAdmin: _isAdmin,
         onBack: _returnToOverview,
       );
+    }
+    if (item.section == _StaffSection.activityLog && _isAdmin) {
+      return StaffActivityLogPage(onBack: _returnToOverview);
     }
     if (item.section == _StaffSection.security) {
       return StaffOwnPasswordPage(

@@ -12,6 +12,10 @@ import {
   hashSecret,
 } from "../_shared/password_recovery_crypto.ts";
 import {
+  handleListCommitteeActivityLogs,
+  recordCommitteeActivity,
+} from "./activity_log.ts";
+import {
   ADDITIONAL_BOOLEAN_FIELDS,
   type AdminClientForHeadTransfer,
   ALLOWED_BLOOD_GROUPS,
@@ -3059,6 +3063,18 @@ Deno.serve(async (req: Request): Promise<Response> => {
         );
       }
 
+      await recordCommitteeActivity(adminClient, caller, callerUser, {
+        category: "household",
+        action: "remove_household",
+        summary: "Released household claim",
+        target_type: "house",
+        target_id: houseId,
+        target_label:
+          typeof releaseResult?.mahall_house_number === "string"
+            ? releaseResult.mahall_house_number
+            : null,
+      });
+
       return await cleanupHouseholdOrArchiveAuth({
         houseId,
         reason: "household_removal",
@@ -3098,6 +3114,18 @@ Deno.serve(async (req: Request): Promise<Response> => {
           archiveErr,
         );
       }
+
+      await recordCommitteeActivity(adminClient, caller, callerUser, {
+        category: "household",
+        action: "archive_house",
+        summary: "Archived official house",
+        target_type: "house",
+        target_id: houseId,
+        target_label:
+          typeof archiveResult?.mahall_house_number === "string"
+            ? archiveResult.mahall_house_number
+            : null,
+      });
 
       const releaseDetails = archiveResult?.release_details;
       return await cleanupHouseholdOrArchiveAuth({
@@ -3193,6 +3221,24 @@ Deno.serve(async (req: Request): Promise<Response> => {
       }
 
       const payload = (approveResult ?? {}) as Record<string, unknown>;
+      const approvedHouse = (payload.household ?? {}) as Record<string, unknown>;
+      await recordCommitteeActivity(adminClient, caller, callerUser, {
+        category: "household",
+        action: "approve_household",
+        summary: "Approved household",
+        target_type: "house",
+        target_id: houseId,
+        target_label:
+          typeof approvedHouse.mahall_house_number === "string"
+            ? approvedHouse.mahall_house_number
+            : null,
+        metadata: {
+          status:
+            typeof approvedHouse.status === "string"
+              ? approvedHouse.status
+              : "approved",
+        },
+      });
       return jsonOk({
         household: payload.household ?? null,
         completeness: payload.completeness ?? null,
@@ -3269,6 +3315,28 @@ Deno.serve(async (req: Request): Promise<Response> => {
       }
 
       const payload = (designationResult ?? {}) as Record<string, unknown>;
+      const designatedHouse = (payload.household ?? {}) as Record<string, unknown>;
+      const designatedMember = (payload.member ?? {}) as Record<string, unknown>;
+      await recordCommitteeActivity(adminClient, caller, callerUser, {
+        category: "member",
+        action: "designate_approved_existing_head",
+        summary: "Designated existing member as Household Head",
+        target_type: "member",
+        target_id: memberId,
+        target_label:
+          typeof designatedMember.full_name === "string"
+            ? designatedMember.full_name
+            : typeof designatedHouse.mahall_house_number === "string"
+            ? designatedHouse.mahall_house_number
+            : null,
+        metadata: {
+          house_id: houseId,
+          house_number:
+            typeof designatedHouse.mahall_house_number === "string"
+              ? designatedHouse.mahall_house_number
+              : null,
+        },
+      });
       return jsonOk({
         member: payload.member ?? null,
         details: payload.details ?? null,
@@ -3278,13 +3346,40 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
 
     case "transfer_household_head": {
-      return await handleTransferHouseholdHeadAction(
+      const transferResponse = await handleTransferHouseholdHeadAction(
         adminClient as unknown as Pick<AdminClientForHeadTransfer, "rpc">,
         caller,
         callerUser,
         body,
         { jsonOk, jsonErr },
       );
+      if (transferResponse.status >= 200 && transferResponse.status < 300) {
+        const transferHouseId =
+          typeof body.house_id === "string" ? body.house_id.trim() : null;
+        const transferNewHeadId =
+          typeof body.new_head_member_id === "string"
+            ? body.new_head_member_id.trim()
+            : null;
+        await recordCommitteeActivity(adminClient, caller, callerUser, {
+          category: "member",
+          action: "transfer_household_head",
+          summary:
+            typeof body.previous_head_member_id === "string" &&
+            body.previous_head_member_id.trim()
+              ? "Transferred Household Head"
+              : "Designated first Household Head",
+          target_type: "house",
+          target_id: transferHouseId,
+          metadata: {
+            new_head_member_id: transferNewHeadId,
+            previous_head_new_relation:
+              typeof body.previous_head_new_relation === "string"
+                ? body.previous_head_new_relation.trim()
+                : null,
+          },
+        });
+      }
+      return transferResponse;
     }
 
     case "add_legacy_approved_head":
@@ -3361,6 +3456,32 @@ Deno.serve(async (req: Request): Promise<Response> => {
       }
 
       const payload = (insertResult ?? {}) as Record<string, unknown>;
+      const insertedMember = (payload.member ?? {}) as Record<string, unknown>;
+      const insertedHouse = (payload.household ?? {}) as Record<string, unknown>;
+      await recordCommitteeActivity(adminClient, caller, callerUser, {
+        category: "member",
+        action: action,
+        summary: requireHead
+          ? "Added legacy approved Household Head member"
+          : "Added legacy approved family member",
+        target_type: "member",
+        target_id:
+          typeof insertedMember.id === "string" ? insertedMember.id : null,
+        target_label:
+          typeof insertedMember.full_name === "string"
+            ? insertedMember.full_name
+            : typeof insertedHouse.mahall_house_number === "string"
+            ? insertedHouse.mahall_house_number
+            : null,
+        metadata: {
+          house_id: houseId,
+          house_number:
+            typeof insertedHouse.mahall_house_number === "string"
+              ? insertedHouse.mahall_house_number
+              : null,
+          replace_existing_head: replaceExistingHead,
+        },
+      });
       return jsonOk({
         member: payload.member ?? null,
         details: payload.details ?? null,
@@ -3447,6 +3568,21 @@ Deno.serve(async (req: Request): Promise<Response> => {
       }
 
       const payload = (recResult ?? {}) as Record<string, unknown>;
+      const reconciledHouse = (payload.household ?? {}) as Record<string, unknown>;
+      await recordCommitteeActivity(adminClient, caller, callerUser, {
+        category: "household",
+        action: "reconcile_expected_member_count",
+        summary: `Reconciled expected member count to ${rawCount}`,
+        target_type: "house",
+        target_id: houseId,
+        target_label:
+          typeof reconciledHouse.mahall_house_number === "string"
+            ? reconciledHouse.mahall_house_number
+            : null,
+        metadata: {
+          expected_member_count: rawCount,
+        },
+      });
       return jsonOk({
         details: payload.details ?? null,
         household: payload.household ?? null,
@@ -3510,6 +3646,18 @@ Deno.serve(async (req: Request): Promise<Response> => {
       }
 
       const payload = (submitResult ?? {}) as Record<string, unknown>;
+      const submittedHouse = (payload.household ?? {}) as Record<string, unknown>;
+      await recordCommitteeActivity(adminClient, caller, callerUser, {
+        category: "household",
+        action: "submit_household",
+        summary: "Submitted household for review",
+        target_type: "house",
+        target_id: houseId,
+        target_label:
+          typeof submittedHouse.mahall_house_number === "string"
+            ? submittedHouse.mahall_house_number
+            : null,
+      });
       return jsonOk({
         household: payload.household ?? null,
         completeness: payload.completeness ?? null,
@@ -4012,6 +4160,24 @@ Deno.serve(async (req: Request): Promise<Response> => {
       }
 
       const payload = (saveResult ?? {}) as Record<string, unknown>;
+      const savedHouse = (payload.household ?? house) as Record<string, unknown>;
+      const changedDetailFields = Object.keys(sanitizedUpdates);
+      await recordCommitteeActivity(adminClient, caller, callerUser, {
+        category: "household",
+        action: "save_house_details",
+        summary: "Updated household details",
+        target_type: "house",
+        target_id: houseId,
+        target_label:
+          typeof savedHouse.mahall_house_number === "string"
+            ? savedHouse.mahall_house_number
+            : null,
+        metadata: {
+          changed_fields: changedDetailFields,
+          field_count: changedDetailFields.length,
+          transitioned_to_pending: payload.transitioned_to_pending === true,
+        },
+      });
       return jsonOk({
         details: payload.details ?? null,
         household: payload.household ?? house,
@@ -4095,6 +4261,31 @@ Deno.serve(async (req: Request): Promise<Response> => {
       }
 
       const payload = updateResult as Record<string, unknown>;
+      const updatedMemberObj = (payload.member ?? {}) as Record<string, unknown>;
+      const updatedMemberHouse = (payload.household ?? {}) as Record<string, unknown>;
+      const changedMemberFields = Object.keys(sanitized.updates);
+      await recordCommitteeActivity(adminClient, caller, callerUser, {
+        category: "member",
+        action: "update_member",
+        summary: "Updated household member",
+        target_type: "member",
+        target_id: memberId,
+        target_label:
+          typeof updatedMemberObj.full_name === "string"
+            ? updatedMemberObj.full_name
+            : typeof updatedMemberHouse.mahall_house_number === "string"
+            ? updatedMemberHouse.mahall_house_number
+            : null,
+        metadata: {
+          house_id: houseId,
+          house_number:
+            typeof updatedMemberHouse.mahall_house_number === "string"
+              ? updatedMemberHouse.mahall_house_number
+              : null,
+          changed_fields: changedMemberFields,
+          field_count: changedMemberFields.length,
+        },
+      });
       return jsonOk({
         success: true,
         member: payload.member ?? null,
@@ -4171,6 +4362,21 @@ Deno.serve(async (req: Request): Promise<Response> => {
       }
 
       const payload = deleteResult as Record<string, unknown>;
+      await recordCommitteeActivity(adminClient, caller, callerUser, {
+        category: "member",
+        action: "delete_member",
+        summary: payload.deleted_was_head === true
+          ? "Deleted Household Head member record"
+          : "Deleted household member",
+        target_type: "member",
+        target_id:
+          typeof payload.member_id === "string" ? payload.member_id : memberId,
+        metadata: {
+          house_id: houseId,
+          deleted_was_head: payload.deleted_was_head === true,
+          transitioned_to_pending: payload.transitioned_to_pending === true,
+        },
+      });
       return jsonOk({
         deleted: payload.deleted === true,
         deleted_was_head: payload.deleted_was_head === true,
@@ -4227,6 +4433,13 @@ Deno.serve(async (req: Request): Promise<Response> => {
           return jsonErr("Invalid snapshot metadata returned by database", 500);
         }
         const meta = snapshotMeta as Record<string, unknown>;
+        await recordCommitteeActivity(adminClient, caller, callerUser, {
+          category: "export",
+          action: "export_backup",
+          summary: "Started full backup export snapshot",
+          target_type: "backup_export_job",
+          target_id: typeof meta.job_id === "string" ? meta.job_id : null,
+        });
         return jsonOk({
           job_id: meta.job_id,
           snapshot_at: meta.snapshot_at,
@@ -4612,6 +4825,21 @@ Deno.serve(async (req: Request): Promise<Response> => {
           return jsonErr("Failed to link committee member record", 500);
         }
 
+        await recordCommitteeActivity(adminClient, caller, callerUser, {
+          category: "account",
+          action: "create",
+          summary: "Granted committee access to existing resident account",
+          target_type: "committee_member",
+          target_id:
+            typeof (newMember as Record<string, unknown>).id === "string"
+              ? ((newMember as Record<string, unknown>).id as string)
+              : null,
+          target_label: name,
+          metadata: {
+            is_existing_account: true,
+          },
+        });
+
         return jsonOk(
           {
             member: newMember,
@@ -4746,6 +4974,21 @@ Deno.serve(async (req: Request): Promise<Response> => {
         return jsonErr("Failed to create committee member record", 500);
       }
 
+      await recordCommitteeActivity(adminClient, caller, callerUser, {
+        category: "account",
+        action: "create",
+        summary: "Created new committee member account",
+        target_type: "committee_member",
+        target_id:
+          typeof (newMember as Record<string, unknown>).id === "string"
+            ? ((newMember as Record<string, unknown>).id as string)
+            : null,
+        target_label: name,
+        metadata: {
+          is_existing_account: false,
+        },
+      });
+
       // Temporary password returned ONCE -- not stored, not logged
       return jsonOk(
         {
@@ -4870,6 +5113,17 @@ Deno.serve(async (req: Request): Promise<Response> => {
           console.error("update name:", updateErr.message);
           return jsonErr("Failed to update member", 500);
         }
+        await recordCommitteeActivity(adminClient, caller, callerUser, {
+          category: "account",
+          action: "update",
+          summary: "Updated committee member name",
+          target_type: "committee_member",
+          target_id: targetId,
+          target_label: requestedName,
+          metadata: {
+            changed_fields: ["name"],
+          },
+        });
         return jsonOk({ member: updated });
       }
 
@@ -4963,6 +5217,22 @@ Deno.serve(async (req: Request): Promise<Response> => {
           409,
         );
       }
+      await recordCommitteeActivity(adminClient, caller, callerUser, {
+        category: "account",
+        action: "update",
+        summary: "Updated committee member account",
+        target_type: "committee_member",
+        target_id: targetId,
+        target_label: completed.member.name,
+        metadata: {
+          changed_fields: [
+            "phone_number",
+            ...(requestedName !== null && requestedName !== target.name
+              ? ["name"]
+              : []),
+          ],
+        },
+      });
       return jsonOk({ member: completed.member });
     }
 
@@ -5087,6 +5357,18 @@ Deno.serve(async (req: Request): Promise<Response> => {
         should_delete_auth_user: boolean;
         affected_approvals: number;
       };
+
+      await recordCommitteeActivity(adminClient, caller, callerUser, {
+        category: "account",
+        action: "remove",
+        summary: "Removed committee member account",
+        target_type: "committee_member",
+        target_id: targetId,
+        target_label: target.name,
+        metadata: {
+          has_household_account: removeResult.has_household_account === true,
+        },
+      });
 
       // Cancel any remaining active staff password reset requests for the removed user
       const removeCancelIso = new Date().toISOString();
@@ -5336,6 +5618,14 @@ Deno.serve(async (req: Request): Promise<Response> => {
         console.error("reset_password:", pwErr.message);
         return jsonErr("Failed to reset password", 500);
       }
+
+      await recordCommitteeActivity(adminClient, caller, callerUser, {
+        category: "account",
+        action: "reset_password",
+        summary: "Reset committee member password",
+        target_type: "committee_member",
+        target_id: targetId,
+      });
 
       // Returned once -- never stored, never logged
       return jsonOk({
@@ -5835,6 +6125,21 @@ Deno.serve(async (req: Request): Promise<Response> => {
           ? details.phone_number
           : null);
 
+      await recordCommitteeActivity(adminClient, caller, callerUser, {
+        category: "account",
+        action: "issue_password_reset_code",
+        summary: "Issued resident password reset code",
+        target_type: "house",
+        target_id: targetHouseId,
+        target_label:
+          typeof house.mahall_house_number === "string"
+            ? house.mahall_house_number
+            : null,
+        metadata: {
+          request_id: savedRequestId,
+        },
+      });
+
       return jsonOk({
         request_id: savedRequestId,
         house_id: targetHouseId,
@@ -5897,6 +6202,14 @@ Deno.serve(async (req: Request): Promise<Response> => {
         console.error("cancel_password_reset_request update:", cancelErr.code);
         return jsonErr("Failed to cancel password reset request", 500);
       }
+
+      await recordCommitteeActivity(adminClient, caller, callerUser, {
+        category: "account",
+        action: "cancel_password_reset_request",
+        summary: "Cancelled resident password reset request",
+        target_type: "password_reset_request",
+        target_id: requestId,
+      });
 
       return jsonOk({
         success: true,
@@ -6282,6 +6595,18 @@ Deno.serve(async (req: Request): Promise<Response> => {
         savedRequestId = String(insertedReq.id);
       }
 
+      await recordCommitteeActivity(adminClient, caller, callerUser, {
+        category: "account",
+        action: "issue_staff_password_reset_code",
+        summary: "Issued committee password reset code",
+        target_type: "committee_member",
+        target_id: targetMember.id,
+        target_label: targetMember.name,
+        metadata: {
+          request_id: savedRequestId,
+        },
+      });
+
       return jsonOk({
         request_id: savedRequestId,
         committee_member_id: targetMember.id,
@@ -6351,6 +6676,14 @@ Deno.serve(async (req: Request): Promise<Response> => {
         return jsonErr("Failed to cancel committee password reset request", 500);
       }
 
+      await recordCommitteeActivity(adminClient, caller, callerUser, {
+        category: "account",
+        action: "cancel_staff_password_reset_request",
+        summary: "Cancelled committee password reset request",
+        target_type: "staff_password_reset_request",
+        target_id: requestId,
+      });
+
       return jsonOk({
         success: true,
         request_id: requestId,
@@ -6358,10 +6691,19 @@ Deno.serve(async (req: Request): Promise<Response> => {
       });
     }
 
+    case "list_committee_activity_logs": {
+      return await handleListCommitteeActivityLogs(adminClient, {
+        isAdmin,
+        body,
+        jsonOk,
+        jsonErr,
+      });
+    }
+
     // Unknown action
     default:
       return jsonErr(
-        `Unknown action '${action}'. Valid: profile | dashboard_summary | remove_household | archive_house | approve_household | submit_household | designate_approved_existing_head | transfer_household_head | add_legacy_approved_head | add_legacy_approved_family_member | reconcile_expected_member_count | list_households | get_household | get_member | save_house_details | save_member | update_member | delete_member | export_backup | list | create | update | remove | retry_auth_cleanup | reset_password | change_own_password | list_password_reset_requests | issue_password_reset_code | cancel_password_reset_request | list_staff_password_reset_requests | issue_staff_password_reset_code | cancel_staff_password_reset_request`,
+        `Unknown action '${action}'. Valid: profile | dashboard_summary | remove_household | archive_house | approve_household | submit_household | designate_approved_existing_head | transfer_household_head | add_legacy_approved_head | add_legacy_approved_family_member | reconcile_expected_member_count | list_households | get_household | get_member | save_house_details | save_member | update_member | delete_member | export_backup | list | create | update | remove | retry_auth_cleanup | reset_password | change_own_password | list_password_reset_requests | issue_password_reset_code | cancel_password_reset_request | list_staff_password_reset_requests | issue_staff_password_reset_code | cancel_staff_password_reset_request | list_committee_activity_logs`,
         400,
       );
   }
