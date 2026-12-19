@@ -207,6 +207,20 @@ class StaffHouseholdManagementPage extends StatelessWidget {
   static Future<void> Function(String filename, Uint8List bytes)?
   testBackupDownloadHandler;
 
+  /// Public wrapper to open the staff household detail screen from other
+  /// staff workspaces (e.g., Universal Filter & Sort).
+  static Widget buildDetailPage({
+    required Map<String, dynamic> household,
+    required bool isAdmin,
+    Future<void> Function()? onStatusChanged,
+  }) {
+    return _HouseholdDetailPage(
+      household: household,
+      isAdmin: isAdmin,
+      onStatusChanged: onStatusChanged ?? () async {},
+    );
+  }
+
   /// Visible for testing: constructs the staff household detail page.
   @visibleForTesting
   static Widget buildStaffHouseholdDetailPage({

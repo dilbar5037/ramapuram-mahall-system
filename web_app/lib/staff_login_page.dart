@@ -9,6 +9,7 @@ import 'staff_activity_log_page.dart';
 import 'staff_committee_accounts_page.dart';
 import 'staff_household_management_page.dart';
 import 'staff_password_reset_requests_page.dart';
+import 'staff_universal_search_page.dart';
 
 class StaffProfile {
   const StaffProfile({required this.name, required this.role});
@@ -211,6 +212,7 @@ class _StaffSessionGateState extends State<StaffSessionGate> {
 enum _StaffSection {
   overview,
   households,
+  universalSearch,
   passwordResetRequests,
   committeeAccounts,
   activityLog,
@@ -373,6 +375,12 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
       description: 'Browse household records',
       icon: Icons.groups_outlined,
     ),
+    const _StaffNavigationItem(
+      section: _StaffSection.universalSearch,
+      label: 'Filter & Sort',
+      description: 'Search households & members',
+      icon: Icons.manage_search_rounded,
+    ),
     _StaffNavigationItem(
       section: _StaffSection.passwordResetRequests,
       label: 'Password Reset Requests',
@@ -511,6 +519,8 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
                               )
                             : item.section == _StaffSection.activityLog
                             ? const ValueKey('staff_activity_log_nav')
+                            : item.section == _StaffSection.universalSearch
+                            ? const ValueKey('staff_universal_search_nav')
                             : null,
                         dense: true,
                         visualDensity: const VisualDensity(vertical: -2),
@@ -980,6 +990,8 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
     final detail = switch (item.section) {
       _StaffSection.households =>
         'Household and member records will be connected in a later phase. No records are loaded or changed here.',
+      _StaffSection.universalSearch =>
+        'Universal filter and sort for households and members.',
       _StaffSection.passwordResetRequests =>
         'Password reset requests are managed directly inside the Staff portal.',
       _StaffSection.committeeAccounts =>
@@ -1114,6 +1126,13 @@ class _StaffDashboardPageState extends State<StaffDashboardPage> {
         isAdmin: _isAdmin,
         initialStatusFilter: _householdStatusFilter,
         onStatusChanged: _loadSummary,
+        onBack: _returnToOverview,
+      );
+    }
+    if (item.section == _StaffSection.universalSearch) {
+      return StaffUniversalSearchPage(
+        isAdmin: _isAdmin,
+        onDataChanged: _loadSummary,
         onBack: _returnToOverview,
       );
     }

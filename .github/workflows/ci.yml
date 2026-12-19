@@ -47,4 +47,5 @@ jobs:
             supabase/functions/manage-committee-members/activity_log.test.ts \
             supabase/functions/manage-committee-members/backup_export_admin_only.test.ts \
             supabase/functions/manage-committee-members/head_transfer.test.ts \
+            supabase/functions/manage-committee-members/universal_search.test.ts \
             supabase/functions/register-household/handler.test.ts

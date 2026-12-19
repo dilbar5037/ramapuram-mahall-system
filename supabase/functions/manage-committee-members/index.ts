@@ -1312,6 +1312,73 @@ const BACKUP_TABLE_SCHEMA: Record<BackupTableName, readonly BackupFieldSchema[]>
   ],
 };
 
+const ALLOWED_UNIVERSAL_SEARCH_FILTER_KEYS = new Set([
+  "view_mode",
+  "search",
+  "status_scope",
+  "ward",
+  "locality",
+  "house_type",
+  "ration_card_type",
+  "father_alive",
+  "min_members",
+  "max_members",
+  "relation",
+  "gender",
+  "marital_status",
+  "unmarried_after_30",
+  "education",
+  "education_status",
+  "madrasa_education",
+  "occupation",
+  "blood_group",
+  "min_age",
+  "max_age",
+  "is_bedridden",
+  "has_cancer",
+  "has_kidney_disease",
+  "has_disability_over_40_percent",
+  "has_other_health_condition",
+  "is_orphan_under_18",
+  "interested_in_blood_donation",
+  "wants_competitive_exam_training",
+  "any_health_condition",
+  "sort_by",
+  "limit",
+  "offset",
+]);
+
+function sanitizeUniversalSearchFilters(
+  rawFilters: unknown,
+): { ok: true; filters: Record<string, unknown> } | { ok: false; error: string } {
+  if (rawFilters === undefined || rawFilters === null) {
+    return { ok: true, filters: {} };
+  }
+  if (
+    typeof rawFilters !== "object" ||
+    Array.isArray(rawFilters)
+  ) {
+    return { ok: false, error: "'filters' must be a JSON object" };
+  }
+  const input = rawFilters as Record<string, unknown>;
+  const sanitized: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(input)) {
+    if (!ALLOWED_UNIVERSAL_SEARCH_FILTER_KEYS.has(key)) continue;
+    if (val === undefined || val === null) continue;
+    if (typeof val === "string") {
+      const trimmed = val.trim();
+      if (trimmed.length > 0) {
+        sanitized[key] = trimmed.slice(0, 120);
+      }
+    } else if (typeof val === "boolean") {
+      sanitized[key] = val;
+    } else if (typeof val === "number" && Number.isInteger(val) && val >= 0) {
+      sanitized[key] = val;
+    }
+  }
+  return { ok: true, filters: sanitized };
+}
+
 function isBackupTableName(value: string): value is BackupTableName {
   return Object.prototype.hasOwnProperty.call(BACKUP_TABLE_SCHEMA, value);
 }
@@ -6692,6 +6759,54 @@ Deno.serve(async (req: Request): Promise<Response> => {
       });
     }
 
+    case "universal_search": {
+      if (
+        !callerUser?.id ||
+        !caller.is_active ||
+        (!isAdmin && caller.role !== "committee")
+      ) {
+        return jsonErr(
+          "Forbidden: active Admin or Committee account required",
+          403,
+        );
+      }
+
+      const parsedFilters = sanitizeUniversalSearchFilters(body.filters);
+      if (!parsedFilters.ok) {
+        return jsonErr(parsedFilters.error, 400);
+      }
+
+      const { data: searchData, error: searchErr } = await adminClient.rpc(
+        "staff_universal_search",
+        {
+          p_staff_user_id: callerUser.id,
+          p_filters: parsedFilters.filters,
+        },
+      );
+
+      if (searchErr) {
+        const errCode =
+          typeof searchErr.code === "string" ? searchErr.code.trim() : "unknown";
+        console.error("staff universal_search rpc error:", { code: errCode });
+        if (errCode === "42501") {
+          return jsonErr(
+            "Forbidden: active Admin or Committee account required",
+            403,
+          );
+        }
+        if (errCode === "22023") {
+          return jsonErr("Invalid filter parameters provided", 400);
+        }
+        return jsonErr("Failed to execute universal search", 500);
+      }
+
+      const payload =
+        searchData && typeof searchData === "object" && !Array.isArray(searchData)
+          ? (searchData as Record<string, unknown>)
+          : {};
+      return jsonOk({ ok: true, ...payload });
+    }
+
     case "list_committee_activity_logs": {
       return await handleListCommitteeActivityLogs(adminClient, {
         isAdmin,
@@ -6704,7 +6819,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     // Unknown action
     default:
       return jsonErr(
-        `Unknown action '${action}'. Valid: profile | dashboard_summary | remove_household | archive_house | approve_household | submit_household | designate_approved_existing_head | transfer_household_head | add_legacy_approved_head | add_legacy_approved_family_member | reconcile_expected_member_count | list_households | get_household | get_member | save_house_details | save_member | update_member | delete_member | export_backup | list | create | update | remove | retry_auth_cleanup | reset_password | change_own_password | list_password_reset_requests | issue_password_reset_code | cancel_password_reset_request | list_staff_password_reset_requests | issue_staff_password_reset_code | cancel_staff_password_reset_request | list_committee_activity_logs`,
+        `Unknown action '${action}'. Valid: profile | dashboard_summary | remove_household | archive_house | approve_household | submit_household | designate_approved_existing_head | transfer_household_head | add_legacy_approved_head | add_legacy_approved_family_member | reconcile_expected_member_count | list_households | get_household | get_member | save_house_details | save_member | update_member | delete_member | export_backup | list | create | update | remove | retry_auth_cleanup | reset_password | change_own_password | list_password_reset_requests | issue_password_reset_code | cancel_password_reset_request | list_staff_password_reset_requests | issue_staff_password_reset_code | cancel_staff_password_reset_request | universal_search | list_committee_activity_logs`,
         400,
       );
   }
